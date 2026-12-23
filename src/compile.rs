@@ -47,7 +47,7 @@ impl MdWorld {
 
     /// Chemin réel du fichier virtuel, relatif à la racine du document.
     fn path_for(&self, id: FileId) -> Option<std::path::PathBuf> {
-        id.get().vpath().resolve(&self.root)
+        id.get().vpath().realize(&self.root).ok()
     }
 }
 
