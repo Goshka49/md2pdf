@@ -85,6 +85,9 @@ pub struct ParStyle {
     pub fill: Option<String>,
     pub rule_above: Stroke,
     pub rule_below: Stroke,
+    /// Space between the text and the line above it, below it.
+    pub gap_above: Option<f64>,
+    pub gap_below: Option<f64>,
     /// Tab stops: position and alignment.
     pub tabs: Vec<(f64, Align)>,
     /// Inherited tab stops to drop. `None` drops them all when `tabs` is set.
@@ -108,6 +111,8 @@ impl ParStyle {
         set(&mut self.fill, &over.fill);
         set(&mut self.rule_above, &over.rule_above);
         set(&mut self.rule_below, &over.rule_below);
+        set(&mut self.gap_above, &over.gap_above);
+        set(&mut self.gap_below, &over.gap_below);
         set(&mut self.page_break, &over.page_break);
         match &over.cleared_tabs {
             Some(cleared) => {

@@ -291,6 +291,9 @@ fn par_style(node: Option<Node>) -> ParStyle {
     style.fill = p.get("background-color").and_then(|v| hex(v));
     style.rule_above = side_border(&p, "top");
     style.rule_below = side_border(&p, "bottom");
+    let [top, _, bottom, _] = padding(&p);
+    style.gap_above = style.rule_above.is_some().then_some(top);
+    style.gap_below = style.rule_below.is_some().then_some(bottom);
     style.page_break = p.get("break-before").map(|v| v == "page");
     if let Some(tabs) = child(node, "tab-stops") {
         style.tabs = tabs
@@ -370,8 +373,20 @@ pub(super) fn height(blocks: &[Block]) -> f64 {
                     Some(Line::Exact(h)) => h,
                     None => size * 1.2,
                 };
+                let gaps = par
+                    .style
+                    .rule_above
+                    .as_ref()
+                    .and(par.style.gap_above)
+                    .unwrap_or(0.0)
+                    + par
+                        .style
+                        .rule_below
+                        .as_ref()
+                        .and(par.style.gap_below)
+                        .unwrap_or(0.0);
                 let space = par.style.above.unwrap_or(0.0) + par.style.below.unwrap_or(0.0);
-                line.max(image) + line * (lines - 1.0) + space
+                line.max(image) + line * (lines - 1.0) + space + gaps
             }
             Block::Table(table) => table
                 .rows

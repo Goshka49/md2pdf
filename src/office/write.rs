@@ -976,6 +976,8 @@ impl Writer {
         length("below", style.below);
         length("left", style.left);
         length("right", style.right);
+        length("top", style.rule_above.as_ref().and(style.gap_above));
+        length("bottom", style.rule_below.as_ref().and(style.gap_below));
         match style.line {
             Some(Line::Times(n)) if (n - 1.0).abs() > 0.001 => {
                 options.push(format!("line: {}", (n * 1000.0).round() / 1000.0))

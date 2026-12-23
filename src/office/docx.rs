@@ -291,6 +291,9 @@ fn par_style(node: Option<Node>) -> ParStyle {
     style.fill = shading(node);
     style.rule_above = border(path(p, &["pBdr", "top"]));
     style.rule_below = border(path(p, &["pBdr", "bottom"]));
+    let gap = |side| number(attr(path(p, &["pBdr", side])?, "space"));
+    style.gap_above = gap("top");
+    style.gap_below = gap("bottom");
     if let Some(tabs) = child(p, "tabs") {
         style.tabs = tabs
             .children()

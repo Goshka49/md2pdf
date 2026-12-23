@@ -488,3 +488,15 @@ fn unknown_sans_fonts_fall_back_to_the_embedded_one() {
         );
     }
 }
+
+#[test]
+fn rules_keep_their_distance_from_the_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let header = "<w:p><w:pPr><w:pBdr><w:bottom w:val=\"single\" w:sz=\"6\" w:space=\"4\" \
+                  w:color=\"336699\"/></w:pBdr></w:pPr><w:r><w:t>Header text</w:t></w:r></w:p>";
+    let model = word_with(dir.path(), BODY, "", header);
+    let (folder, _) = import(dir.path(), &model);
+    let header = std::fs::read_to_string(folder.join("header.typ")).unwrap();
+    assert!(header.contains("bottom: 4pt"), "{header}");
+    assert_eq!(pages(dir.path()).len(), 1);
+}

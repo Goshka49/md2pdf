@@ -19,13 +19,15 @@
   line: 1,
   left: 0pt,
   right: 0pt,
+  top: 0pt,
+  bottom: 0pt,
   fill: none,
   stroke: none,
   look: (:),
   body,
 ) = {
   v(above)
-  block(width: 100%, fill: fill, stroke: stroke, inset: (left: left, right: right), {
+  block(width: 100%, fill: fill, stroke: stroke, inset: (left: left, right: right, top: top, bottom: bottom), {
     set std.align(align)
     set text(..look)
     if type(line) == length {
