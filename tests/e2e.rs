@@ -4,9 +4,7 @@ use std::path::Path;
 
 use clap::Parser;
 use md2pdf::compile::compile_doc;
-use md2pdf::convert::{convert, ConvertOptions};
-use md2pdf::template::Template;
-use md2pdf::{prepare, run, Args, DEFAULT_STYLE};
+use md2pdf::{prepare, run, Args};
 
 /// 1 mm en points.
 const MM: f64 = 2.834645669291339;
@@ -19,35 +17,30 @@ fn test_args(input: &Path, output: &Path, style: Option<&Path>) -> Args {
     }
 }
 
-/// Source complet avec le template par défaut et sans métadonnées.
-fn assemble(style: &str, body: &str) -> String {
-    md2pdf::assemble(&Template::default(), Some(style), "(:)", body)
-}
-
 /// Pages (largeur, hauteur) d'un document, avec des arguments supplémentaires.
 fn render(dir: &Path, md: &str, extra: &[&str]) -> Vec<(f64, f64)> {
     let input = dir.join("doc.md");
     std::fs::write(&input, md).unwrap();
     let mut argv = vec!["md2pdf", input.to_str().unwrap()];
     argv.extend(extra);
-    let doc = prepare(&Args::parse_from(argv)).unwrap();
-    assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
+    let args = Args::parse_from(argv);
+    let warnings = prepare(&args).unwrap().warnings;
+    assert!(warnings.is_empty(), "{warnings:?}");
+    pages_of(&args)
+}
+
+/// Pages (largeur, hauteur) d'un document existant.
+fn page_sizes(input: &Path, style: Option<&Path>) -> Vec<(f64, f64)> {
+    pages_of(&test_args(input, Path::new("inutile.pdf"), style))
+}
+
+fn pages_of(args: &Args) -> Vec<(f64, f64)> {
+    let doc = prepare(args).unwrap();
     compile_doc(&doc.source, &doc.base_dir, &doc.template)
         .unwrap()
         .pages()
         .iter()
         .map(|p| (p.frame.size().x.to_pt(), p.frame.size().y.to_pt()))
-        .collect()
-}
-
-fn page_sizes(source: &str, root: &Path) -> Vec<(f64, f64)> {
-    let doc = compile_doc(source, root, &Template::default()).unwrap();
-    doc.pages()
-        .iter()
-        .map(|page| {
-            let size = page.frame.size();
-            (size.x.to_pt(), size.y.to_pt())
-        })
         .collect()
 }
 
@@ -82,14 +75,7 @@ fn mixed_document_produces_portrait_landscape_portrait() {
     );
 
     // Même assemblage, introspecté pour vérifier la géométrie des pages.
-    let opts = ConvertOptions {
-        landscape_threshold: 90,
-        base_dir: dir.path().to_path_buf(),
-        ..Default::default()
-    };
-    let result = convert(&markdown_mixed(), &opts);
-    let source = assemble(DEFAULT_STYLE, &result.body);
-    let pages = page_sizes(&source, dir.path());
+    let pages = page_sizes(&input, None);
 
     assert!(
         pages.len() >= 3,
@@ -125,7 +111,7 @@ fn empty_markdown_produces_valid_pdf() {
 
     let bytes = std::fs::read(&output).unwrap();
     assert!(bytes.starts_with(b"%PDF-"));
-    let pages = page_sizes(&assemble(DEFAULT_STYLE, ""), dir.path());
+    let pages = page_sizes(&input, None);
     assert!(!pages.is_empty(), "PDF vide sans pages");
 }
 
@@ -136,19 +122,14 @@ fn missing_image_warns_but_succeeds() {
     let output = dir.path().join("missing_img.pdf");
     std::fs::write(&input, "# Titre\n\n![image absente](nope.png)\n").unwrap();
 
-    let opts = ConvertOptions {
-        landscape_threshold: 90,
-        base_dir: dir.path().to_path_buf(),
-        ..Default::default()
-    };
-    let result = convert("# Titre\n\n![image absente](nope.png)\n", &opts);
+    let result = prepare(&test_args(&input, &output, None)).unwrap();
     assert!(
         result.warnings.iter().any(|w| w.contains("nope.png")),
         "pas de warning sur l'image manquante : {:?}",
         result.warnings
     );
     assert!(
-        result.body.contains("image introuvable"),
+        result.source.contains("image introuvable"),
         "placeholder absent du corps"
     );
 
@@ -208,15 +189,7 @@ fn sample_document_renders_with_landscape_pages() {
     let bytes = std::fs::read(&output).unwrap();
     assert!(bytes.starts_with(b"%PDF-"), "pas de magic PDF");
 
-    let md = std::fs::read_to_string(&input).unwrap();
-    let opts = ConvertOptions {
-        landscape_threshold: 90,
-        base_dir: input.parent().unwrap().to_path_buf(),
-        ..Default::default()
-    };
-    let result = convert(&md, &opts);
-    let source = assemble(DEFAULT_STYLE, &result.body);
-    let pages = page_sizes(&source, dir.path());
+    let pages = page_sizes(&input, None);
 
     assert!(
         pages.len() >= 3,
@@ -252,14 +225,7 @@ fn custom_style_replaces_default_and_derives_landscape() {
     let bytes = std::fs::read(&output).unwrap();
     assert!(bytes.starts_with(b"%PDF-"));
 
-    let opts = ConvertOptions {
-        landscape_threshold: 90,
-        base_dir: dir.path().to_path_buf(),
-        ..Default::default()
-    };
-    let result = convert(&markdown_mixed(), &opts);
-    let source = assemble(&std::fs::read_to_string(&style_path).unwrap(), &result.body);
-    let pages = page_sizes(&source, dir.path());
+    let pages = page_sizes(&input, Some(&style_path));
 
     let portrait_w = 148.0 * MM;
     let landscape_w = 210.0 * MM;
@@ -296,13 +262,7 @@ fn quasi_empty_inputs_produce_single_page_pdf() {
             "{name} : pas de PDF"
         );
 
-        let opts = ConvertOptions {
-            landscape_threshold: 90,
-            base_dir: dir.path().to_path_buf(),
-            ..Default::default()
-        };
-        let result = convert(md, &opts);
-        let pages = page_sizes(&assemble(DEFAULT_STYLE, &result.body), dir.path());
+        let pages = page_sizes(&input, None);
         assert_eq!(pages.len(), 1, "{name} : {} pages", pages.len());
     }
 }
@@ -336,13 +296,7 @@ fn wide_narrow_wide_switches_twice() {
     run(test_args(&input, &output, None)).unwrap();
     assert!(std::fs::read(&output).unwrap().starts_with(b"%PDF-"));
 
-    let opts = ConvertOptions {
-        landscape_threshold: 90,
-        base_dir: dir.path().to_path_buf(),
-        ..Default::default()
-    };
-    let result = convert(&md, &opts);
-    let pages = page_sizes(&assemble(DEFAULT_STYLE, &result.body), dir.path());
+    let pages = page_sizes(&input, None);
     assert_eq!(pages.len(), 3, "pages : {:?}", pages);
     assert!(pages[0].0 > pages[0].1, "page 0 paysage : {:?}", pages[0]);
     assert!(pages[1].0 < pages[1].1, "page 1 portrait : {:?}", pages[1]);
@@ -360,13 +314,7 @@ fn trailing_wide_block_leaves_last_page_landscape() {
     run(test_args(&input, &output, None)).unwrap();
     assert!(std::fs::read(&output).unwrap().starts_with(b"%PDF-"));
 
-    let opts = ConvertOptions {
-        landscape_threshold: 90,
-        base_dir: dir.path().to_path_buf(),
-        ..Default::default()
-    };
-    let result = convert(&md, &opts);
-    let pages = page_sizes(&assemble(DEFAULT_STYLE, &result.body), dir.path());
+    let pages = page_sizes(&input, None);
     let last = pages.last().unwrap();
     assert!(
         last.0 > last.1,
@@ -388,16 +336,11 @@ fn ordered_list_with_start_produces_pdf() {
         "PDF invalide avec liste ordonnée à partir de 3"
     );
 
-    let opts = ConvertOptions {
-        landscape_threshold: 90,
-        base_dir: dir.path().to_path_buf(),
-        ..Default::default()
-    };
-    let result = convert("# T\n\n3. un\n4. deux\n", &opts);
+    let result = prepare(&test_args(&input, &output, None)).unwrap();
     assert!(
-        result.body.contains("#enum(start: 3)"),
+        result.source.contains("#enum(start: 3)"),
         "départ de liste non appliqué : {}",
-        result.body
+        result.source
     );
 }
 
@@ -477,4 +420,80 @@ fn style_adjusts_a_template() {
         &["-t", "rapport", "--no-toc", "-s", style.to_str().unwrap()],
     );
     assert!((pages[0].0 - 148.0 * MM).abs() < 1.0, "{pages:?}");
+}
+
+const LANDSCAPE: fn(&(f64, f64)) -> bool = |(w, h)| w > h;
+
+fn table(columns: usize, cell: &str, rows: usize) -> String {
+    let row = |c: &str| format!("{}|\n", format!("| {c} ").repeat(columns));
+    format!("{}{}{}", row(cell), row("---"), row(cell).repeat(rows))
+}
+
+#[test]
+fn table_orientation_follows_the_real_page_width() {
+    let dir = tempfile::tempdir().unwrap();
+    let md = table(5, "identifiant", 2);
+    assert!(!render(dir.path(), &md, &[]).iter().any(LANDSCAPE));
+    // Le même tableau ne tient plus sur une page A6.
+    let style = dir.path().join("a6.typ");
+    std::fs::write(&style, "#set page(paper: \"a6\")\n").unwrap();
+    let a6 = render(dir.path(), &md, &["-s", style.to_str().unwrap()]);
+    assert!(a6.iter().all(LANDSCAPE), "{a6:?}");
+}
+
+#[test]
+fn long_sentences_do_not_force_landscape() {
+    let dir = tempfile::tempdir().unwrap();
+    let md = table(2, &"des mots courts ".repeat(20), 2);
+    assert!(!render(dir.path(), &md, &[]).iter().any(LANDSCAPE));
+}
+
+#[test]
+fn code_turns_only_when_its_lines_would_wrap() {
+    let dir = tempfile::tempdir().unwrap();
+    let code = |n: usize| format!("```\n{}\n```\n", "x".repeat(n));
+    for template in ["default", "rapport"] {
+        let args = ["-t", template, "--no-toc"];
+        assert!(!render(dir.path(), &code(80), &args).iter().any(LANDSCAPE));
+        assert!(render(dir.path(), &code(120), &args).iter().any(LANDSCAPE));
+    }
+}
+
+#[test]
+fn long_table_continues_on_the_next_pages() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(render(dir.path(), &table(2, "a", 100), &[]).len() >= 3);
+}
+
+#[test]
+fn page_break_inside_a_landscape_zone() {
+    let dir = tempfile::tempdir().unwrap();
+    let md = "<!-- paysage -->\na\n<!-- saut-de-page -->\nb\n<!-- /paysage -->\n\nc\n";
+    let pages = render(dir.path(), md, &[]);
+    assert_eq!(
+        pages.iter().map(LANDSCAPE).collect::<Vec<_>>(),
+        [true, true, false]
+    );
+}
+
+#[test]
+fn shared_settings_are_read_from_a_parent_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("logo.png"),
+        include_bytes!("fixtures/1x1.png"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("md2pdf.yaml"),
+        "template: rapport\nlogo: logo.png\ntoc: false\n",
+    )
+    .unwrap();
+    let docs = dir.path().join("a/b");
+    std::fs::create_dir_all(&docs).unwrap();
+    // Garde (titre pris dans le document) et corps.
+    assert_eq!(render(&docs, "# T\n\ntexte\n", &[]).len(), 2);
+    // Le document passe avant les réglages communs.
+    let md = "---\ntoc: true\n---\n# T\n\n## A\n";
+    assert_eq!(render(&docs, md, &[]).len(), 3);
 }

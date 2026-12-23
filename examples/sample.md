@@ -31,7 +31,7 @@ Le bloc ci-dessous contient une ligne très longue pour démontrer le même
 comportement en paysage pour les blocs de code.
 
 ```bash
-# Ligne volontairement très longue : elle dépasse le seuil de largeur et
+# Ligne volontairement très longue : elle dépasse la largeur de la page et
 # place le bloc de code en paysage.
 printf '%s\n' "une ligne de sortie encore plus longue pour montrer le comportement du bloc de code en paysage"
 ```

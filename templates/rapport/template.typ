@@ -50,8 +50,7 @@
     if v == none { defaut } else { v }
   }
   let couleur = if "couleur" in meta { rgb(meta.couleur) } else { couleur }
-  // Le chemin du logo est relatif au dossier du document.
-  let logo = if "logo" in meta { image("/" + meta.logo) } else { logo }
+  let logo = if "logo" in meta { image(meta.logo) } else { logo }
   let organisation = lire("organisation", organisation)
   let coordonnees = lire("coordonnees", coordonnees)
   let mention = lire("mention", mention)
@@ -189,10 +188,17 @@
           tableau-cadre(
             couleur,
             ([Nom], [Entreprise], [Rédacteur], [Validation], [Destinataire]),
-            destinataires.map(d => ("nom", "entreprise", "redacteur", "validation", "destinataire").map(c => [#d.at(
-                c,
-                default: none,
-              )])),
+            destinataires.map(d => {
+              let roles = liste(d.at("role", default: none)).map(lower)
+              let coche(role) = if role in roles { [X] } else { [] }
+              (
+                [#d.at("nom", default: none)],
+                [#d.at("entreprise", default: none)],
+                coche("rédacteur"),
+                coche("validation"),
+                coche("destinataire"),
+              )
+            }),
           )
         }
         v(2fr)
@@ -224,15 +230,11 @@
       ([Réf.], [Ver.], [Nature], [Pages], [Rédacteur], [Date], [Visa]),
       evolutions.map(e => {
         let champ(c) = [#e.at(c, default: none)]
-        // Sans nombre de pages indiqué, celui du document est calculé.
-        let pages = if e.at("pages", default: none) != none { champ("pages") } else {
-          context counter(page).final().first()
-        }
         (
-          champ("reference"),
+          [#e.at("reference", default: lire("reference", none))],
           champ("version"),
           champ("nature"),
-          pages,
+          context counter(page).final().first(),
           champ("redacteur"),
           champ("date"),
           champ("visa"),

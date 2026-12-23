@@ -4,7 +4,7 @@ Date : 2026-12-23
 Statut : approuvé en conversation (approche A + design présenté).
 
 > Révision : les templates, les métadonnées, le sommaire, les séparateurs, la
-> mesure des tableaux et leur coupure entre deux pages suivent désormais le
+> mesure des blocs (qui remplace le seuil de 90 colonnes) et la coupure des tableaux entre deux pages suivent désormais le
 > README, qui fait foi sur ces points.
 
 ## Intent et pourquoi

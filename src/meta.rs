@@ -1,6 +1,6 @@
 //! Métadonnées YAML placées en tête du document.
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use yaml_rust2::parser::{Event, EventReceiver, Parser};
 use yaml_rust2::scanner::TScalarStyle;
 
@@ -39,6 +39,15 @@ impl Metadata {
         match self.0.iter_mut().find(|(k, _)| k == key) {
             Some((_, v)) => *v = value,
             None => self.0.push((key.to_string(), value)),
+        }
+    }
+
+    /// Complète avec les valeurs de `defaults` pour les clés absentes.
+    pub fn add_defaults(&mut self, defaults: Metadata) {
+        for (key, value) in defaults.0 {
+            if self.get(&key).is_none() {
+                self.0.push((key, value));
+            }
         }
     }
 
@@ -101,7 +110,10 @@ pub fn split(document: &str) -> Result<(Metadata, &str)> {
             break;
         }
         if matches!(line.trim_end(), "---" | "...") {
-            return match parse(&document[start..end])? {
+            // +1 : la ligne `---` d'ouverture ne fait pas partie du YAML analysé.
+            return match parse(&document[start..end], 1)
+                .context("métadonnées en tête du document")?
+            {
                 Some(meta) => Ok((meta, &document[end + line.len()..])),
                 None => Ok((Metadata::default(), document)),
             };
@@ -111,8 +123,14 @@ pub fn split(document: &str) -> Result<(Metadata, &str)> {
     Ok((Metadata::default(), document))
 }
 
+/// Analyse un fichier de réglages communs (`md2pdf.yaml`).
+pub fn parse_file(yaml: &str) -> Result<Metadata> {
+    parse(yaml, 0)?.context("un dictionnaire YAML (`clé: valeur`) est attendu")
+}
+
 /// Analyse le YAML. `None` s'il ne s'agit pas d'un dictionnaire.
-fn parse(yaml: &str) -> Result<Option<Metadata>> {
+/// `line_offset` est ajouté aux numéros de ligne des erreurs.
+fn parse(yaml: &str, line_offset: usize) -> Result<Option<Metadata>> {
     // Les espaces et tabulations de fin de ligne n'ont pas de sens ici, mais
     // une tabulation suffit à faire échouer l'analyse.
     let clean: String = yaml
@@ -122,16 +140,15 @@ fn parse(yaml: &str) -> Result<Option<Metadata>> {
     let mut builder = Builder::default();
     Parser::new_from_str(&clean)
         .load(&mut builder, false)
-        // +1 : la ligne `---` d'ouverture ne fait pas partie du YAML analysé.
         .map_err(|e| {
             anyhow!(
-                "métadonnées YAML invalides (ligne {}) : {}",
-                e.marker().line() + 1,
+                "YAML invalide, ligne {} : {}",
+                e.marker().line() + line_offset,
                 e.info()
             )
         })?;
     if builder.has_alias {
-        bail!("métadonnées YAML : les alias (`*nom`) ne sont pas pris en charge");
+        bail!("YAML : les alias (`*nom`) ne sont pas pris en charge");
     }
     Ok(match builder.root {
         Some(Value::Map(map)) => Some(Metadata(map)),
@@ -238,6 +255,6 @@ mod tests {
     #[test]
     fn invalid_yaml_reports_the_line_of_the_document() {
         let err = split("---\ntitle: a\nb: c: d\n---\n").unwrap_err();
-        assert!(err.to_string().contains("ligne 3"), "{err}");
+        assert!(format!("{err:#}").contains("ligne 3"), "{err:#}");
     }
 }

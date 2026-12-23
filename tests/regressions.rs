@@ -5,7 +5,6 @@ use md2pdf::convert::{convert, ConvertOptions, ConvertResult};
 
 fn opts() -> ConvertOptions {
     ConvertOptions {
-        landscape_threshold: 90,
         base_dir: std::env::temp_dir(),
         ..Default::default()
     }

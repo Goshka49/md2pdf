@@ -3,9 +3,8 @@
 // CONTRAT --style : le fichier passé via --style REMPLACE INTÉGRALEMENT ce
 // préambule. Copiez ce fichier, modifiez-le, passez-le via --style.
 //
-// Le seuil de passage en paysage n'est PAS une variable typst : la détection
-// est faite par le programme Rust avant compilation. Réglez-la via
-// --landscape-threshold (défaut : 90 colonnes).
+// Le passage en paysage est automatique : md2pdf mesure chaque bloc avec la
+// police, les marges et le format de page définis ici.
 
 // --- Page : A4 portrait, marges 2 cm, numérotation en pied de page ---
 #set page(

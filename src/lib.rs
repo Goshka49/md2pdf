@@ -4,11 +4,12 @@ pub mod compile;
 pub mod convert;
 pub mod directives;
 pub mod escape;
+pub mod layout;
 pub mod meta;
 pub mod template;
 
 use compile::{compile_doc, compile_pdf};
-use convert::{convert, ConvertOptions};
+use convert::{convert, convert_with, ConvertOptions};
 use meta::{Metadata, Value};
 use template::Template;
 
@@ -33,12 +34,6 @@ pub struct Args {
     /// template choisi avec --template.
     #[arg(short, long)]
     pub style: Option<PathBuf>,
-    /// Largeur (en caractères) au-delà de laquelle un bloc passe en paysage.
-    #[arg(long, default_value_t = 90)]
-    pub landscape_threshold: usize,
-    /// Désactive le passage automatique en paysage.
-    #[arg(long)]
-    pub no_auto_landscape: bool,
     /// Ajoute un sommaire.
     #[arg(long, overrides_with = "no_toc")]
     pub toc: bool,
@@ -71,6 +66,16 @@ pub fn default_output(input: &Path) -> PathBuf {
 /// Style Typst par défaut (contrat `--style` : remplacement complet).
 pub const DEFAULT_STYLE: &str = include_str!("../assets/style.typ");
 
+/// Réglages communs à tous les documents : les guillemets restent droits, comme
+/// dans le Markdown, et un très long mot de code (empreinte, jeton) peut être
+/// coupé au lieu de sortir de la page.
+const PRELUDE: &str = r#"#set smartquote(enabled: false)
+#show raw: it => {
+  show regex("[^\s\u{200b}]{50,}"): mot => mot.text.clusters().join("\u{200b}")
+  it
+}
+"#;
+
 /// Assemble le source Typst complet.
 ///
 /// `style` remplace le style par défaut. Avec un autre template, qui apporte sa
@@ -85,9 +90,11 @@ pub fn assemble(template: &Template, style: Option<&str>, meta: &str, body: &str
     } else {
         format!("{apply}\n\n{}", style.unwrap_or(""))
     };
-    // Le texte garde ses guillemets droits, comme dans le Markdown.
-    format!("#set smartquote(enabled: false)\n{head}\n\n{body}\n")
+    format!("{PRELUDE}{head}\n\n{body}\n")
 }
+
+/// Nom du fichier de réglages communs à un dossier de documents.
+pub const CONFIG_FILE: &str = "md2pdf.yaml";
 
 /// Document prêt à compiler.
 pub struct Document {
@@ -97,7 +104,38 @@ pub struct Document {
     pub warnings: Vec<String>,
 }
 
-/// Lit le Markdown, ses métadonnées et son template, et produit le source Typst.
+/// Réglages communs : le `md2pdf.yaml` le plus proche, dans le dossier du
+/// document ou un dossier parent.
+fn load_config(base_dir: &Path) -> Result<(Metadata, PathBuf)> {
+    let Some(path) = base_dir
+        .ancestors()
+        .map(|dir| dir.join(CONFIG_FILE))
+        .find(|p| p.is_file())
+    else {
+        return Ok((Metadata::default(), base_dir.to_path_buf()));
+    };
+    let text = std::fs::read_to_string(&path)
+        .with_context(|| format!("impossible de lire {}", path.display()))?;
+    let config = meta::parse_file(&text).with_context(|| path.display().to_string())?;
+    let dir = path.parent().unwrap_or(base_dir).to_path_buf();
+    Ok((config, dir))
+}
+
+/// Remplace le chemin du logo, relatif au fichier qui le cite, par un chemin
+/// absolu utilisable depuis n'importe quel template.
+fn resolve_logo(meta: &mut Metadata, dir: &Path) -> Result<()> {
+    if let Some(logo) = meta.text("logo") {
+        let path = dir.join(logo);
+        let path = path
+            .canonicalize()
+            .with_context(|| format!("logo introuvable : {}", path.display()))?;
+        meta.set("logo", Value::Text(path.to_string_lossy().into_owned()));
+    }
+    Ok(())
+}
+
+/// Lit le Markdown, ses réglages et son template, mesure ses blocs et produit
+/// le source Typst.
 pub fn prepare(args: &Args) -> Result<Document> {
     if !args.input.exists() {
         bail!(
@@ -115,26 +153,28 @@ pub fn prepare(args: &Args) -> Result<Document> {
         .unwrap_or_else(|| Path::new("."))
         .canonicalize()
         .with_context(|| format!("dossier inaccessible : {}", args.input.display()))?;
+    let (mut config, config_dir) = load_config(&base_dir)?;
 
-    // La ligne de commande passe avant les métadonnées. Un chemin y est relatif
-    // au dossier courant, et au dossier du document dans les métadonnées.
-    let template = match (&args.template, meta.text("template")) {
-        (Some(spec), _) => Template::find(spec, Path::new("."))?,
-        (None, Some(spec)) => Template::find(spec, &base_dir)?,
-        (None, None) => Template::default(),
+    // Priorité : ligne de commande, document, puis réglages communs. Un chemin
+    // est relatif à l'endroit où il est écrit.
+    let template = match (
+        &args.template,
+        meta.text("template"),
+        config.text("template"),
+    ) {
+        (Some(spec), _, _) => Template::find(spec, Path::new("."))?,
+        (None, Some(spec), _) => Template::find(spec, &base_dir)?,
+        (None, None, Some(spec)) => Template::find(spec, &config_dir)?,
+        (None, None, None) => Template::default(),
     };
+    resolve_logo(&mut meta, &base_dir)?;
+    if meta.get("logo").is_none() {
+        resolve_logo(&mut config, &config_dir)?;
+    }
+    meta.add_defaults(config);
     if args.toc || args.no_toc {
         meta.set("toc", Value::Bool(args.toc));
     }
-
-    let opts = ConvertOptions {
-        landscape_threshold: args.landscape_threshold,
-        auto_landscape: !args.no_auto_landscape,
-        base_dir: base_dir.clone(),
-    };
-    let result = convert(markdown, &opts);
-    let mut warnings = result.warnings;
-    let meta = meta_to_typst(&meta, &opts, &mut warnings);
     let style = match &args.style {
         Some(path) => Some(
             std::fs::read_to_string(path)
@@ -142,8 +182,32 @@ pub fn prepare(args: &Args) -> Result<Document> {
         ),
         None => None,
     };
+
+    let title = meta.text("title").map(str::to_string);
+    let opts = ConvertOptions {
+        auto_landscape: meta.get("paysage") != Some(&Value::Bool(false)),
+        // Sans métadonnées, le template par défaut laisse le titre à sa place.
+        extract_title: title.is_some() || !template.is_default(),
+        title,
+        base_dir: base_dir.clone(),
+    };
+    let mut result = convert(markdown, &opts);
+    if let (Some(title), None) = (&result.title, meta.get("title")) {
+        meta.set("title", Value::Text(title.clone()));
+    }
+    let mut meta_warnings = Vec::new();
+    let meta = meta_to_typst(&meta, &opts, &mut meta_warnings);
+    let build = |body: &str| assemble(&template, style.as_deref(), &meta, body);
+
+    if !result.probes.is_empty() {
+        let probed = format!("{}{}", result.body, layout::probe_markup(&result.probes));
+        let doc = compile::compile_quiet(&build(&probed), &base_dir, &template)?;
+        result = convert_with(markdown, &opts, &layout::read(&doc));
+    }
+    let mut warnings = result.warnings;
+    warnings.extend(meta_warnings);
     Ok(Document {
-        source: assemble(&template, style.as_deref(), &meta, &result.body),
+        source: build(&result.body),
         base_dir,
         template,
         warnings,
@@ -153,8 +217,8 @@ pub fn prepare(args: &Args) -> Result<Document> {
 /// Les textes de plusieurs lignes des métadonnées sont du Markdown.
 fn meta_to_typst(meta: &Metadata, opts: &ConvertOptions, warnings: &mut Vec<String>) -> String {
     let opts = ConvertOptions {
-        auto_landscape: false,
-        ..opts.clone()
+        base_dir: opts.base_dir.clone(),
+        ..Default::default()
     };
     meta.to_typst(&mut |markdown| {
         let result = convert(markdown, &opts);

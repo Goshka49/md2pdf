@@ -6,8 +6,9 @@ binaire autonome.
 
 Fonctionnalités principales :
 
-- **Métadonnées YAML** en tête du document : titre, auteur, confidentialité,
-  destinataires, évolutions…
+- **Aucun en-tête obligatoire** : le titre est celui du document. Un en-tête
+  YAML ajoute auteur, confidentialité, évolutions… et un fichier `md2pdf.yaml`
+  porte les réglages communs à un dossier.
 - **Templates** (`--template`) : page de garde, sommaire et charte graphique,
   dans un simple dossier.
 - **Style par fichier** : un fichier Typst (`--style`) remplace entièrement
@@ -15,10 +16,10 @@ Fonctionnalités principales :
 - **Pagination intelligente** : gérée par Typst — les tableaux
   courts ne sont pas coupés, les longs continuent sur la page suivante en
   répétant leur en-tête.
-- **Passage automatique en paysage** : un tableau, une image ou un bloc
-  de code trop large pour la page est placé en paysage avec le titre qui le
-  précède, puis le document reprend en portrait. La géométrie paysage dérive des dimensions
-  de la page du style (inversion largeur/hauteur).
+- **Passage automatique en paysage** : chaque tableau et bloc de code est mesuré
+  dans la vraie mise en page (police, marges, format). S'il ne tient pas en
+  portrait, il passe en paysage avec le titre qui le précède, puis le document
+  reprend en portrait. Il n'y a pas de seuil à régler.
 
 ## Installation
 
@@ -37,7 +38,6 @@ md2pdf input.md                     # sortie par défaut : input.pdf
 md2pdf input.md --template rapport  # page de garde, sommaire, évolutions
 md2pdf input.md --template ./charte # template personnel (dossier)
 md2pdf input.md --style style.typ   # style Typst personnel
-md2pdf input.md --landscape-threshold 60
 ```
 
 Options :
@@ -49,8 +49,6 @@ Options :
 | `-t, --template <NOM\|DOSSIER>` | Template à utiliser (fournis : `default`, `rapport`). |
 | `-s, --style <FICHIER>` | Fichier Typst : remplace le style par défaut, ou ajuste le template choisi. |
 | `--toc`, `--no-toc` | Ajoute ou retire le sommaire. |
-| `--landscape-threshold <N>` | Largeur max (en caractères) d'un bloc avant bascule en paysage (défaut : 90). |
-| `--no-auto-landscape` | Désactive la bascule automatique (les blocs `::: landscape` restent actifs). |
 | `--dry-run` | Valide le document sans écrire le PDF. |
 
 Codes de sortie : `0` succès, `1` erreur (fichier manquant, échec de
@@ -58,15 +56,18 @@ compilation, écriture impossible) avec message sur stderr. Un image
 introuvable produit un avertissement et un encadré « image introuvable »,
 sans échouer.
 
-## Métadonnées
+## Titre et métadonnées
 
-Un en-tête YAML facultatif, à la première ligne du fichier :
+Le titre est le seul titre de niveau 1 placé en tête du document (`# Mon titre`).
+Il passe sur la page de garde et les parties `##` deviennent le premier niveau
+du sommaire. Le reste se règle dans un en-tête YAML facultatif :
 
 ```yaml
 ---
-title: Audit de la plateforme
 template: rapport          # équivaut à --template rapport
 toc: true                  # sommaire
+paysage: false             # désactive la bascule automatique
+title: Autre titre         # remplace celui du document
 author: Camille Exemple    # ou une liste
 date: 23/12/2026
 reference: REF-0012
@@ -74,27 +75,31 @@ confidential: |            # un texte de plusieurs lignes est du Markdown
     Niveau de confidentialité C2 - Diffusion Restreinte
 
     La diffusion externe de ce document est restreinte.
-destinataires:
-    - nom: Alex Exemple
-      entreprise: Société Exemple
-      redacteur: ""
-      validation: X
-      destinataire: X
-evolutions:
-    - reference: REF-0012
-      version: 1.10
-      nature: Création
-      pages:               # vide ou absent : calculé automatiquement
-      redacteur: C. Exemple
-      date: 23/12/2026
-      visa: OK
+destinataires:             # role : rédacteur, validation, destinataire
+    - { nom: Alex Exemple, entreprise: Société Exemple, role: [validation, destinataire] }
+evolutions:                # référence et nombre de pages remplis tout seuls
+    - { version: 1.10, nature: Création, redacteur: C. Exemple, date: 23/12/2026, visa: OK }
 ---
 ```
 
-La ligne de commande passe avant les métadonnées. Toutes les clés, y compris
-celles que md2pdf ne connaît pas, sont transmises au template. Les valeurs
-gardent leur écriture d'origine (`1.10` reste `1.10`). Exemple complet :
-[`examples/rapport.md`](examples/rapport.md).
+Toutes les clés, y compris celles que md2pdf ne connaît pas, sont transmises au
+template. Les valeurs gardent leur écriture d'origine (`1.10` reste `1.10`).
+Exemple complet : [`examples/rapport.md`](examples/rapport.md).
+
+### Réglages communs : `md2pdf.yaml`
+
+Les mêmes clés, sans les `---`, peuvent être écrites une seule fois dans un
+fichier `md2pdf.yaml`, placé dans le dossier des documents ou un dossier parent
+(le plus proche est utilisé) :
+
+```yaml
+template: ./charte
+author: Camille Exemple
+organisation: Société Exemple
+```
+
+Priorité : ligne de commande, en-tête du document, puis `md2pdf.yaml`. Un chemin
+est relatif au fichier qui le contient.
 
 ## Templates
 
@@ -115,8 +120,7 @@ cherché dans `~/.config/md2pdf/templates/`, puis parmi les templates fournis :
 
 - `default` : titre et sommaire facultatifs, mise en page donnée par le style.
 - `rapport` : page de garde, sommaire, bandeau latéral, destinataires et
-  évolutions. Réglages par métadonnées : `couleur: "#c5000b"`, `logo` (chemin
-  relatif au document), `organisation`, `coordonnees`, `mention`.
+  évolutions. Réglages par métadonnées : `couleur: "#c5000b"`, `logo`, `organisation`, `coordonnees`, `mention`.
 
 Pour une charte graphique complète, partir de `rapport` évite de tout réécrire :
 
@@ -148,28 +152,30 @@ Exemple minimal (page A5 paysage, sans marge) :
 #set text(size: 10pt)
 ```
 
-Le seuil de paysage n'est pas une variable Typst : la détection est faite
-par le programme Rust avant compilation (`--landscape-threshold`).
+Le passage en paysage suit le style : les blocs sont mesurés avec sa police, ses
+marges et son format de page.
 
-## Sauts de page et paysage
+## Repères de mise en page
+
+Quand la bascule automatique ne suffit pas, des commentaires HTML, seuls sur leur
+ligne, donnent la main. Ils sont invisibles sur une forge Git ou dans un éditeur.
 
 ```markdown
-::: pb
-:::
+<!-- saut-de-page -->
 
-## Titre sur une nouvelle page {.pb}
-
-::: landscape
+<!-- paysage -->
 Contenu en paysage, même du simple texte.
-:::
+<!-- /paysage -->
+
+<!-- portrait -->
+Contenu gardé en portrait, même trop large.
+<!-- /portrait -->
 ```
 
-La bascule automatique concerne les blocs de code dont une ligne dépasse le
-seuil, les tableaux dont les colonnes ne peuvent pas se réduire assez (une
-longue phrase dans une cellule revient à la ligne) et les images seules dans
-leur paragraphe, plus larges que hautes et de plus de 718 pixels. Donner une
-largeur à l'image, avec `![](capture.png){width=60%}`, la garde en portrait.
-Rien ne bascule dans une liste ou une citation.
+Les images restent en portrait, réduites à la largeur de la page. Seules
+basculent celles d'au moins 1400 pixels de large et deux fois plus larges que
+hautes. Pour choisir une taille : `<img src="capture.png" width="300">` (ou
+`width="50%"`). Rien ne bascule dans une liste ou une citation.
 
 ## Markdown supporté (v1)
 
@@ -177,8 +183,8 @@ Titres ATX/setext, paragraphes, gras/italique/barré/code inline, listes à puce
 et ordonnées imbriquées (y compris cases à cocher), citations, blocs de code
 avec coloration syntaxique, liens (web et internes, `[texte](#titre)`), images
 locales, tableaux GFM avec alignement, notes de bas de page, séparateurs
-(`---`, rendus par un filet), échappements. `<br>` et les commentaires HTML
-sont reconnus ; le reste du HTML est rendu en texte brut avec un avertissement.
+(`---`, rendus par un filet), échappements. `<br>`, `<img>` et les
+commentaires HTML sont reconnus ; le reste du HTML est rendu en texte brut avec un avertissement.
 
 Limites v1 : pas de téléchargement des images distantes, pas de formules
 mathématiques, pas de stdin ni de conversion multi-fichiers.
@@ -199,7 +205,8 @@ Les tests E2E génèrent de vrais PDFs et vérifient la géométrie des pages
 
 - `src/meta.rs` : métadonnées YAML.
 - `src/template.rs` : recherche et lecture des templates.
-- `src/directives.rs` : blocs `::: nom`.
+- `src/directives.rs` : repères de mise en page.
+- `src/layout.rs` : mesure des blocs dans la vraie mise en page.
 - `src/convert.rs` — Markdown → markup Typst (échappement, tables
   insécables, sections `#page(flipped: true)` pour le paysage).
 - `src/compile.rs` — monde Typst minimal (fichiers, polices système +

@@ -174,10 +174,12 @@ fn fmt_diags(world: &MdWorld, diags: &typst::diag::EcoVec<SourceDiagnostic>) -> 
         .join("\n")
 }
 
-fn compile_in(world: &MdWorld) -> Result<PagedDocument> {
+fn compile_in(world: &MdWorld, show_warnings: bool) -> Result<PagedDocument> {
     let Warned { output, warnings } = compile::<PagedDocument>(world);
-    for warning in &warnings {
-        eprintln!("avertissement Typst : {}", world.format_diag(warning));
+    if show_warnings {
+        for warning in &warnings {
+            eprintln!("avertissement Typst : {}", world.format_diag(warning));
+        }
     }
     output.map_err(|diags| {
         anyhow::anyhow!(
@@ -187,16 +189,22 @@ fn compile_in(world: &MdWorld) -> Result<PagedDocument> {
     })
 }
 
+/// Première compilation, pour mesurer les blocs : les avertissements sont
+/// laissés à la compilation finale.
+pub fn compile_quiet(source: &str, root: &Path, template: &Template) -> Result<PagedDocument> {
+    compile_in(&MdWorld::new(source.to_string(), root, template), false)
+}
+
 /// Compile un source Typst en document paginé, en signalant les avertissements
 /// sur stderr (messages français et localisés).
 pub fn compile_doc(source: &str, root: &Path, template: &Template) -> Result<PagedDocument> {
-    compile_in(&MdWorld::new(source.to_string(), root, template))
+    compile_in(&MdWorld::new(source.to_string(), root, template), true)
 }
 
 /// Compile un source Typst et produit le PDF (octets).
 pub fn compile_pdf(source: &str, root: &Path, template: &Template) -> Result<Vec<u8>> {
     let world = MdWorld::new(source.to_string(), root, template);
-    let doc = compile_in(&world)?;
+    let doc = compile_in(&world, true)?;
     pdf(&doc, &PdfOptions::default()).map_err(|diags| {
         anyhow::anyhow!(
             "échec de la génération PDF :\n{}",
