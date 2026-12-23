@@ -44,6 +44,10 @@ const EMBEDDED: &[(&str, Files)] = &[
                 include_bytes!("../templates/report/template.typ"),
             ),
             (
+                "office.typ",
+                include_bytes!("../templates/report/office.typ"),
+            ),
+            (
                 "labels.yaml",
                 include_bytes!("../templates/report/labels.yaml"),
             ),

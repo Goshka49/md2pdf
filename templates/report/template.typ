@@ -47,8 +47,26 @@
   result
 }
 
-#let full-page(path) = if path != none {
-  image(path, width: 100%, height: 100%, fit: "stretch")
+// Settings can arrive as text ("12pt", "1.15") or as booleans.
+#let to-number(value) = if type(value) == str { float(value) } else { value }
+#let is-true(value) = value in (true, "true")
+
+// Text settings shared by headings and the title.
+#let text-options(look) = {
+  let options = (:)
+  if "font" in look { options.font = look.font }
+  if "size" in look { options.size = to-length(look.size) }
+  if "color" in look { options.fill = rgb(look.color) }
+  if "bold" in look { options.weight = if is-true(look.bold) { "bold" } else { "regular" } }
+  if "italic" in look { options.style = if is-true(look.italic) { "italic" } else { "normal" } }
+  options
+}
+
+// Effects of a heading level or of the title that are not text settings.
+#let decorate(look, body) = {
+  if is-true(look.at("uppercase", default: false)) { body = upper(body) }
+  if is-true(look.at("underline", default: false)) { body = underline(offset: 3pt, body) }
+  body
 }
 
 // Fixed texts in the document language, with the overrides from `labels`.
@@ -111,6 +129,8 @@
   let organization = setting("organization", organization)
   let contact = setting("contact", contact)
   let labels = read-labels(meta)
+  let look-of-headings = setting("headings", (:))
+  let look-of-tables = setting("table", (:))
   let notice = setting("notice", if notice == auto { labels.rights } else { notice })
   let title = setting("title", none)
   let authors = as-list(setting("author", none))
@@ -150,6 +170,18 @@
     place(top + left, rect(width: 1.5cm, height: 100% - 3cm, fill: color))
     place(bottom + left, rect(width: 1.5cm, height: 2.5cm, fill: luma(204)))
   }
+  // Page background: an image or PDF, or a function that draws it.
+  let full-page(source) = if type(source) == function {
+    block(width: 100%, height: 100%, with-fields(source(meta)))
+  } else if source != none {
+    image(source, width: 100%, height: 100%, fit: "stretch")
+  }
+  // A function draws in the whole margin; zones use the standard band.
+  let whole-margin(position, draw) = block(
+    width: 100%,
+    height: 100%,
+    align(position, with-fields(draw(meta))),
+  )
   let band(zones) = {
     set text(size: 8pt)
     set image(height: 1.1cm)
@@ -189,28 +221,68 @@
     foreground: if setting("watermark", none) != none {
       rotate(-45deg, text(size: 80pt, weight: "bold", fill: luma(120, 25%), meta.watermark))
     },
-    header: if header != false { band(header) },
-    footer: if footer != false { band(footer) },
+    ..if type(header) == function { (header-ascent: 0pt) },
+    ..if type(footer) == function { (footer-descent: 0pt) },
+    header: if type(header) == function { whole-margin(top, header) } else if header != false {
+      band(header)
+    },
+    footer: if type(footer) == function { whole-margin(bottom, footer) } else if footer != false {
+      band(footer)
+    },
   )
 
   // --- Text ---
   set text(font: setting("font", font), size: to-length(setting("font-size", 10pt)))
-  set par(leading: 0.65em, spacing: 1.1em, justify: setting("justify", false) == true)
-  set heading(numbering: if setting("numbering", false) == true { "1.1" })
+  set text(fill: rgb(meta.text-color)) if "text-color" in meta
+  // `line-spacing` counts lines as an office suite does; 0.67em is about the
+  // height of the capitals, which Typst leaves out of the leading.
+  let leading = if "line-spacing" in meta {
+    (to-number(meta.line-spacing) * 1.2 - 0.67) * 1em
+  } else { 0.65em }
+  let spacing = if "paragraph-spacing" in meta {
+    leading + to-length(meta.paragraph-spacing)
+  } else { calc.max(leading, 1.1em) }
+  set par(leading: leading, spacing: spacing, justify: setting("justify", false) == true)
+  let numbering = setting("numbering", false)
+  set heading(numbering: if numbering == true { "1.1" } else if type(numbering) == str { numbering })
   show figure.where(kind: table): set figure.caption(position: top)
   show figure.caption: set text(size: 0.9em, style: "italic")
   set list(indent: 0.5em, spacing: 0.8em)
   set enum(indent: 0.5em, spacing: 0.8em)
 
   show heading: set block(above: 1.6em, below: 1em)
-  let headings = setting("headings", (:))
-  let underlined = headings.at("underline", default: true) == true
-  show heading: set text(fill: rgb(headings.color)) if "color" in headings
-  show heading: it => if underlined and it.level <= 2 { underline(offset: 3pt, it) } else { it }
+  let underlined = look-of-headings.at("underline", default: true) == true
+  show heading: set text(..text-options((
+    :
+    ..if "color" in look-of-headings { (color: look-of-headings.color) },
+    ..if "font" in look-of-headings { (font: look-of-headings.font) },
+  )))
+  show heading: it => {
+    let own = look-of-headings.at("level-" + str(it.level), default: (:))
+    // The level decides on its own underline.
+    if "underline" not in own and underlined and it.level <= 2 { own.underline = true }
+    decorate(own, it)
+  }
   show heading.where(level: 1): set text(size: 1.7em)
   show heading.where(level: 2): set text(size: 1.4em)
   show heading.where(level: 3): set text(size: 1.25em)
   show heading.where(level: 4): set text(size: 1.1em)
+  show: body => {
+    for (key, look) in look-of-headings {
+      if not key.starts-with("level-") { continue }
+      let target = heading.where(level: int(key.trim("level-", at: start)))
+      let space = (:)
+      if "above" in look { space.above = to-length(look.above) }
+      if "below" in look { space.below = to-length(look.below) }
+      body = {
+        show target: set text(..text-options(look))
+        show target: set block(..space)
+        show target: set align(read-align(look.align).x) if "align" in look
+        body
+      }
+    }
+    body
+  }
 
   // Table of contents entries, which target a heading, stay black.
   show link: it => if type(it.dest) in (str, label) {
@@ -239,8 +311,19 @@
   }
 
   // --- Tables and quotes ---
-  set table(stroke: 0.75pt + black, inset: (x: 6pt, y: 5pt))
+  let border = look-of-tables.at("border", default: "#000000")
+  let border-width = to-length(look-of-tables.at("border-width", default: 0.75pt))
+  set table(
+    stroke: if border != false { border-width + rgb(border) },
+    inset: (x: 6pt, y: 5pt),
+  )
+  set table(
+    fill: (_, y) => if y == 0 { rgb(look-of-tables.header-color) },
+  ) if "header-color" in look-of-tables
   show table.cell.where(y: 0): set text(weight: "bold")
+  show table.cell.where(y: 0): set text(
+    fill: rgb(look-of-tables.header-text-color),
+  ) if "header-text-color" in look-of-tables
   show quote.where(block: true): it => block(
     width: 100%,
     fill: rgb("#e8f1f8"),
@@ -272,7 +355,10 @@
       background: if background != none { full-page(background) } else { sidebar },
       header: none,
       footer: if page-body == true { standard-footer },
-      if page-body == true { standard } else if page-body == false { [] } else {
+      if page-body == true { standard } else if page-body == false { [] } else if type(page-body) == function {
+        // A Typst file is used as is.
+        align(read-align(settings.at("align", default: "center")), with-fields(page-body(meta)))
+      } else {
         set align(read-align(settings.at("align", default: "center")))
         // Headings are decorative there: not underlined, numbered or listed
         // in the table of contents.
@@ -284,7 +370,7 @@
         ))
         set heading(numbering: none, outlined: false, bookmarked: false)
         set text(size: 1.1em)
-        if type(page-body) == function { page-body(meta) } else { with-fields(page-body) }
+        with-fields(page-body)
       },
     )
   }
@@ -326,6 +412,21 @@
         }
         v(2fr)
       },
+    )
+  }
+
+  // Without a cover, the title opens the document.
+  if cover == false and title != none {
+    let look = (size: 1.9em, bold: true) + setting("title-style", (:))
+    set text(fill: color, hyphenate: false)
+    block(
+      width: 100%,
+      above: to-length(look.at("above", default: 0pt)),
+      below: to-length(look.at("below", default: 1.5em)),
+      align(
+        read-align(look.at("align", default: "left")).x,
+        text(..text-options(look), decorate(look, title)),
+      ),
     )
   }
 

@@ -164,6 +164,57 @@ impl MdWorld {
     }
 }
 
+/// Fonts with the same widths, used when the original is not installed.
+pub fn substitute(font: &str) -> Option<&'static str> {
+    Some(match font.to_lowercase().as_str() {
+        "calibri" => "Carlito",
+        "cambria" => "Caladea",
+        "arial" | "helvetica" => "Liberation Sans",
+        "times new roman" => "Liberation Serif",
+        "courier new" => "Liberation Mono",
+        _ => return None,
+    })
+}
+
+/// Fonts available to a template whose fonts are in `dir`.
+pub struct Fonts(FontStore);
+
+impl Fonts {
+    pub fn load(dir: &Path) -> Self {
+        let mut fonts = FontStore::new();
+        if dir.is_dir() {
+            fonts.extend(scan(dir));
+        }
+        fonts.extend(embedded());
+        for data in embedded_fonts() {
+            for font in Font::iter(Bytes::new(data)) {
+                let info: FontInfo = font.info().clone();
+                fonts.push((font, info));
+            }
+        }
+        fonts.extend(system());
+        Fonts(fonts)
+    }
+
+    /// Height above and below the baseline of a line of text, for a size of 1,
+    /// as office suites compute it. `None` if the font is not installed.
+    pub fn line(&self, name: &str) -> Option<(f64, f64)> {
+        let index = self
+            .0
+            .book()
+            .select(&name.to_lowercase(), typst::text::FontVariant::default())?;
+        let font = self.0.font(index)?;
+        let face = ttf_parser::Face::parse(font.data(), font.index()).ok()?;
+        let table = face.tables().hhea;
+        let units = f64::from(face.units_per_em());
+        let gap = f64::from(table.line_gap.max(0));
+        Some((
+            (f64::from(table.ascender) + gap) / units,
+            -f64::from(table.descender) / units,
+        ))
+    }
+}
+
 /// Joins diagnostics into a multi-line message.
 fn fmt_diags(world: &MdWorld, diags: &typst::diag::EcoVec<SourceDiagnostic>) -> String {
     diags
@@ -176,7 +227,20 @@ fn fmt_diags(world: &MdWorld, diags: &typst::diag::EcoVec<SourceDiagnostic>) -> 
 fn compile_in(world: &MdWorld, show_warnings: bool) -> Result<PagedDocument> {
     let Warned { output, warnings } = compile::<PagedDocument>(world);
     if show_warnings {
+        let mut unknown_fonts = std::collections::HashSet::new();
         for warning in &warnings {
+            // A substitute with the same widths gives the same layout.
+            let replaced = warning
+                .message
+                .strip_prefix("unknown font family: ")
+                .and_then(substitute)
+                .is_some_and(|f| world.fonts.book().contains_family(&f.to_lowercase()));
+            // One line for each missing font is enough.
+            let repeated = warning.message.starts_with("unknown font family")
+                && !unknown_fonts.insert(warning.message.clone());
+            if replaced || repeated {
+                continue;
+            }
             eprintln!("Typst warning: {}", world.format_diag(warning));
         }
     }

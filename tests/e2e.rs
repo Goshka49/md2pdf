@@ -659,3 +659,121 @@ fn labels_are_available_and_can_be_overridden() {
     let out = text_of(dir.path(), md, &["-t", "report"]);
     assert!(out.contains("Odbiorcy") && out.contains("Company"), "{out}");
 }
+
+#[test]
+fn typst_files_draw_the_margins_and_backgrounds() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["header", "footer", "background", "cover"] {
+        std::fs::write(
+            dir.path().join(format!("{name}.typ")),
+            format!("#let page(meta) = [#place(top + left)[{name}: \\$client\\$]]\n"),
+        )
+        .unwrap();
+    }
+    let settings = "page: { background: background.typ, background-landscape: background.typ }\n\
+         header: header.typ\nfooter: footer.typ\ntoc: false\n\
+         cover: { background: background.typ, content: cover.typ }\n";
+    let md = format!("---\nclient: ACME\n{settings}---\n# T\n\ntext\n");
+    let out = text_of(dir.path(), &md, &["-t", "report"]);
+    for (word, count) in [
+        ("header: ACME", 1),
+        ("footer: ACME", 1),
+        ("background: ACME", 2),
+        ("cover: ACME", 1),
+    ] {
+        assert_eq!(out.matches(word).count(), count, "{word} in {out}");
+    }
+    let input = dir.path().join("doc.md");
+    std::fs::write(&input, format!("---\n{settings}---\n# T\n")).unwrap();
+    let args = Args::parse_from(["md2pdf", input.to_str().unwrap(), "-t", "report"]);
+    let warnings = prepare(&args).unwrap().warnings;
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("header: field $client$")),
+        "{warnings:?}"
+    );
+}
+
+/// Font sizes and colors of the letters of a word, in document order.
+fn looks_of(dir: &Path, header: &str, body: &str, word: &str) -> Vec<(f64, String)> {
+    fn walk(frame: &typst::layout::Frame, word: &str, out: &mut Vec<(f64, String)>) {
+        for (_, item) in frame.items() {
+            match item {
+                typst::layout::FrameItem::Group(group) => walk(&group.frame, word, out),
+                typst::layout::FrameItem::Text(text) if text.text.contains(word) => {
+                    let fill = match &text.fill {
+                        typst::visualize::Paint::Solid(color) => color.to_hex().to_string(),
+                        other => format!("{other:?}"),
+                    };
+                    out.push((text.size.to_pt(), fill));
+                }
+                _ => {}
+            }
+        }
+    }
+    let input = dir.join("doc.md");
+    std::fs::write(&input, format!("---\n{header}\n---\n{body}")).unwrap();
+    let args = Args::parse_from([
+        "md2pdf",
+        input.to_str().unwrap(),
+        "-t",
+        "report",
+        "--no-toc",
+    ]);
+    let doc = prepare(&args).unwrap();
+    let compiled = compile_doc(&doc.source, &doc.base_dir, &doc.template).unwrap();
+    let mut out = Vec::new();
+    for page in compiled.pages() {
+        walk(&page.frame, word, &mut out);
+    }
+    out
+}
+
+#[test]
+fn text_and_heading_levels_can_be_styled() {
+    let dir = tempfile::tempdir().unwrap();
+    let header = "cover: false\ntext-color: \"#112233\"\nline-spacing: 1.15\n\
+         paragraph-spacing: 8pt\nfont: [IBM Plex Sans, DejaVu Sans Mono]\nnumbering: \"I.a\"\n\
+         headings:\n  underline: false\n  font: IBM Plex Sans\n\
+         \x20 level-1: { size: 20pt, color: \"#445566\", bold: false, italic: true, \
+         underline: true, uppercase: true, align: center, above: 24pt, below: 6pt }\n\
+         \x20 level-2: { size: 15pt }";
+    let body = "# T\n\n## One\n\nplain\n\n### Two\n\nend\n";
+    let look = |word: &str| looks_of(dir.path(), header, body, word);
+    let heading = look("ONE");
+    assert_eq!(heading[0].0, 20.0, "{heading:?}");
+    assert!(heading[0].1.contains("#445566"), "{heading:?}");
+    assert_eq!(look("Two")[0].0, 15.0);
+    assert!(look("plain")[0].1.contains("#112233"));
+    let text = text_of(
+        dir.path(),
+        &format!("---\n{header}\n---\n{body}"),
+        &["-t", "report", "--no-toc"],
+    );
+    assert!(text.contains("I ONE") && text.contains("I.a"), "{text}");
+}
+
+#[test]
+fn tables_can_be_styled() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = "| Head |\n|---|\n| cell |\n";
+    let header = "table: { header-color: \"#0b3d2e\", header-text-color: \"#ffeedd\", \
+                  border: \"#999999\", border-width: 0.5pt }";
+    let look = looks_of(dir.path(), header, body, "Head");
+    assert!(look[0].1.contains("#ffeedd"), "{look:?}");
+    looks_of(dir.path(), "table: { border: false }", body, "Head");
+}
+
+#[test]
+fn title_is_shown_without_a_cover() {
+    let dir = tempfile::tempdir().unwrap();
+    let title = |header: &str| looks_of(dir.path(), header, "# Name\n\ntext\n", "Name");
+    // Once on the page, once more in the footer.
+    let default = title("cover: false");
+    assert_eq!(default[0].0, 19.0, "{default:?}");
+    let styled =
+        title("cover: false\ntitle-style: { size: 30pt, color: \"#c5000b\", bold: false }");
+    assert_eq!(styled[0].0, 30.0, "{styled:?}");
+    assert!(styled[0].1.contains("#c5000b"), "{styled:?}");
+}

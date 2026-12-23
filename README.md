@@ -40,6 +40,7 @@ md2pdf input.md --style style.typ    # your own Typst style
 | `INPUT.md` | Markdown file to convert. |
 | `-o, --output <FILE>` | Output PDF (default: `<input>.pdf`). |
 | `--new-template <FOLDER>` | Creates a template folder to customize. |
+| `--from <FILE>` | With `--new-template`: copies the look of a Word or LibreOffice document. |
 | `-t, --template <NAME\|FOLDER>` | Template to use (built in: `default`, `report`). |
 | `-s, --style <FILE>` | Typst file: replaces the default style, or adjusts the chosen template. |
 | `-l, --lang <LANG>` | Document language, such as `fr` or `pt-BR` (default: detected). |
@@ -137,16 +138,46 @@ page (`last-page.md`). No code is needed:
 | --- | --- |
 | `organization`, `contact`, `notice` | Company texts. |
 | `logo`, `color`, `sidebar` | Visual identity (`sidebar: false` removes the side band). |
-| `font`, `font-size`, `justify` | Text. Fonts from the `fonts/` subfolder are used. |
-| `headings: { color, underline }`, `numbering` | Headings. |
+| `font`, `font-size`, `text-color`, `line-spacing`, `paragraph-spacing`, `justify` | Text. Fonts from the `fonts/` subfolder are used. |
+| `headings: { color, underline, font, level-1: { size, color, bold, italic, uppercase, align, above, below } }` | Headings, down to `level-6`. |
+| `numbering` | `true`, or a pattern such as `"I.1"`. |
+| `table: { header-color, header-text-color, border, border-width }` | Tables. |
 | `page: { format, margins, background, background-landscape }` | Page: `a4`, `letter`, `legal`... `background` accepts a letterhead as a PDF or an image. |
-| `header`, `footer` | `left`, `center` and `right` areas, or `false`. |
+| `header`, `footer` | `left`, `center` and `right` areas, a `.typ` file, or `false`. |
 | `cover`, `last-page` | Cover and last page (see below). |
 | `watermark` | Text across the pages, such as `DRAFT`. |
 | `labels` | Fixed texts (see [Language](#language)). |
 
 These are the keys of the `report` template. They also work in `md2pdf.yaml` or
 in the header of a document, which takes precedence over the template.
+
+### Start from a Word or LibreOffice document
+
+```bash
+md2pdf --new-template my-brand --from "Company template.dotx"
+md2pdf document.md --template ./my-brand
+```
+
+`--from` reads a `.docx`, `.dotx`, `.odt` or `.ott` file, without Word or
+LibreOffice installed, and creates the same kind of folder. It takes over the
+page size and margins, fonts, colors, headings and their numbering, tables, logo,
+header, footer, watermark, page background, cover and last page.
+
+- **Cover**: the first page, when a page or section break follows it. **Last
+  page**: the last one, when it has no heading. The other pages are sample text
+  and are dropped.
+- **Fields**: the title, subtitle, author, date and company of the cover become
+  fields filled in by each document. So do page numbers, and content controls
+  that show their placeholder.
+- **Editing**: settings are in `template.yaml`. The header, footer, cover and last
+  page are `.typ` files, close to the original layout; each one can be replaced
+  with texts, a Markdown file or a PDF.
+- **Fonts**: those that are neither installed nor embedded in the document are
+  listed. Copy their files to the `fonts/` subfolder.
+
+Not taken over: charts, SmartArt, EMF and WMF images, lists and a different first
+page header when there is no cover. Older `.doc` files must be saved as `.docx`
+first. Compare the first PDF with your model.
 
 ### Cover and last page
 
@@ -242,6 +273,7 @@ End-to-end tests build real PDFs and check their pages and texts.
 - `src/meta.rs`: YAML metadata.
 - `src/template.rs`: template lookup and reading.
 - `src/pages.rs`: cover, last page, header and footer.
+- `src/office/`: templates created from Word and LibreOffice documents.
 - `src/directives.rs`: layout markers.
 - `src/layout.rs`: block measurement in the real layout.
 - `src/convert.rs`: Markdown to Typst markup.

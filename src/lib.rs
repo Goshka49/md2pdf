@@ -6,6 +6,7 @@ pub mod directives;
 pub mod escape;
 pub mod layout;
 pub mod meta;
+mod office;
 pub mod pages;
 pub mod template;
 
@@ -32,6 +33,10 @@ pub struct Args {
     /// Create a template folder to customize, then exit.
     #[arg(long, value_name = "FOLDER", conflicts_with = "input")]
     pub new_template: Option<PathBuf>,
+    /// Word or LibreOffice document (.docx, .dotx, .odt, .ott) whose look is
+    /// copied to the new template.
+    #[arg(long, value_name = "FILE", requires = "new_template")]
+    pub from: Option<PathBuf>,
     /// Template: folder holding a `template.yaml`, or name of an installed or
     /// built-in template (default, report).
     #[arg(short, long)]
@@ -280,6 +285,17 @@ fn meta_to_typst(meta: &Metadata, opts: &ConvertOptions, warnings: &mut Vec<Stri
 
 /// Entry point, separate from `main` for tests.
 pub fn run(args: Args) -> Result<()> {
+    if let (Some(dir), Some(file)) = (&args.new_template, &args.from) {
+        for note in office::import(file, dir)? {
+            eprintln!("note: {note}");
+        }
+        println!(
+            "template created in {} from {}: settings are in template.yaml",
+            dir.display(),
+            file.display()
+        );
+        return Ok(());
+    }
     if let Some(dir) = &args.new_template {
         Template::create(dir)?;
         println!(

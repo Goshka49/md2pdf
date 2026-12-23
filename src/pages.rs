@@ -3,6 +3,9 @@
 //! A page (`cover` or `last-page`) is `false`, a file, or a group
 //! `{ background, content, align, margins }`. A PDF or image file becomes the
 //! background of the page, a `.md` or `.typ` file its content.
+//!
+//! A `.typ` file, which defines `#let page(meta) = …`, can also draw the
+//! header, the footer and the backgrounds.
 
 use std::path::{Path, PathBuf};
 
@@ -29,6 +32,9 @@ pub fn resolve_paths(meta: &mut Metadata, dir: &Path) -> Result<()> {
                         absolute(path, dir).context("page")?;
                     }
                 }
+            }
+            (band, Value::Text(path)) if BANDS.contains(&band) && is_typst(path) => {
+                absolute(path, dir).with_context(|| band.to_string())?;
             }
             (page, value) if PAGES.contains(&page) => {
                 if let Value::Text(file) = value {
@@ -66,6 +72,11 @@ fn absolute(path: &mut String, dir: &Path) -> Result<()> {
     Ok(())
 }
 
+fn is_typst(file: &str) -> bool {
+    // A header can be a text: a file name holds no line break.
+    file.ends_with(".typ") && !file.contains('\n')
+}
+
 fn is_background(file: &str) -> bool {
     let ext = Path::new(file)
         .extension()
@@ -92,12 +103,27 @@ pub fn render(meta: &mut Metadata, warnings: &mut Vec<String>) -> Result<()> {
         if PAGES.contains(&key.as_str()) {
             let Value::Map(map) = value else { continue };
             for (k, v) in map {
-                if let ("content", Value::Text(path)) = (k.as_str(), &*v) {
+                let Value::Text(path) = &*v else { continue };
+                if k == "content" || (k == "background" && is_typst(path)) {
                     *v = Value::Typst(page_content(path, key, &mut check, &mut notes)?);
+                }
+            }
+        } else if key == "page" {
+            let Value::Map(map) = value else { continue };
+            for (k, v) in map {
+                match v {
+                    Value::Text(path) if k.starts_with("background") && is_typst(path) => {
+                        *v = Value::Typst(page_content(path, key, &mut check, &mut notes)?);
+                    }
+                    _ => {}
                 }
             }
         } else if BANDS.contains(&key.as_str()) {
             if let Value::Text(text) = value {
+                if is_typst(text) {
+                    *value = Value::Typst(page_content(text, key, &mut check, &mut notes)?);
+                    continue;
+                }
                 *value = Value::Map(vec![("center".to_string(), Value::Text(text.clone()))]);
             }
             let Value::Map(map) = value else { continue };
@@ -124,10 +150,19 @@ fn page_content(
     let file = PathBuf::from(path);
     match file.extension().and_then(|e| e.to_str()) {
         // The file defines `#let page(meta) = …`.
-        Some("typ") => Ok(format!(
-            "{{ import \"{}\": page; page }}",
-            escape_string(path)
-        )),
+        Some("typ") => {
+            let code =
+                std::fs::read_to_string(&file).with_context(|| format!("cannot read {path}"))?;
+            // Fields are written `\$name\$` there; a plain `$` is a formula.
+            let escaped: Vec<&str> = code.split("\\$").collect();
+            for name in escaped.iter().skip(1).step_by(2) {
+                check(&format!("${name}$"), place);
+            }
+            Ok(format!(
+                "{{ import \"{}\": page; page }}",
+                escape_string(path)
+            ))
+        }
         Some("md") => {
             let text =
                 std::fs::read_to_string(&file).with_context(|| format!("cannot read {path}"))?;
