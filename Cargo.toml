@@ -1,0 +1,15 @@
+[package]
+name = "md2pdf"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+pulldown-cmark = "0.13"
+typst = "0.15"
+typst-pdf = "0.15"
+typst-kit = "0.15"
+
+[profile.dev]
+opt-level = 1
