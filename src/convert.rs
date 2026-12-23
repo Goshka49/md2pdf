@@ -7,6 +7,7 @@ use std::{collections::HashMap, path::PathBuf};
 type Iter<'e> = std::iter::Peekable<std::vec::IntoIter<Event<'e>>>;
 
 /// Options de conversion.
+#[derive(Clone)]
 pub struct ConvertOptions {
     /// Largeur (caractères) au-delà de laquelle un bloc passe en paysage.
     pub landscape_threshold: usize,
@@ -44,10 +45,13 @@ pub fn convert(markdown: &str, opts: &ConvertOptions) -> ConvertResult {
         opts,
         out: String::new(),
         footnotes,
+        footnote_index: HashMap::new(),
         warnings,
         pending_sep: false,
         html_warned: false,
         landscape_open: false,
+        in_quote: 0,
+        quote_landscape_warned: false,
     };
     let mut it = body_events.into_iter().peekable();
     w.blocks(&mut it);
@@ -99,34 +103,49 @@ fn split_footnotes<'e>(
 }
 
 /// Rend un fragment d'événements blocs en markup Typst (sans \n final).
+///
+/// Les définitions de footnote sont rendues sans section paysage (un `#page`
+/// serait illégal dans le conteneur `#footnote[...]`) et toujours terminées
+/// proprement (`finish`).
 fn render_snippet<'e>(
     events: Vec<Event<'e>>,
     opts: &ConvertOptions,
     warnings: &mut Vec<String>,
 ) -> String {
+    let mut opts_snip = (*opts).clone();
+    opts_snip.landscape_threshold = usize::MAX;
     let mut w = TypstWriter {
-        opts,
+        opts: &opts_snip,
         out: String::new(),
         footnotes: HashMap::new(),
+        footnote_index: HashMap::new(),
         warnings: std::mem::take(warnings),
         pending_sep: false,
         html_warned: false,
         landscape_open: false,
+        in_quote: 0,
+        quote_landscape_warned: false,
     };
     let mut it = events.into_iter().peekable();
     w.blocks(&mut it);
     *warnings = std::mem::take(&mut w.warnings);
-    w.out.trim_end().to_string()
+    w.finish().body.trim_end().to_string()
 }
 
 struct TypstWriter<'a> {
     opts: &'a ConvertOptions,
     out: String,
     footnotes: HashMap<String, String>,
+    /// Numéro attribué à chaque footnote à sa première émission (dans l'ordre
+    /// des références), pour les renvois ultérieurs.
+    footnote_index: HashMap<String, usize>,
     warnings: Vec<String>,
     pending_sep: bool,
     html_warned: bool,
     landscape_open: bool,
+    /// Profondeur des citations courantes : pas de paysage dedans.
+    in_quote: usize,
+    quote_landscape_warned: bool,
 }
 
 impl<'a, 'e> TypstWriter<'a> {
@@ -168,7 +187,19 @@ impl<'a, 'e> TypstWriter<'a> {
     }
 
     /// Ouvre une section paysage (une seule pour des blocs larges adjacents).
+    /// Interdit à l'intérieur d'une citation (Typst refuse un `#page` dans
+    /// `#quote[...]`) : le bloc reste en portrait, avec un avertissement.
     fn open_landscape(&mut self) {
+        if self.in_quote > 0 {
+            if !self.quote_landscape_warned {
+                self.quote_landscape_warned = true;
+                self.warnings.push(
+                    "bloc large dans une citation : rendu en portrait (pas de paysage dans une citation)"
+                        .to_string(),
+                );
+            }
+            return;
+        }
         if !self.landscape_open {
             self.sep();
             self.out.push_str("#page(flipped: true)[\n");
@@ -226,6 +257,7 @@ impl<'a, 'e> TypstWriter<'a> {
             }
             Event::Start(Tag::BlockQuote(_)) => {
                 self.sep();
+                self.in_quote += 1;
                 self.out.push_str("#quote[");
                 loop {
                     match it.next() {
@@ -235,6 +267,7 @@ impl<'a, 'e> TypstWriter<'a> {
                     }
                 }
                 self.out.push(']');
+                self.in_quote -= 1;
                 self.pending_sep = true;
             }
             Event::Start(Tag::CodeBlock(kind)) => self.code_block(it, &kind),
@@ -306,11 +339,17 @@ impl<'a, 'e> TypstWriter<'a> {
     }
 
     /// Contenu d'un item de liste. Consomme jusqu'à End(Item) inclus.
+    ///
+    /// Les événements de bloc (titre, code, citation, table, HTML, règle) sont
+    /// dispatcheés vers `block()` ; les paragraphes sont séparés ; tout autre
+    /// événement est consommé par `inline()`. Aucun chemin ne rend le flux
+    /// immobile (boucle infinie).
     fn item(&mut self, it: &mut Iter<'e>, indent: usize) {
+        let mut saw_para = false;
         loop {
             let peeked = it.peek().cloned();
             match peeked {
-                Some(Event::End(TagEnd::Item)) | None => {
+                None | Some(Event::End(TagEnd::Item)) => {
                     it.next();
                     break;
                 }
@@ -321,18 +360,47 @@ impl<'a, 'e> TypstWriter<'a> {
                 }
                 Some(Event::Start(Tag::Paragraph)) => {
                     it.next();
+                    if saw_para {
+                        // Deux paragraphes dans un même item : saut de ligne
+                        // vide explicite (Typst n'en inserts pas tout seul).
+                        self.out.push_str("\n\n");
+                    }
                     self.inline(it);
                     it.next(); // End(Paragraph)
+                    saw_para = true;
+                    self.pending_sep = true;
+                }
+                Some(Event::Start(Tag::Heading { .. }))
+                | Some(Event::Start(Tag::CodeBlock(_)))
+                | Some(Event::Start(Tag::BlockQuote(_)))
+                | Some(Event::Start(Tag::Table(_)))
+                | Some(Event::Start(Tag::HtmlBlock))
+                | Some(Event::Rule) => {
+                    let ev = it.next().expect("événement juste consommé");
+                    self.block(ev, it);
+                    saw_para = false;
                 }
                 Some(Event::TaskListMarker(checked)) => {
                     it.next();
                     self.out.push_str(if checked { "☑ " } else { "☐ " });
+                    saw_para = false;
+                }
+                Some(Event::FootnoteReference(name)) => {
+                    let name = name.to_string();
+                    it.next();
+                    self.footnote_at(&name);
+                    saw_para = false;
                 }
                 Some(Event::End(_)) => {
+                    // Fin inattendue : on avance plutôt que de boucler.
                     it.next();
                     break;
                 }
-                _ => self.inline(it),
+                _ => {
+                    // Événement inline : consomme jusqu'au prochain End/bloc.
+                    self.inline(it);
+                    saw_para = false;
+                }
             }
         }
     }
@@ -480,14 +548,27 @@ impl<'a, 'e> TypstWriter<'a> {
         }
     }
 
-    /// Footnote inline à l'endroit de la référence.
+    /// Footnote inline à l'endroit de la référence. Le corps n'est émis qu'à
+    /// la première référence ; les suivantes rendent le numéro en exposant
+    /// (Typst numérote les notes par ordre de première référence).
     fn footnote_at(&mut self, name: &str) {
-        if let Some(def) = self.footnotes.get(name).cloned() {
-            self.out.push_str("#footnote[");
-            self.out.push_str(&def);
-            self.out.push(']');
-        } else {
+        let Some(def) = self.footnotes.get(name).cloned() else {
             self.warn(format!("référence de footnote sans définition : {name}"));
+            return;
+        };
+        match self.footnote_index.get(name) {
+            Some(&n) => {
+                self.out.push_str("#super[(");
+                self.out.push_str(&n.to_string());
+                self.out.push_str(")]");
+            }
+            None => {
+                let n = self.footnote_index.len() + 1;
+                self.footnote_index.insert(name.to_string(), n);
+                self.out.push_str("#footnote[");
+                self.out.push_str(&def);
+                self.out.push(']');
+            }
         }
     }
 

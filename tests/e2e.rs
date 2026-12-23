@@ -138,6 +138,43 @@ fn missing_image_warns_but_succeeds() {
 }
 
 #[test]
+fn footnote_and_quote_with_wide_blocks_produce_pdf() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("wide_blocks.md");
+    let output = dir.path().join("wide_blocks.pdf");
+    let md = format!(
+        "# T\n\nUne note.[^n] et une citation.\n\n> citation avec bloc\n>\n>     ```\n>     {}\n>     ```\n>\n> fin.\n>\n\n[^n]: note avec bloc\n\n        ```\n        {}\n        ```\n",
+        "z".repeat(100),
+        "y".repeat(100)
+    );
+    std::fs::write(&input, md).unwrap();
+
+    run(test_args(&input, &output, None)).unwrap();
+    let bytes = std::fs::read(&output).unwrap();
+    assert!(bytes.starts_with(b"%PDF-"), "PDF invalide");
+}
+
+#[test]
+fn custom_style_with_include_works() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("inc.md");
+    let output = dir.path().join("inc.pdf");
+    let style_path = dir.path().join("style.typ");
+    let partial_path = dir.path().join("partial.typ");
+    std::fs::write(&partial_path, "#set text(size: 10pt)\n").unwrap();
+    std::fs::write(
+        &style_path,
+        "#include \"partial.typ\"\n#set page(width: 148mm, height: 210mm)\n",
+    )
+    .unwrap();
+    std::fs::write(&input, "# T\n\nCorps.\n").unwrap();
+
+    run(test_args(&input, &output, Some(&style_path))).unwrap();
+    let bytes = std::fs::read(&output).unwrap();
+    assert!(bytes.starts_with(b"%PDF-"), "PDF invalide avec #include");
+}
+
+#[test]
 fn sample_document_renders_with_landscape_pages() {
     let dir = tempfile::tempdir().unwrap();
     let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/sample.md");
