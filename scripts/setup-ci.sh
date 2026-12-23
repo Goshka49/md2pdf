@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Installs the Rust version of the project on a GitHub-hosted Ubuntu runner,
-# which already has rustup and the system tools (cc, curl, git, unzip, zip).
+# Installs the Rust version of the project on a GitHub-hosted runner (Linux,
+# macOS, or Windows with Git Bash), which already has rustup and the system tools.
 # Meant for the workflows in .github/workflows/, not for a personal machine.
 set -euo pipefail
 

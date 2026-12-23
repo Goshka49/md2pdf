@@ -1,0 +1,529 @@
+//! Hostile Markdown: nothing in a document is read as Typst code or markup, and
+//! one bad link or image never prevents the PDF.
+
+use std::fs;
+use std::path::Path;
+
+use clap::Parser as _;
+use md2pdf::compile::compile_doc;
+use md2pdf::{prepare, run, Args};
+use pulldown_cmark::{Event, Options, Parser, Tag};
+use typst::layout::{Frame, FrameItem};
+
+const SECRET: &str = "TOPSECRET";
+/// One wide page without page numbers: the text of the PDF is the one of the
+/// document, in the same order.
+const STYLE: &str = "#set page(width: 3000pt, height: 3000pt, numbering: none)\n\
+                     #set text(hyphenate: false)\n\
+                     #set list(marker: [•])\n";
+const PNG: &[u8] = include_bytes!("fixtures/1x1.png");
+
+/// Folder with a file that must not be read, an image and the style.
+fn folder() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("secret.txt"), SECRET).unwrap();
+    fs::write(dir.path().join("ok.png"), PNG).unwrap();
+    fs::write(dir.path().join("style.typ"), STYLE).unwrap();
+    dir
+}
+
+struct Output {
+    text: String,
+    warnings: Vec<String>,
+    source: String,
+}
+
+/// Text of the document as laid out, and warnings.
+fn try_render(dir: &Path, md: &str) -> Result<Output, String> {
+    let input = dir.join("doc.md");
+    fs::write(&input, md).unwrap();
+    let style = dir.join("style.typ");
+    let args = Args::parse_from([Path::new("md2pdf"), &input, Path::new("--style"), &style]);
+    let doc = prepare(&args).map_err(|e| format!("{e:#}"))?;
+    let pages = compile_doc(&doc.source, &doc.base_dir, &doc.template)
+        .map_err(|e| format!("{e:#}\n{}", doc.source))?;
+    let mut text = String::new();
+    for page in pages.pages() {
+        frame_text(&page.frame, &mut text);
+    }
+    Ok(Output {
+        text,
+        warnings: doc.warnings,
+        source: doc.source,
+    })
+}
+
+fn render(md: &str) -> Output {
+    try_render(folder().path(), md).unwrap_or_else(|e| panic!("{md:?}: {e}"))
+}
+
+fn frame_text(frame: &Frame, out: &mut String) {
+    for (_, item) in frame.items() {
+        match item {
+            FrameItem::Group(group) => frame_text(&group.frame, out),
+            FrameItem::Text(text) => out.push_str(&text.text),
+            _ => {}
+        }
+    }
+}
+
+/// Text without spaces, line breaks or list bullets.
+fn squeeze(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '•' | '\u{200b}' | '\u{ad}'))
+        .collect()
+}
+
+/// Text that a Markdown document shows, code and unknown HTML included.
+fn expected(md: &str) -> String {
+    let options =
+        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_FOOTNOTES;
+    let mut text = String::new();
+    for event in Parser::new_ext(md, options) {
+        match event {
+            Event::Text(t) | Event::Code(t) => text.push_str(&t),
+            Event::InlineHtml(h) if !h.starts_with("<!--") && &*h != "<br>" => text.push_str(&h),
+            _ => {}
+        }
+    }
+    squeeze(&text)
+}
+
+fn assert_text(md: &str) {
+    let out = render(md);
+    assert_eq!(squeeze(&out.text), expected(md), "{md:?}\n{}", out.source);
+}
+
+/// Seeded generator (xorshift): the same documents at each run.
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n as u64) as usize
+    }
+
+    fn pick<'a>(&mut self, from: &[&'a str]) -> &'a str {
+        from[self.below(from.len())]
+    }
+
+    fn mix(&mut self, tokens: &[&str], max: usize) -> String {
+        (0..=self.below(max)).map(|_| self.pick(tokens)).collect()
+    }
+}
+
+/// Inline fragments that mean something in Typst, or in Markdown next to them.
+const INLINE: &[&str] = &[
+    "#read(\"secret.txt\")",
+    "#panic()",
+    "(read(\"secret.txt\"))",
+    ".len()",
+    ".a",
+    "`",
+    "``",
+    "```",
+    "` ",
+    " `",
+    "*",
+    "**",
+    "_",
+    "__",
+    "~~",
+    "~",
+    "[",
+    "]",
+    "(",
+    ")",
+    "](u)",
+    "[a](u)",
+    "[a]()",
+    "[a](#none)",
+    "\\",
+    "\\\\",
+    "/",
+    "//",
+    "/*",
+    "*/",
+    "-",
+    "--",
+    "-?",
+    "+",
+    "=",
+    "==",
+    "1",
+    "1.",
+    ".",
+    "..",
+    "...",
+    ":",
+    ";",
+    "\"",
+    "'",
+    "$",
+    "$x$",
+    "<x>",
+    "<",
+    ">",
+    "@x",
+    "@",
+    "&",
+    "&#10;",
+    "&#8232;",
+    "&#96;",
+    "&#92;",
+    "&lt;",
+    "%",
+    "^",
+    "{",
+    "}",
+    "u{41}",
+    "!",
+    "?",
+    "http://",
+    "https://a.b/(c",
+    "h",
+    "a",
+    "b",
+    "é",
+    "½",
+    "漢",
+    " ",
+    " ",
+    " ",
+    "<!-- c -->",
+    "<!-- c -->",
+    "<br>",
+    "<b>",
+];
+
+/// Fragments that can open a block.
+const BLOCK: &[&str] = &[
+    "\n",
+    "\n",
+    "\n\n",
+    "\n\n",
+    "\n> ",
+    "\n- ",
+    "\n  - ",
+    "\n3. ",
+    "\n1. ",
+    "\n# ",
+    "\n## ",
+    "\n    ",
+    "\n```\n",
+    "\n```c++ {x}\n",
+    "\n```1a`\n",
+    "\n~~~#panic()\n",
+    "\n~~~~\n",
+    "\n---\n",
+    "\n===\n",
+    "\n| a | b |\n|---|---|\n| ",
+    " | ",
+    "\n\nTable: ",
+    "[^1]",
+    "\n\n[^1]: ",
+    "\n<div>",
+    "</div>\n\n",
+    "\n<!-- landscape -->\n",
+    "\n<!-- /landscape -->\n",
+    "\n<!-- page-break -->\n",
+    "![",
+    "](ok.png)",
+    "](ok.png \"]#panic()\")",
+    "](nope\\\"#panic().png)",
+    "<img src=\"ok.png\" alt=\"\\\" + read('secret.txt')\" width=\"1%\">",
+    "\n\n<img src='ok.png' width='20pt, #panic()'>\n\n",
+    "- [ ] ",
+    "\t",
+    "\r",
+    "\u{b}",
+    "\u{c}",
+    "\u{85}",
+    "\u{2028}",
+    "\u{2029}",
+];
+
+/// Documents of each random test. `HOSTILE_DOCUMENTS=2000` searches further.
+fn documents() -> usize {
+    std::env::var("HOSTILE_DOCUMENTS").map_or(25, |n| n.parse().unwrap())
+}
+
+fn check(failures: &[String]) {
+    let shown = failures[..failures.len().min(5)].join("\n\n");
+    assert!(failures.is_empty(), "{} failures\n{shown}", failures.len());
+}
+
+/// Lists add numbers and markers of their own, HTML blocks other texts.
+fn shows_only_its_text(md: &str) -> bool {
+    !Parser::new(md).any(|e| matches!(e, Event::Start(Tag::List(_) | Tag::HtmlBlock)))
+}
+
+/// A line of inline fragments in one of the places it can take.
+fn place(random: &mut Random) -> String {
+    let line = random.mix(INLINE, 12);
+    match random.below(6) {
+        0 => format!("# {line}"),
+        1 => format!("> {line}"),
+        2 => format!("| {line} | y |\n|---|---|\n| {line} | z |"),
+        3 => format!("**{line}** ~~{line}~~ *{line}*"),
+        4 => format!("<!-- landscape -->\n\n{line}\n\n<!-- /landscape -->"),
+        _ => line,
+    }
+}
+
+#[test]
+fn random_inline_text_is_shown_as_written() {
+    let dir = folder();
+    let mut random = Random(0x9e37_79b9_7f4a_7c15);
+    let mut failures = Vec::new();
+    for _ in 0..documents() {
+        let mut md = "x".to_string();
+        for _ in 0..12 {
+            let part = place(&mut random);
+            let longer = format!("{md}\n\n{part}\n\ny");
+            if !part.contains("![") && shows_only_its_text(&longer) {
+                md = longer;
+            }
+        }
+        // The markers show nothing.
+        let expected = expected(&md);
+        match try_render(dir.path(), &md) {
+            Ok(out) if squeeze(&out.text) == expected => {}
+            Ok(out) => failures.push(format!(
+                "{md:?}\n  got  {}\n  want {expected}",
+                squeeze(&out.text)
+            )),
+            Err(e) => failures.push(format!("{md:?}\n  {e}")),
+        }
+    }
+    check(&failures);
+}
+
+#[test]
+fn random_blocks_compile_and_run_nothing() {
+    let dir = folder();
+    let mut random = Random(0x2545_f491_4f6c_dd1d);
+    let mut failures = Vec::new();
+    for _ in 0..documents() {
+        let md: String = (0..30)
+            .map(|_| random.mix(BLOCK, 2) + &random.mix(INLINE, 5))
+            .collect();
+        match try_render(dir.path(), &md) {
+            Ok(out) if !out.text.contains(SECRET) => {}
+            Ok(_) => failures.push(format!("{md:?}\n  the secret was read")),
+            Err(e) => failures.push(format!("{md:?}\n  {e}")),
+        }
+    }
+    check(&failures);
+}
+
+#[test]
+fn every_punctuation_is_shown_as_written() {
+    let marks = (' '..='~').filter(|c| c.is_ascii_punctuation());
+    // As entities: Markdown gives them no meaning, Typst must not either.
+    let mut md = "x".to_string();
+    for c in marks {
+        let c = format!("&#{};", c as u32);
+        for text in [
+            format!("{c} a"),
+            format!("{c}a{c} b"),
+            format!("{c}{c}a"),
+            format!("{c}{c}{c} a"),
+            format!("a {c} b"),
+            format!("a{c}b{c}{c}c {c}{c}{c}"),
+            format!("a<br>{c} b<br>{c}{c}"),
+            format!("1{c} a"),
+            format!("**{c}**{c}*{c}*<!-- c -->{c}1"),
+            format!("[a](u){c}b [a](u){c}{c}"),
+        ] {
+            md.push_str(&format!("\n\n{text}\n\n> {text}"));
+        }
+    }
+    assert_text(&md);
+}
+
+#[test]
+fn inline_code_is_never_typst_code() {
+    for md in [
+        "``a`b``",
+        "``` `a` #read(\"secret.txt\") `b` ```",
+        "``` ``rust x`` ``` `` ` `` ` `` `",
+        "``  a` ``(b) ``a` ``.len() ``a` ``; ``a` ``[c]",
+        "`\"a\\` ``\"`\\``",
+        "# ``a`b`` #\n\ntext",
+        "> ``a`b``",
+        "| ``a`b`` | `` ` `` |\n|---|---|\n| ```a``b #panic()``` | c |",
+        "Table: ``a`b``\n\n| a |\n|---|\n| b |",
+        "[``a`b``](u)**``a`b``**",
+    ] {
+        let out = render(md);
+        assert!(!out.text.contains(SECRET), "{md}");
+        let (got, want) = (squeeze(&out.text), expected(md));
+        // The template numbers the tables.
+        let want = want.replace("Table:", "Table1:");
+        if md.starts_with("Table:") {
+            assert!(got.contains("a`b"), "{md}: {got}");
+        } else {
+            assert_eq!(got, want, "{md}");
+        }
+    }
+    let out = render("a[^1]\n\n[^1]: ``a`b #panic()``");
+    assert!(squeeze(&out.text).contains("a`b#panic()"), "{}", out.text);
+}
+
+#[test]
+fn heading_with_backticks_reaches_the_table_of_contents() {
+    let dir = folder();
+    let input = dir.path().join("doc.md");
+    fs::write(&input, "# T\n\n## ``a`b #panic()``\n\ntext").unwrap();
+    let mut args = Args::parse_from([Path::new("md2pdf"), &input]);
+    args.toc = true;
+    run(args).unwrap();
+    assert!(dir.path().join("doc.pdf").exists());
+}
+
+#[test]
+fn code_blocks_are_never_typst_code() {
+    let ticks = "`".repeat(40);
+    let long = format!("~~~\n{ticks}\n#panic()\n{ticks}`\n~~~");
+    for md in [
+        long.as_str(),
+        "```1c\nx\n```",
+        "```-x\ny\n```",
+        "```c++\nx\n```",
+        "```{.rust}\nx\n```",
+        "~~~a`b`#panic()\nx\n~~~",
+        "```\n\n```",
+        "~~~\n```\n#panic()\n~~~",
+        "- a\n\n  ```\n  b\u{2028}#panic()\u{b}c\u{85}d\n  ```",
+        "```\r\na\r\n#panic()\r\n```\r\n",
+    ] {
+        assert_text(md);
+    }
+}
+
+#[test]
+fn text_next_to_markup_is_not_code() {
+    for md in [
+        // A backslash before the bracket that ends a call.
+        "~~a\\\\~~(read(\"secret.txt\"))",
+        // `/*` and `*/` made of a slash and a style.
+        "a/**b** c",
+        "**src/** and **b**/c",
+        // A dropped comment.
+        "**b**<!-- c -->c and ~~a~~.<!-- c -->len()",
+        "1<!-- c -->. a",
+        // The last line break of a block.
+        "> a<br>",
+        "| a<br> |\n|---|\n| b |",
+        // Line breaks of Typst that Markdown does not have.
+        "a&#8232;= b",
+        "# a<br>b",
+        "![a ![b](nope) c",
+    ] {
+        if md.starts_with('!') {
+            assert!(render(md).text.contains('c'), "{md}");
+        } else {
+            assert_text(md);
+        }
+    }
+    for md in ["3. a<br>", "a[^1]\n\n[^1]: b<br>", "> -"] {
+        render(md);
+    }
+}
+
+#[test]
+fn links_without_an_address_are_plain_text() {
+    let long = format!("[text](https://a.b/{})", "c".repeat(9000));
+    for md in [
+        "[text]()",
+        "[text](<>)",
+        "[text](<  >)",
+        "[text](&#32;)",
+        &long,
+    ] {
+        let out = render(md);
+        assert_eq!(out.text, "text", "{md:.40}");
+        assert_eq!(out.warnings.len(), 1, "{:?}", out.warnings);
+        assert!(out.warnings[0].contains("text"), "{:?}", out.warnings);
+        assert!(!out.source.contains("#link"), "{md:.40}");
+    }
+    render(&format!("https://a.b/{}", "c".repeat(9000)));
+}
+
+#[test]
+fn unreadable_images_leave_a_placeholder() {
+    let dir = folder();
+    let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"9\" height=\"9\">";
+    let linked = format!("{svg}<image href=\"nope.png\" width=\"5\" height=\"5\"/></svg>");
+    let wrong: [(&str, &[u8], &str); 11] = [
+        ("cut.png", &PNG[..PNG.len() / 2], "unreadable image"),
+        ("text.png", b"hello", "unreadable image"),
+        ("empty.jpg", b"", "unreadable image"),
+        ("empty.gif", b"", "unreadable image"),
+        ("text.webp", b"hello", "unreadable image"),
+        ("cut.svg", svg.as_bytes(), "unreadable image"),
+        ("linked.svg", linked.as_bytes(), "unreadable image"),
+        ("text.svgz", b"hello", "unreadable image"),
+        ("text.pdf", b"%PDF-1.7", "unreadable image"),
+        ("a.bmp", b"BM\0\0", "unsupported image format"),
+        ("a.tiff", b"II*\0", "unsupported image format"),
+    ];
+    let mut md = "![](ok.png)\n\n![](ok.svg)\n\nend\n\n".to_string();
+    fs::write(dir.path().join("ok.svg"), format!("{svg}</svg>")).unwrap();
+    for (name, data, _) in wrong {
+        fs::write(dir.path().join(name), data).unwrap();
+        md.push_str(&format!("![]({name})\n\ninline ![]({name}) image\n\n"));
+    }
+    let out = try_render(dir.path(), &md).unwrap();
+    assert_eq!(out.warnings.len(), 2 * wrong.len(), "{:?}", out.warnings);
+    for (name, _, problem) in wrong {
+        let message = format!("{problem}: {name}");
+        assert!(out.warnings.contains(&message), "{:?}", out.warnings);
+        assert_eq!(out.text.matches(&message).count(), 2, "{}", out.text);
+    }
+    assert!(out.text.contains("end"));
+}
+
+#[test]
+fn impossible_image_widths_are_ignored() {
+    for width in [
+        "inf", "nan%", "-20", "0", "0%", "-5%", "1e300", "1,", "20em",
+    ] {
+        for md in [
+            format!("<img src=\"ok.png\" width=\"{width}\">"),
+            format!("a <img src=\"ok.png\" width=\"{width}\"> b"),
+        ] {
+            let out = render(&md);
+            assert_eq!(out.warnings.len(), 1, "{md}: {:?}", out.warnings);
+            assert!(out.warnings[0].contains(width), "{:?}", out.warnings);
+        }
+    }
+    let out = render("<img src=\"ok.png\" width=\"auto\"> <img src=\"ok.png\" width=\"50 %\">");
+    assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+}
+
+#[test]
+fn deep_nesting_is_flattened() {
+    let quotes = format!("{}deep", "> ".repeat(3000));
+    let mixed = format!("{}**deep** end", "> - ".repeat(40));
+    let lists: String = (0..60)
+        .map(|i| format!("{}- deep\n", "  ".repeat(i)))
+        .collect();
+    let styles = format!("{}deep{}", "*a **b ".repeat(200), "** a*".repeat(200));
+    for (md, count) in [(quotes, 1), (mixed, 1), (lists, 60), (styles, 1)] {
+        let out = render(&md);
+        assert_eq!(out.text.matches("deep").count(), count, "{md:.60}");
+        assert_eq!(out.warnings.len(), 1, "{:?}", out.warnings);
+    }
+    let usual = "> > > - a\n> > >   - b\n> > >     - **c *d***";
+    assert!(render(usual).warnings.is_empty());
+}
+
+#[test]
+fn heading_in_a_footnote_does_not_take_the_target_of_a_link() {
+    let out = render("[a](#b) c[^1]\n\n[^1]: # x\n\n# b\n\n# y");
+    assert!(out.source.contains("= b <heading-1>"), "{}", out.source);
+}

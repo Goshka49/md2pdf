@@ -1,0 +1,47 @@
+# Configuration of cargo-deny, run by .github/workflows/audit.yml.
+
+[graph]
+# Only the platforms of the releases (scripts/build-release.sh).
+targets = [
+  "x86_64-unknown-linux-musl",
+  "aarch64-unknown-linux-musl",
+  "x86_64-apple-darwin",
+  "aarch64-apple-darwin",
+  "x86_64-pc-windows-gnu",
+]
+
+[advisories]
+# Vulnerabilities always fail. An unmaintained crate fails only when it is a
+# direct dependency: the others are for the crates that use them to replace.
+unmaintained = "workspace"
+yanked = "warn"
+# Accepted because no fixed version can be selected: to review at each update of
+# Typst. A warning tells when an entry is no longer needed.
+ignore = [
+  { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained, without known vulnerability, and Typst uses it too" },
+  { id = "RUSTSEC-2026-0194", reason = "slow on hostile XML: Typst uses this quick-xml only for a citation style (CSL) file chosen by a template" },
+  { id = "RUSTSEC-2026-0195", reason = "same crate and same use as RUSTSEC-2026-0194" },
+]
+
+[licenses]
+# The licenses of the dependency tree, all compatible with MIT binaries.
+allow = [
+  "0BSD",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "MIT",
+  "MPL-2.0",
+  "Unicode-3.0",
+  "Zlib",
+]
+unused-allowed-license = "warn"
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

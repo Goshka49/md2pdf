@@ -6,9 +6,10 @@ use anyhow::{bail, Result};
 use roxmltree::{Document, Node};
 
 use super::{
-    attr, child, find, hex, number, path, plain, property, Align, Block, Cell, Fill, Heading,
-    Image, Images, Line, Model, Package, Page, Par, ParStyle, Placed, Point, Role, Run, Section,
-    Segment, Shape, Stroke, Table, TableStyle, TextStyle, KNOWN,
+    attr, child, find, font_name, font_size, hex, language, number, path, plain, property, Align,
+    Block, Cell, Fill, Heading, Image, Images, Line, Model, Package, Page, Par, ParStyle, Placed,
+    Point, Role, Run, Section, Segment, Shape, Stroke, Table, TableStyle, TextStyle, KNOWN,
+    MAX_COLUMNS, MAX_STOPS, MAX_TABS,
 };
 
 /// A length in points. Percentages have no length of their own.
@@ -17,7 +18,7 @@ pub fn length(value: &str) -> Option<f64> {
     let split = value
         .find(|c: char| c.is_ascii_alphabetic() || c == '%')
         .unwrap_or(value.len());
-    let amount: f64 = value[..split].trim().parse().ok()?;
+    let amount = number(Some(&value[..split]))?;
     let unit = match &value[split..] {
         "" | "pt" => 1.0,
         "cm" => 72.0 / 2.54,
@@ -31,8 +32,7 @@ pub fn length(value: &str) -> Option<f64> {
 }
 
 fn percent(value: &str) -> Option<f64> {
-    let amount: f64 = value.trim().strip_suffix('%')?.parse().ok()?;
-    Some(amount / 100.0)
+    Some(number(value.trim().strip_suffix('%'))? / 100.0)
 }
 
 /// Where a style is defined. Automatic styles of the text and of the headers
@@ -47,6 +47,9 @@ enum Scope {
 }
 
 type Props = HashMap<String, String>;
+
+/// Longest outline of a shape, in characters.
+const MAX_PATH: usize = 1 << 20;
 
 #[derive(Default, Clone)]
 struct Style {
@@ -106,13 +109,14 @@ pub fn read(package: &mut Package) -> Result<Model> {
     // Some templates only hold styles.
     let content_xml = content_xml.unwrap_or_else(|| "<content/>".to_string());
     let styles_xml = styles_xml.unwrap_or_else(|| "<styles/>".to_string());
-    let content = Document::parse(&content_xml)?;
-    let styles = Document::parse(&styles_xml)?;
+    let content = package.parse(&content_xml)?;
+    let styles = package.parse(&styles_xml)?;
 
     let mut model = Model::default();
     read_properties(package, &mut model);
     if let Some(xml) = package.text("settings.xml") {
-        model.adds_spaces = Document::parse(&xml)?
+        model.adds_spaces = package
+            .parse(&xml)?
             .descendants()
             .any(|n| attr(n, "name") == Some("AddParaTableSpacing") && n.text() == Some("true"));
     }
@@ -145,10 +149,11 @@ pub fn read(package: &mut Package) -> Result<Model> {
         .and_then(|n| child(n, "text-properties"));
     if let Some(node) = locale {
         let known = |key| attr(node, key).filter(|v| !matches!(*v, "none" | "zxx"));
-        model.lang = known("language").map(|lang| match known("country") {
+        let lang = known("language").map(|lang| match known("country") {
             Some(country) => format!("{lang}-{country}"),
             None => lang.to_string(),
         });
+        model.lang = lang.as_deref().and_then(language);
     }
 
     let body = path(content.root_element(), &["body", "text"]);
@@ -200,7 +205,7 @@ fn read_properties(package: &mut Package, model: &mut Model) {
     let Some(xml) = package.text("meta.xml") else {
         return;
     };
-    let Ok(doc) = Document::parse(&xml) else {
+    let Ok(doc) = package.parse(&xml) else {
         return;
     };
     let text = |node: Option<Node>| {
@@ -267,6 +272,8 @@ fn valign(value: Option<&String>) -> &'static str {
 
 fn props(node: Node) -> Props {
     node.attributes()
+        // The useful ones are lengths, colors and names.
+        .filter(|a| a.value().len() <= 1000)
         .map(|a| (a.name().to_string(), a.value().to_string()))
         .collect()
 }
@@ -302,6 +309,7 @@ fn par_style(node: Option<Node>) -> ParStyle {
                 let kind = attr(t, "type").and_then(align).unwrap_or(Align::Left);
                 Some((length(attr(t, "position")?)?, kind))
             })
+            .take(MAX_TABS)
             .collect();
     }
     style
@@ -413,21 +421,14 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
                     .next()
                     .unwrap_or(family)
                     .trim_matches(['\'', '"', ' ']);
-                self.fonts.insert(name.to_string(), family.to_string());
+                if let Some(family) = font_name(family) {
+                    self.fonts.insert(name.to_string(), family);
+                }
                 let uris = node.descendants().filter(|n| is(*n, "font-face-uri"));
                 for target in uris.filter_map(|n| attr(n, "href")) {
-                    let file = target.rsplit('/').next().unwrap_or(target);
-                    let safe: String = file
-                        .chars()
-                        .map(|c| {
-                            if c.is_alphanumeric() || c == '.' {
-                                c
-                            } else {
-                                '-'
-                            }
-                        })
-                        .collect();
-                    let name = format!("fonts/{safe}");
+                    let Some(name) = font_file(target) else {
+                        continue;
+                    };
                     if files.iter().any(|(n, _)| *n == name) {
                         continue;
                     }
@@ -447,9 +448,9 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
         let get = |key: &str| attr(node, key);
         TextStyle {
             font: get("font-name")
-                .map(|name| self.fonts.get(name).cloned().unwrap_or(name.to_string()))
-                .or_else(|| get("font-family").map(|f| f.trim_matches(['\'', '"']).to_string())),
-            size: get("font-size").and_then(length),
+                .and_then(|name| self.fonts.get(name).cloned().or_else(|| font_name(name)))
+                .or_else(|| font_name(get("font-family")?.trim_matches(['\'', '"']))),
+            size: get("font-size").and_then(length).and_then(font_size),
             color: get("color").and_then(hex),
             bold: get("font-weight")
                 .map(|v| v == "bold" || number(Some(v)).is_some_and(|w| w >= 600.0)),
@@ -562,7 +563,7 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
         for style in self.chain(family, name).iter().rev() {
             text.merge(&style.text);
             if let (Some(size), Some(scale)) = (text.size, style.scale) {
-                text.size = Some(size * scale);
+                text.size = font_size(size * scale).or(text.size);
             }
             par.merge(&style.par);
         }
@@ -648,7 +649,10 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
             ..Default::default()
         };
         self.next = None;
-        let Some(node) = self.masters.get(master).copied() else {
+        // The header and footer are read again for each section.
+        let node = self.masters.get(master).copied();
+        let node = node.filter(|n| self.package.count(n.descendants().count()));
+        let Some(node) = node else {
             section.page = Layout::default().page;
             if section.page.width == 0.0 {
                 section.page = Page {
@@ -742,6 +746,9 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
 
     /// Reads an element of the text into the current section.
     fn body(&mut self, node: Node) {
+        if self.package.refused.is_some() {
+            return;
+        }
         if matches!(
             node.tag_name().name(),
             "section" | "list" | "list-item" | "list-header" | "numbered-paragraph"
@@ -805,6 +812,9 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
     }
 
     fn block(&mut self, node: Node) -> Vec<Block> {
+        if self.package.refused.is_some() {
+            return Vec::new();
+        }
         match node.tag_name().name() {
             "p" | "h" => self.paragraph(node),
             "table" => {
@@ -842,6 +852,7 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
             .or_else(|| self.shape_text.clone())
             .unwrap_or_else(|| "Standard".to_string());
         let (text, style) = self.style("paragraph", &name);
+        self.package.count(style.tabs.len());
         let break_after = self.get("paragraph", &name).is_some_and(|s| s.break_after);
         let mut line = Inline {
             blocks: Vec::new(),
@@ -885,7 +896,7 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
                         for s in self.chain("text", name).iter().rev() {
                             style.merge(&s.text);
                             if let (Some(size), Some(scale)) = (style.size, s.scale) {
-                                style.size = Some(size * scale);
+                                style.size = font_size(size * scale).or(style.size);
                             }
                         }
                     }
@@ -914,7 +925,10 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
                 "a" | "ruby" | "ruby-base" | "meta" | "meta-field" => self.inline(node, base, line),
                 "s" => {
                     let count = number(attr(node, "c")).unwrap_or(1.0) as usize;
-                    let spaces = " ".repeat(count.min(500));
+                    let count = count.min(500);
+                    // Long ones weigh more than a few elements.
+                    self.package.count(count / 50);
+                    let spaces = " ".repeat(count);
                     line.par.runs.push(Run::Text(spaces, base.clone()));
                 }
                 "tab" => line.par.runs.push(Run::Tab),
@@ -1236,9 +1250,8 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
                 .and_then(|v| length(v))
                 .unwrap_or(0.0);
             let count = number(attr(column, "number-columns-repeated")).unwrap_or(1.0);
-            for _ in 0..(count as usize).min(100) {
-                table.widths.push(width);
-            }
+            let count = (count as usize).min(MAX_COLUMNS - table.widths.len());
+            table.widths.extend(std::iter::repeat_n(width, count));
         }
         let rows: Vec<Node> = node
             .descendants()
@@ -1267,6 +1280,7 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
             }
             table.rows.push(line);
         }
+        self.images.check_table(&mut table);
         if self.in_body && self.table.is_none() && table.rows.len() > 1 {
             if let Some(first) = table.rows[0].first() {
                 let color = first.blocks.iter().find_map(|b| match b {
@@ -1288,6 +1302,28 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
         }
         table
     }
+}
+
+/// Path in the template folder of an embedded font. `None` if Typst cannot
+/// read it.
+fn font_file(target: &str) -> Option<String> {
+    let file = target.rsplit('/').next().unwrap_or(target);
+    let (name, ext) = file.rsplit_once('.')?;
+    let known = ["ttf", "otf", "ttc", "otc"].contains(&ext.to_lowercase().as_str());
+    if !known || name.is_empty() || name.len() > 100 {
+        return None;
+    }
+    let safe = |c: char| {
+        if c.is_alphanumeric() || c == '.' {
+            c
+        } else {
+            '-'
+        }
+    };
+    Some(format!(
+        "fonts/{}.{ext}",
+        name.chars().map(safe).collect::<String>()
+    ))
 }
 
 /// Table that directly holds a row or a column.
@@ -1358,6 +1394,7 @@ fn gradient(node: Node) -> Option<(String, Fill)> {
             let color = attr(n, "color-value").and_then(hex)?;
             Some((color, number(attr(n, "offset"))?))
         })
+        .take(MAX_STOPS)
         .collect();
     if stops.len() < 2 {
         let start = attr(node, "start-color").and_then(hex)?;
@@ -1441,9 +1478,13 @@ fn geometry(node: Node, side: f64) -> Shape {
 /// Outline written as an SVG path. `None` for commands or formulas that are not
 /// handled.
 fn outline(path: &str, view: Option<&str>) -> Option<Shape> {
+    if path.len() > MAX_PATH {
+        return None;
+    }
     let view: Vec<f64> = view?
         .split([' ', ','])
-        .filter_map(|v| v.parse().ok())
+        .filter_map(|v| number(Some(v)))
+        .take(5)
         .collect();
     let [left, top, width, height] = view[..] else {
         return None;
@@ -1494,7 +1535,7 @@ fn outline(path: &str, view: Option<&str>) -> Option<Shape> {
         }
         let relative = command.is_ascii_lowercase();
         let origin = if relative { at } else { (0.0, 0.0) };
-        let mut value = || tokens.next()?.parse::<f64>().ok();
+        let mut value = || number(tokens.next().as_deref());
         match command.to_ascii_uppercase() {
             kind @ ('M' | 'L') => {
                 at = (origin.0 + value()?, origin.1 + value()?);

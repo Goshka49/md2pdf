@@ -1,0 +1,15 @@
+# LF on every system: the program embeds text files, and the tests compare some.
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.gif binary
+*.webp binary
+*.ttf binary
+*.otf binary
+*.pdf binary
+*.docx binary
+*.odt binary
+
+# Published with CRLF: kept byte for byte.
+templates/report/fonts/LICENSE.txt -text
