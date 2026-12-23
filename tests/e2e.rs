@@ -138,6 +138,43 @@ fn missing_image_warns_but_succeeds() {
 }
 
 #[test]
+fn sample_document_renders_with_landscape_pages() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/sample.md");
+    let output = dir.path().join("sample.pdf");
+
+    run(test_args(&input, &output, None)).unwrap();
+
+    let bytes = std::fs::read(&output).unwrap();
+    assert!(bytes.starts_with(b"%PDF-"), "pas de magic PDF");
+
+    let md = std::fs::read_to_string(&input).unwrap();
+    let opts = ConvertOptions {
+        landscape_threshold: 90,
+        base_dir: input.parent().unwrap().to_path_buf(),
+    };
+    let result = convert(&md, &opts);
+    let source = assemble(DEFAULT_STYLE, &result.body);
+    let pages = page_sizes(&source, dir.path());
+
+    assert!(
+        pages.len() >= 3,
+        "attendu >= 3 pages, obtenu {}",
+        pages.len()
+    );
+    assert!(
+        pages.iter().any(|(w, h)| w > h),
+        "aucune page paysage dans le sample : {:?}",
+        pages
+    );
+    assert!(
+        pages.iter().any(|(w, h)| w < h),
+        "aucune page portrait dans le sample : {:?}",
+        pages
+    );
+}
+
+#[test]
 fn custom_style_replaces_default_and_derives_landscape() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("custom.md");
