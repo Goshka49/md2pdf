@@ -5,6 +5,7 @@ pub mod compile;
 pub mod completion;
 pub mod convert;
 pub mod directives;
+mod disk;
 pub mod escape;
 pub mod layout;
 pub mod meta;
@@ -389,6 +390,11 @@ fn new_template(spec: &Path, from: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
+/// Tells whether two paths lead to the same existing file.
+fn same_file(a: &Path, b: &Path) -> bool {
+    matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
 /// Entry point, separate from `main` for tests.
 pub fn run(args: Args) -> Result<()> {
     if let Some(shell) = args.completions {
@@ -398,8 +404,15 @@ pub fn run(args: Args) -> Result<()> {
     if let Some(spec) = &args.new_template {
         return new_template(spec, args.from.as_deref());
     }
-    let document = prepare(&args)?;
     let input = args.input.as_deref().unwrap_or_else(|| Path::new(""));
+    let output = args.output.clone().unwrap_or_else(|| default_output(input));
+    if !args.dry_run && same_file(input, &output) {
+        bail!(
+            "the output is the input file, which would be lost: {}",
+            output.display()
+        );
+    }
+    let document = prepare(&args)?;
     for warning in &document.warnings {
         eprintln!("warning: {warning}");
     }
@@ -419,7 +432,6 @@ pub fn run(args: Args) -> Result<()> {
         );
         return Ok(());
     }
-    let output = args.output.clone().unwrap_or_else(|| default_output(input));
     let bytes = compile_pdf(source, base_dir, template)
         .with_context(|| format!("could not generate the PDF from {}", input.display()))?;
     std::fs::write(&output, &bytes)

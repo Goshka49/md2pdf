@@ -14,6 +14,7 @@ use typst_kit::fonts::{embedded, scan, system, FontStore};
 use typst_layout::PagedDocument;
 use typst_pdf::{pdf, PdfOptions};
 
+use crate::disk;
 use crate::template::{embedded_fonts, Template};
 
 /// Minimal Typst world: one main source file (`main.typ`), the local file
@@ -55,13 +56,13 @@ impl MdWorld {
     fn main_id() -> FileId {
         RootedPath::new(
             VirtualRoot::Project,
-            VirtualPath::new("main.typ").expect("chemin valide"),
+            VirtualPath::new("main.typ").expect("valid path"),
         )
         .intern()
     }
 
-    /// Content of a virtual file: template, file from the document folder, or
-    /// else absolute path on disk (such as `/tmp/x.png`).
+    /// Content of a virtual file: template, file of the disk, file from the
+    /// document folder, or else absolute path on disk (such as `/tmp/x.png`).
     fn read(&self, id: FileId) -> FileResult<Bytes> {
         let vpath = id.get().vpath();
         let raw = vpath.get_with_slash();
@@ -73,8 +74,9 @@ impl MdWorld {
             };
         }
         let local = vpath.realize(&self.root).ok();
-        let path = match local {
-            Some(local) if local.exists() || !Path::new(raw).exists() => local,
+        let path = match (disk::real_path(raw), local) {
+            (Some(path), _) => path,
+            (None, Some(local)) if local.exists() || !Path::new(raw).exists() => local,
             _ => raw.into(),
         };
         match std::fs::read(&path) {
@@ -153,7 +155,9 @@ impl MdWorld {
         let (name, text) = if id == self.main() {
             ("input.typ".to_string(), self.source.clone())
         } else {
-            let name = id.get().vpath().get_with_slash().to_string();
+            let raw = id.get().vpath().get_with_slash();
+            let name = disk::real_path(raw)
+                .map_or_else(|| raw.to_string(), |path| path.display().to_string());
             match self.read_text(id) {
                 Ok(text) => (name, text),
                 Err(_) => return format!("Typst error: {}", diag.message),
@@ -288,12 +292,9 @@ mod tests {
         );
         assert!(
             !msg.contains("SourceDiagnostic"),
-            "format Debug au lieu d'un message lisible : {msg}"
+            "Debug format instead of a readable message: {msg}"
         );
-        assert!(
-            msg.contains(":"),
-            "pas de localisation ligne:colonne : {msg}"
-        );
+        assert!(msg.contains(":"), "no line:column location: {msg}");
     }
 
     #[test]
@@ -301,7 +302,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let bytes =
             compile_pdf("= Bonjour\n\nMonde éàœ.", dir.path(), &Template::default()).unwrap();
-        assert!(bytes.starts_with(b"%PDF-"), "pas de magic PDF");
+        assert!(bytes.starts_with(b"%PDF-"), "not a PDF");
     }
 
     #[test]
@@ -309,8 +310,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let png = dir.path().join("abs.png");
         std::fs::write(&png, include_bytes!("../tests/fixtures/1x1.png")).unwrap();
-        let source = format!("#image(\"{}\")", png.display());
-        let bytes = compile_pdf(&source, dir.path(), &Template::default()).expect("image absolue");
-        assert!(bytes.starts_with(b"%PDF-"), "pas de magic PDF");
+        let path = crate::disk::virtual_path(&png.canonicalize().unwrap());
+        let source = format!("#image(\"{path}\")");
+        let bytes = compile_pdf(&source, dir.path(), &Template::default()).expect("absolute image");
+        assert!(bytes.starts_with(b"%PDF-"), "not a PDF");
     }
 }

@@ -13,6 +13,7 @@ use anyhow::{bail, Context, Result};
 
 use crate::choices;
 use crate::convert::{convert, ConvertOptions};
+use crate::disk;
 use crate::escape::escape_string;
 use crate::meta::{Metadata, Value};
 
@@ -135,12 +136,16 @@ pub fn render(meta: &mut Metadata, optional: &[String], warnings: &mut Vec<Strin
     };
     let mut notes = Vec::new();
     for (key, value) in &mut meta.0 {
-        if PAGES.contains(&key.as_str()) {
+        if let ("logo", Value::Text(path)) = (key.as_str(), &mut *value) {
+            *path = disk::virtual_path(Path::new(path));
+        } else if PAGES.contains(&key.as_str()) {
             let Value::Map(map) = value else { continue };
             for (k, v) in map {
                 let Value::Text(path) = &*v else { continue };
                 if k == "content" || (k == "background" && is_typst(path)) {
                     *v = Value::Typst(page_content(path, key, &mut check, &mut notes)?);
+                } else if k == "background" {
+                    *v = Value::Text(disk::virtual_path(Path::new(path)));
                 }
             }
         } else if key == "page" {
@@ -149,6 +154,9 @@ pub fn render(meta: &mut Metadata, optional: &[String], warnings: &mut Vec<Strin
                 match v {
                     Value::Text(path) if k.starts_with("background") && is_typst(path) => {
                         *v = Value::Typst(page_content(path, key, &mut check, &mut notes)?);
+                    }
+                    Value::Text(path) if k.starts_with("background") => {
+                        *path = disk::virtual_path(Path::new(path));
                     }
                     _ => {}
                 }
@@ -195,7 +203,7 @@ fn page_content(
             }
             Ok(format!(
                 "{{ import \"{}\": page; page }}",
-                escape_string(path)
+                escape_string(&disk::virtual_path(&file))
             ))
         }
         Some("md") => {

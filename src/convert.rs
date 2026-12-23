@@ -1,6 +1,7 @@
 //! Markdown to Typst markup conversion.
 
 use crate::directives::{self, Directive, Zone};
+use crate::disk;
 use crate::escape::{escape_string, escape_text};
 use crate::layout::BlockLayout;
 use icu_segmenter::LineSegmenter;
@@ -1051,15 +1052,14 @@ impl<'a, 'e> TypstWriter<'a> {
             if !path.is_file() {
                 continue;
             }
-            // Typst refuses to climb above the document folder: `../img.png` is
-            // passed as an absolute path.
-            let climbs = Path::new(&candidate)
-                .components()
-                .any(|c| c == Component::ParentDir);
+            // Typst reads neither `\` nor what is above the document folder.
+            let outside = Path::new(&candidate).is_absolute()
+                || candidate.contains('\\')
+                || Path::new(&candidate)
+                    .components()
+                    .any(|c| c == Component::ParentDir);
             let source = match path.canonicalize() {
-                Ok(full) if climbs || self.opts.absolute_images => {
-                    full.to_string_lossy().into_owned()
-                }
+                Ok(full) if outside || self.opts.absolute_images => disk::virtual_path(&full),
                 _ => candidate,
             };
             return Some((source, path));
