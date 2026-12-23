@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Checks that the program of a release archive runs on this machine: version,
+# conversion of the examples, creation and use of a template.
+#
+#   scripts/smoke-test.sh dist/md2pdf-<version>-<platform>.tar.gz    (or .zip)
+#
+# Runs on Linux, macOS (bash 3.2) and Windows (Git Bash).
+set -euo pipefail
+
+die() {
+  echo "error: $*" >&2
+  exit 1
+}
+
+[ $# -eq 1 ] || die "usage: $0 <archive>"
+[ -f "$1" ] || die "no such file: $1"
+archive=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+version=$(sed -n '/^version = "/{s/^version = "\(.*\)"$/\1/p;q;}' "$root/Cargo.toml")
+
+work=$(mktemp -d)
+# Windows cannot delete the current folder.
+trap 'cd / && rm -rf "$work" || true' EXIT
+cd "$work"
+
+case "$archive" in
+  *.zip) unzip -q "$archive" ;;
+  *) tar -xzf "$archive" ;;
+esac
+program=$(echo "$work"/md2pdf-*/md2pdf*)
+[ -x "$program" ] || die "no program in $archive"
+
+check_pdf() {
+  [ "$(head -c 4 "$1")" = "%PDF" ] || die "$1 is not a PDF"
+  echo "ok: $1"
+}
+
+found=$("$program" --version | tr -d '\r')
+[ "$found" = "md2pdf $version" ] || die "version is '$found', not 'md2pdf $version'"
+echo "ok: $found"
+
+for example in sample report; do
+  "$program" "$root/examples/$example.md" -o "$example.pdf"
+  check_pdf "$example.pdf"
+done
+
+"$program" --new-template ./t
+"$program" "$root/examples/sample.md" -t ./t -o template.pdf
+check_pdf template.pdf

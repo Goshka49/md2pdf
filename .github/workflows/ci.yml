@@ -1,9 +1,13 @@
 name: CI
 
+# Linux runs on every push. Windows and macOS minutes cost about 2 and 10 times
+# more, so these two run only on pull requests to main, on main and by hand.
 on:
   push:
     branches: ["**"]
   pull_request:
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -17,11 +21,27 @@ env:
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_TERM_COLOR: always
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   test:
-    # A pull request from a branch of this repository is already tested by the push.
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
-    runs-on: ubuntu-latest
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # In order: a push to another branch than main; a pull request from a
+        # branch of this repository, which its push already tests on Linux; the
+        # rest (main, by hand, pull request from a fork).
+        os: ${{ fromJSON(
+          github.event_name == 'push' && github.ref != 'refs/heads/main'
+          && '["ubuntu-latest"]'
+          || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+          && '["windows-latest", "macos-latest"]'
+          || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
         with:
@@ -40,9 +60,11 @@ jobs:
           restore-keys: cargo-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Format
+        if: runner.os == 'Linux'
         run: cargo fmt --check
 
       - name: Clippy
+        if: runner.os == 'Linux'
         run: cargo clippy --all-targets --locked -- -D warnings
 
       - name: Tests

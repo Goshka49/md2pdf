@@ -465,7 +465,9 @@ cargo clippy --all-targets -- -D warnings
 End-to-end tests build real PDFs and check their pages and texts.
 
 `nix develop` opens a shell with the Rust tools. Every push runs these checks
-(`.github/workflows/ci.yml`).
+on Linux; pull requests to `main` and `main` itself also run the tests on Windows
+and macOS (`.github/workflows/ci.yml`). `.github/workflows/audit.yml` looks for
+known vulnerabilities and unexpected licenses in the dependencies (`deny.toml`).
 
 To publish a release, set `version` in `Cargo.toml`, run `cargo build` to update
 `Cargo.lock`, commit, then push the matching tag:
@@ -475,7 +477,8 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-`.github/workflows/release.yml` then builds the archives and publishes them. To
+`.github/workflows/release.yml` then builds the archives, runs each one on its own
+system and publishes them, with the notes of that version in `CHANGELOG.md`. To
 build them by hand on Linux x86_64: `scripts/build-release.sh`.
 
 - `src/meta.rs`: YAML metadata.
