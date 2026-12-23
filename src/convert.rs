@@ -47,6 +47,7 @@ pub fn convert(markdown: &str, opts: &ConvertOptions) -> ConvertResult {
         warnings,
         pending_sep: false,
         html_warned: false,
+        landscape_open: false,
     };
     let mut it = body_events.into_iter().peekable();
     w.blocks(&mut it);
@@ -110,6 +111,7 @@ fn render_snippet<'e>(
         warnings: std::mem::take(warnings),
         pending_sep: false,
         html_warned: false,
+        landscape_open: false,
     };
     let mut it = events.into_iter().peekable();
     w.blocks(&mut it);
@@ -124,10 +126,17 @@ struct TypstWriter<'a> {
     warnings: Vec<String>,
     pending_sep: bool,
     html_warned: bool,
+    landscape_open: bool,
 }
 
 impl<'a, 'e> TypstWriter<'a> {
-    fn finish(self) -> ConvertResult {
+    fn finish(mut self) -> ConvertResult {
+        if self.landscape_open {
+            if !self.out.is_empty() && !self.out.ends_with('\n') {
+                self.out.push('\n');
+            }
+            self.out.push(']');
+        }
         let mut body = self.out.trim_end().to_string();
         if !body.is_empty() {
             body.push('\n');
@@ -158,6 +167,27 @@ impl<'a, 'e> TypstWriter<'a> {
         self.pending_sep = false;
     }
 
+    /// Ouvre une section paysage (une seule pour des blocs larges adjacents).
+    fn open_landscape(&mut self) {
+        if !self.landscape_open {
+            self.sep();
+            self.out.push_str("#page(flipped: true)[\n");
+            self.landscape_open = true;
+        }
+    }
+
+    /// Ferme la section paysage courante (Typst restaure le portrait).
+    fn close_landscape(&mut self) {
+        if self.landscape_open {
+            if !self.out.is_empty() && !self.out.ends_with('\n') {
+                self.out.push('\n');
+            }
+            self.out.push(']');
+            self.landscape_open = false;
+            self.pending_sep = true;
+        }
+    }
+
     /// Boucle blocs de premier niveau (et dans les citations).
     fn blocks(&mut self, it: &mut Iter<'e>) {
         while let Some(ev) = it.next() {
@@ -167,6 +197,12 @@ impl<'a, 'e> TypstWriter<'a> {
 
     /// Traite un événement de niveau bloc.
     fn block(&mut self, ev: Event<'e>, it: &mut Iter<'e>) {
+        // Les blocs non larges referment une éventuelle section paysage.
+        // (code et table décident eux-mêmes selon leur largeur)
+        match &ev {
+            Event::Start(Tag::CodeBlock(_)) | Event::Start(Tag::Table(_)) => {}
+            _ => self.close_landscape(),
+        }
         match ev {
             Event::Start(Tag::Heading { level, .. }) => {
                 self.sep();
@@ -402,6 +438,12 @@ impl<'a, 'e> TypstWriter<'a> {
             CodeBlockKind::Fenced(info) => sanitize_lang(info),
             CodeBlockKind::Indented => String::new(),
         };
+        let max_line = code.lines().map(|l| l.chars().count()).max().unwrap_or(0);
+        if max_line > self.opts.landscape_threshold {
+            self.open_landscape();
+        } else {
+            self.close_landscape();
+        }
         let fence = fence_for(&code, 3);
         self.sep();
         self.out.push_str(&fence);
@@ -482,6 +524,18 @@ impl<'a, 'e> TypstWriter<'a> {
                 Some(Event::End(TagEnd::Table)) | None => break,
                 Some(_) => {}
             }
+        }
+        // Décision paysage : largeur max de cellule rendue.
+        let max_cell = rows
+            .iter()
+            .flat_map(|r| r.iter())
+            .map(|c| c.chars().count())
+            .max()
+            .unwrap_or(0);
+        if max_cell > self.opts.landscape_threshold {
+            self.open_landscape();
+        } else {
+            self.close_landscape();
         }
         self.emit_table(&rows);
     }
@@ -773,6 +827,61 @@ mod tests {
         assert!(one.body.contains("columns: 1,"));
         let eight = conv("| a | b | c | d | e | f | g | h |\n|---|---|---|---|---|---|---|---|\n| 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |");
         assert!(eight.body.contains("columns: 8,"));
+    }
+
+    #[test]
+    fn narrow_code_stays_portrait() {
+        let r = conv(&format!("```x\n{}\n```", "x".repeat(60)));
+        assert!(!r.body.contains("#page("));
+    }
+
+    #[test]
+    fn wide_code_wraps_in_landscape() {
+        let long = "x".repeat(100);
+        let md = format!("intro\n\n```x\n{long}\n```\n\noutro");
+        let expected = format!("intro\n\n#page(flipped: true)[\n```x\n{long}\n```\n]\n\noutro\n");
+        assert_eq!(conv(&md).body, expected);
+    }
+
+    #[test]
+    fn wide_table_wraps_in_landscape() {
+        let long = "c".repeat(100);
+        let md = format!("| {long} |\n|---|\n| y |");
+        let expected = format!(
+            "#page(flipped: true)[\n#block(breakable: false)[#table(\n  columns: 1,\n  table.header([{long}]),\n  [y],\n)]\n]\n"
+        );
+        assert_eq!(conv(&md).body, expected);
+    }
+
+    #[test]
+    fn adjacent_wide_blocks_share_one_landscape_section() {
+        let long = "c".repeat(100);
+        let md = format!("| {long} |\n|---|\n| y |\n\n```x\n{long}\n```");
+        let expected = format!(
+            "#page(flipped: true)[\n#block(breakable: false)[#table(\n  columns: 1,\n  table.header([{long}]),\n  [y],\n)]\n\n```x\n{long}\n```\n]\n"
+        );
+        assert_eq!(conv(&md).body, expected);
+    }
+
+    #[test]
+    fn exactly_threshold_is_not_landscape() {
+        let r = conv(&format!("```x\n{}\n```", "x".repeat(90)));
+        assert!(!r.body.contains("#page("));
+    }
+
+    #[test]
+    fn landscape_threshold_option_is_applied() {
+        let long = "x".repeat(60);
+        let base = std::env::temp_dir().join("md2pdf-conv-tests");
+        std::fs::create_dir_all(&base).unwrap();
+        let r = convert(
+            &format!("```x\n{long}\n```"),
+            &ConvertOptions {
+                landscape_threshold: 40,
+                base_dir: base,
+            },
+        );
+        assert!(r.body.contains("#page(flipped: true)["));
     }
 
     #[test]
