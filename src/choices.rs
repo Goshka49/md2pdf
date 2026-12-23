@@ -16,6 +16,10 @@ use crate::pages;
 
 pub const KEY: &str = "choices";
 
+/// Bytes that fields can add to the texts of the choices. The text of a choice
+/// can repeat the one of another choice, which repeats a third one...
+const MAX_FILLED: usize = 1 << 20;
+
 /// Fills in the settings of the document from those of its template, including
 /// the choices made. Returns the names of the settings that only some choices
 /// define: they can be missing.
@@ -31,6 +35,7 @@ pub fn apply(
         }
     }
     let mut optional = Vec::new();
+    let mut budget = Some(MAX_FILLED);
     for (key, options) in choices.0 {
         let Value::Map(options) = options else {
             warnings.push(format!("{KEY}: {key}: expected a list of `name: settings`"));
@@ -76,7 +81,8 @@ pub fn apply(
         if let Value::Map(option) = &options[index].1 {
             for (name, value) in option {
                 if let (Value::Text(text), false) = (value, meta.get(name).is_some()) {
-                    filled.push((name.clone(), fill(text, &place, &known, warnings)));
+                    let text = fill(text, &place, &known, &mut budget, warnings);
+                    filled.push((name.clone(), text));
                 }
             }
         }
@@ -89,14 +95,21 @@ pub fn apply(
 }
 
 /// Replaces the fields of a text. A missing one stays visible, in brackets.
+///
+/// `budget` is what fields can still add. A text that needs more keeps its
+/// fields, and so do all the next ones (`None`).
 fn fill<'a>(
     text: &str,
     place: &str,
     known: &dyn Fn(&str) -> Option<&'a Value>,
+    budget: &mut Option<usize>,
     warnings: &mut Vec<String>,
 ) -> String {
     let mut out = text.to_string();
     for name in pages::fields(text) {
+        let Some(left) = *budget else {
+            return text.to_string();
+        };
         let value = match name {
             "recipient-names" => names(known("recipients")),
             // Filled in when the page is drawn.
@@ -113,7 +126,17 @@ fn fill<'a>(
             warnings.push(format!("{place}: `{source}` is not set in the document"));
             format!("[{source}]")
         });
-        out = out.replace(&format!("${name}$"), &value);
+        let field = format!("${name}$");
+        // Checked first: the result could already take all the memory.
+        let added = out.matches(&field).count().saturating_mul(value.len());
+        *budget = left.checked_sub(added);
+        if budget.is_none() {
+            warnings.push(format!(
+                "{place}: the texts of the choices are too long, their fields are not filled in"
+            ));
+            return text.to_string();
+        }
+        out = out.replace(&field, &value);
     }
     out
 }
@@ -214,5 +237,25 @@ choices:
         let (meta, warnings) = run("level: Z9");
         assert_eq!(meta.text("level"), Some("Z9"));
         assert!(warnings[0].contains("A, B, C"), "{warnings:?}");
+    }
+
+    #[test]
+    fn filled_texts_have_a_limit() {
+        // Each text is ten times as long as the previous one.
+        let mut template = String::from("t0: 0123456789\nchoices:\n");
+        let mut document = String::new();
+        for i in 1..=12 {
+            let field = format!("$t{}$", i - 1).repeat(10);
+            template.push_str(&format!("  k{i}: {{ a: {{ t{i}: {field} }} }}\n"));
+            document.push_str(&format!("k{i}: a\n"));
+        }
+        let mut meta = parse_file(&document).unwrap();
+        let mut warnings = Vec::new();
+        apply(&mut meta, parse_file(&template).unwrap(), &mut warnings);
+        assert_eq!(meta.text("t4").map(str::len), Some(100_000));
+        assert_eq!(meta.text("t5"), Some("$t4$".repeat(10).as_str()));
+        assert_eq!(meta.text("t12"), Some("$t11$".repeat(10).as_str()));
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].starts_with("k5: a: the texts of the choices are too long"));
     }
 }

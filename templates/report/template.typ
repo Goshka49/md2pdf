@@ -24,7 +24,22 @@
   x + y
 }
 
-#let to-length(value) = if type(value) == str { eval(value) } else { value }
+// "11pt", "2.5cm", "50%", "1fr", "auto"… as a Typst length. The text comes from
+// the document: it is never run as code.
+#let to-length(value) = {
+  if type(value) != str { return value }
+  let text = value.trim()
+  if text == "auto" { return auto }
+  let found = text.match(regex("^([+-]?)([0-9]+\\.?[0-9]*|\\.[0-9]+)\\s*(pt|mm|cm|in|em|%|fr)?$"))
+  if found != none {
+    let (sign, digits, unit) = found.captures
+    let number = float(digits) * if sign == "-" { -1 } else { 1 }
+    let units = (pt: 1pt, mm: 1mm, cm: 1cm, "in": 1in, em: 1em, "%": 1%, fr: 1fr)
+    if unit != none { return number * units.at(unit) }
+    if number == 0 { return 0pt }
+  }
+  assert(false, message: "invalid length: \"" + value + "\" (expected a value such as 11pt, 2.5cm or 50%)")
+}
 
 #let read-margins(margins, fallback) = {
   if type(margins) != dictionary { return if margins == none { fallback } else { to-length(margins) } }

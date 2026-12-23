@@ -903,24 +903,43 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
                     self.inline(node, &style, line);
                 }
                 "content-control" => {
-                    let start = line.par.runs.len();
-                    self.inline(node, base, line);
                     let waiting = attr(node, "showing-place-holder") == Some("true");
                     let name = ["alias", "tag"]
                         .iter()
                         .find_map(|key| attr(node, key))
                         .and_then(property)
                         .filter(|name| waiting || KNOWN.contains(&name.as_str()));
-                    if let Some(name) = name {
-                        let style = line.par.runs[start..].iter().find_map(|r| match r {
-                            Run::Text(_, s) | Run::Field(_, s) => Some(s.clone()),
+                    let Some(name) = name else {
+                        self.inline(node, base, line);
+                        continue;
+                    };
+                    // The field takes the place and the style of the first
+                    // text. Page breaks and drawings are kept.
+                    let mut shown = Inline::default();
+                    self.inline(node, base, &mut shown);
+                    let mut field = Some(name);
+                    let mut replace = |runs: Vec<Run>, line: &mut Inline| {
+                        let style = runs.into_iter().find_map(|r| match r {
+                            Run::Text(_, s) | Run::Field(_, s) => Some(s),
                             _ => None,
                         });
-                        line.par.runs.truncate(start);
-                        line.par
-                            .runs
-                            .push(Run::Field(name, style.unwrap_or_else(|| base.clone())));
+                        if let Some(name) = field.take() {
+                            let style = style.unwrap_or_else(|| base.clone());
+                            line.par.runs.push(Run::Field(name, style));
+                        }
+                    };
+                    for block in shown.blocks {
+                        match block {
+                            Block::SoftBreak => line.page_break(block),
+                            Block::Par(par)
+                                if !par.runs.iter().any(|r| matches!(r, Run::Image(_))) =>
+                            {
+                                replace(par.runs, line)
+                            }
+                            _ => line.blocks.push(block),
+                        }
                     }
+                    replace(shown.par.runs, line);
                 }
                 "a" | "ruby" | "ruby-base" | "meta" | "meta-field" => self.inline(node, base, line),
                 "s" => {
