@@ -5,9 +5,10 @@ binary, with no LaTeX and no browser to install.
 
 - **No header required**: the title is the one of the document. A YAML header
   adds the author, confidentiality, revisions, and so on, and an `md2pdf.yaml`
-  file holds the settings shared by a folder.
+  file holds the settings shared by a folder, or by all your documents.
 - **Company templates** (`--template`): cover, table of contents, header, footer
-  and last page, in a plain folder, without code.
+  and last page, in a plain folder, without code. Once stored, a template is
+  called by its name, with completion in the shell.
 - **Any language**: the texts generated in the PDF follow the language of the
   document, which is detected automatically.
 - **Automatic landscape**: each table and code block is measured in the real
@@ -72,13 +73,49 @@ cargo build --release
 # binary: target/release/md2pdf
 ```
 
+## Shell completion
+
+With completion installed, Tab after `-t` lists the built-in templates and those
+of your [storage folder](#storage-folder). The list is read as you type, so a new
+template appears at once. With `./` or another path, Tab completes folders.
+Options and files are completed too.
+
+`md2pdf` must be in your `PATH`. The Nix package installs the bash, zsh and fish
+completions by itself. Otherwise, run the lines for your shell once, then open a
+new terminal:
+
+```bash
+# bash
+echo 'eval "$(md2pdf --completions bash)"' >> ~/.bashrc
+
+# zsh
+echo 'eval "$(md2pdf --completions zsh)"' >> ~/.zshrc
+
+# fish
+mkdir -p ~/.config/fish/completions
+echo 'md2pdf --completions fish | source' > ~/.config/fish/completions/md2pdf.fish
+```
+
+In zsh, the line must come after `compinit`. If your `~/.zshrc` does not set up
+completion yet, add `autoload -Uz compinit && compinit` before it.
+
+In PowerShell, the first line creates the profile file if it is missing:
+
+```powershell
+if (!(Test-Path $PROFILE)) { New-Item -ItemType File -Path $PROFILE -Force }
+Add-Content $PROFILE 'md2pdf --completions powershell | Out-String | Invoke-Expression'
+```
+
+`md2pdf --completions elvish` prints the script for Elvish.
+
 ## Usage
 
 ```bash
 md2pdf input.md                      # writes input.pdf
 md2pdf input.md -o output.pdf
 md2pdf input.md --template report    # cover, contents, revision history
-md2pdf input.md --template ./brand   # your own template (folder)
+md2pdf input.md -t my-brand          # your own template, by its name
+md2pdf input.md -t ./my-brand        # template in a folder of your choice
 md2pdf input.md --style style.typ    # your own Typst style
 ```
 
@@ -86,13 +123,14 @@ md2pdf input.md --style style.typ    # your own Typst style
 | --- | --- |
 | `INPUT.md` | Markdown file to convert. |
 | `-o, --output <FILE>` | Output PDF (default: `<input>.pdf`). |
-| `--new-template <FOLDER>` | Creates a template folder to customize. |
+| `--new-template <NAME\|FOLDER>` | Creates a template to customize, in the storage folder (name) or at a path. |
 | `--from <FILE>` | With `--new-template`: copies the look of a Word or LibreOffice document. |
-| `-t, --template <NAME\|FOLDER>` | Template to use (built in: `default`, `report`). |
+| `-t, --template <NAME\|FOLDER>` | Template to use: a stored or built-in (`default`, `report`) one by its name, or a path. |
 | `-s, --style <FILE>` | Typst file: replaces the default style, or adjusts the chosen template. |
 | `-l, --lang <LANG>` | Document language, such as `fr` or `pt-BR` (default: detected). |
 | `--toc`, `--no-toc` | Adds or removes the table of contents. |
 | `--dry-run` | Checks the document without writing the PDF. |
+| `--completions <SHELL>` | Prints the completion script for `bash`, `zsh`, `fish`, `powershell` or `elvish`. |
 
 Exit codes: `0` success, `1` error (missing file, failed compilation, output not
 writable), `2` invalid arguments. A missing image gives a warning and a visible
@@ -140,8 +178,32 @@ author: Camille Example
 organization: Example Ltd
 ```
 
-Precedence: command line, document header, `md2pdf.yaml`, then the template. A
-path is relative to the file that contains it.
+For settings common to all your documents, put an `md2pdf.yaml` in the
+[storage folder](#storage-folder).
+
+Precedence: command line, document header, `md2pdf.yaml` of the nearest folder,
+`md2pdf.yaml` of the storage folder, then the template. A path is relative to the
+file that contains it.
+
+### Storage folder
+
+Your templates and settings are kept in the standard location of your system:
+
+| System | Folder |
+| --- | --- |
+| Linux | `~/.config/md2pdf`, or `$XDG_CONFIG_HOME/md2pdf` when this variable is set |
+| macOS | `~/Library/Application Support/md2pdf`, then `~/.config/md2pdf` |
+| Windows | `%APPDATA%\md2pdf` |
+
+```text
+md2pdf/
+  md2pdf.yaml          # settings for all documents
+  templates/
+    my-brand/          # one folder per template, used with -t my-brand
+    reports/
+```
+
+Everything in it is optional.
 
 ## Language
 
@@ -166,17 +228,26 @@ install a suitable font and select it with `font`.
 
 ## Templates
 
-`--template` takes a path (containing `/` or starting with `.`) or a name, looked
-up in `~/.config/md2pdf/templates/`, then in the built-in templates: `default`
-(simple, laid out by the style) and `report` (cover, table of contents, header,
-footer, last page).
+`--template` and the `template` key take a name or a path:
+
+- **Name**, such as `reports`: looked up in `templates/` in the
+  [storage folder](#storage-folder), then in the built-in templates: `default`
+  (simple, laid out by the style) and `report` (cover, table of contents, header,
+  footer, last page). A stored template with the name of a built-in one takes
+  precedence.
+- **Path**, such as `./reports`: contains `/` or `\`, or starts with `.`.
 
 ### Create your company template
 
 ```bash
 md2pdf --new-template my-brand
-md2pdf document.md --template ./my-brand
+md2pdf document.md --template my-brand
 ```
+
+A simple name creates the template in the [storage folder](#storage-folder), ready
+to use from anywhere. To create it elsewhere, give a path:
+`--new-template ./my-brand`, then `--template ./my-brand`. To install an existing
+template, copy its folder to `templates/` in the storage folder.
 
 The new folder holds a commented `template.yaml`, a cover (`cover.md`) and a last
 page (`last-page.md`). No code is needed:
@@ -206,7 +277,7 @@ in the header of a document, which takes precedence over the template.
 
 ```bash
 md2pdf --new-template my-brand --from "Company template.dotx"
-md2pdf document.md --template ./my-brand
+md2pdf document.md --template my-brand
 ```
 
 `--from` reads a `.docx`, `.dotx`, `.odt` or `.ott` file, without Word or
@@ -408,7 +479,9 @@ git push origin v0.1.0
 build them by hand on Linux x86_64: `scripts/build-release.sh`.
 
 - `src/meta.rs`: YAML metadata.
+- `src/storage.rs`: storage folder of each OS.
 - `src/template.rs`: template lookup and reading.
+- `src/completion.rs`: shell completion.
 - `src/pages.rs`: cover, last page, header and footer.
 - `src/office/`: templates created from Word and LibreOffice documents.
 - `src/directives.rs`: layout markers.

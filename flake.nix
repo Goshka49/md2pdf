@@ -32,13 +32,26 @@
       };
 
       package =
-        { rustPlatform }:
+        {
+          lib,
+          stdenv,
+          rustPlatform,
+          installShellFiles,
+        }:
         rustPlatform.buildRustPackage {
           pname = "md2pdf";
           inherit ((lib.importTOML ./Cargo.toml).package) version;
           inherit src;
 
           cargoLock.lockFile = ./Cargo.lock;
+
+          nativeBuildInputs = [ installShellFiles ];
+          postInstall = lib.optionalString (stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''
+            installShellCompletion --cmd md2pdf \
+              --bash <($out/bin/md2pdf --completions bash) \
+              --zsh <($out/bin/md2pdf --completions zsh) \
+              --fish <($out/bin/md2pdf --completions fish)
+          '';
 
           meta = {
             description = "Markdown to PDF converter with an embedded Typst engine";
