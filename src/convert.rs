@@ -203,7 +203,7 @@ impl<'a, 'e> TypstWriter<'a> {
             }
             Event::Start(Tag::CodeBlock(kind)) => self.code_block(it, &kind),
             Event::Start(Tag::Table(_)) => {
-                self.skip_table(it);
+                self.table(it);
             }
             Event::Start(Tag::HtmlBlock) => {
                 let mut html = String::new();
@@ -449,23 +449,86 @@ impl<'a, 'e> TypstWriter<'a> {
         }
     }
 
-    /// Ignore une table (support complet en tâche suivante).
-    fn skip_table(&mut self, it: &mut Iter<'e>) {
-        let mut depth = 1usize;
+    /// Table GFM → table Typst insécable. Consomme jusqu'à End(Table).
+    fn table(&mut self, it: &mut Iter<'e>) {
+        let mut rows: Vec<Vec<String>> = Vec::new();
         loop {
             match it.next() {
-                Some(Event::Start(Tag::Table(_))) => depth += 1,
-                Some(Event::End(TagEnd::Table)) => {
-                    depth -= 1;
-                    if depth == 0 {
-                        break;
+                Some(Event::Start(Tag::TableHead)) | Some(Event::Start(Tag::TableRow)) => {
+                    let mut cells = Vec::new();
+                    loop {
+                        match it.next() {
+                            Some(Event::Start(Tag::TableCell)) => {
+                                let cell = self.cell(it);
+                                cells.push(cell);
+                            }
+                            Some(Event::End(TagEnd::TableHead))
+                            | Some(Event::End(TagEnd::TableRow)) => break,
+                            Some(Event::End(TagEnd::Table)) => {
+                                rows.push(cells);
+                                // table refermée directement : fin
+                                self.emit_table(&rows);
+                                return;
+                            }
+                            None => {
+                                self.emit_table(&rows);
+                                return;
+                            }
+                            Some(_) => {}
+                        }
                     }
+                    rows.push(cells);
                 }
-                None => break,
+                Some(Event::End(TagEnd::Table)) | None => break,
                 Some(_) => {}
             }
         }
-        self.warn("table ignorée (support non encore implémenté)".to_string());
+        self.emit_table(&rows);
+    }
+
+    /// Contenu d'une cellule (inline). Consomme End(TableCell).
+    fn cell(&mut self, it: &mut Iter<'e>) -> String {
+        let saved = std::mem::take(&mut self.out);
+        loop {
+            let peeked = it.peek().cloned();
+            match peeked {
+                Some(Event::End(TagEnd::TableCell)) | None => {
+                    it.next();
+                    break;
+                }
+                Some(Event::End(_)) => {
+                    it.next();
+                    break;
+                }
+                _ => self.inline_step(it),
+            }
+        }
+        std::mem::replace(&mut self.out, saved)
+    }
+
+    /// Émet la table Typst (ou rien si vide).
+    fn emit_table(&mut self, rows: &[Vec<String>]) {
+        if rows.is_empty() || rows[0].is_empty() {
+            return;
+        }
+        let ncols = rows.iter().map(|r| r.len()).max().unwrap_or(0);
+        if ncols == 0 {
+            return;
+        }
+        self.sep();
+        self.out.push_str("#block(breakable: false)[#table(\n");
+        self.out.push_str(&format!("  columns: {ncols},\n"));
+        for (i, row) in rows.iter().enumerate() {
+            let rendered: Vec<String> = row.iter().map(|c| format!("[{c}]")).collect();
+            if i == 0 {
+                self.out
+                    .push_str(&format!("  table.header({}),\n", rendered.join(", ")));
+            } else {
+                self.out.push_str(&format!("  {},\n", rendered.join(", ")));
+            }
+        }
+        self.out.push_str(")]");
+        self.pending_sep = true;
     }
 }
 
@@ -666,6 +729,50 @@ mod tests {
         assert!(r.body.contains("\\<div\\>x\\</div\\>"));
         assert!(r.body.contains("\\<b\\>gras\\</b\\>"));
         assert_eq!(r.warnings.len(), 1);
+    }
+
+    #[test]
+    fn simple_table() {
+        assert_eq!(
+            conv("| A | B |\n|---|---|\n| 1 | 2 |").body,
+            "#block(breakable: false)[#table(\n  columns: 2,\n  table.header([A], [B]),\n  [1], [2],\n)]\n"
+        );
+    }
+
+    #[test]
+    fn table_cell_with_markup_chars() {
+        // `\|` et `\*` sont du markdown échappé : littéraux, puis
+        // ré-échappés pour Typst.
+        let r = conv("| a\\|b \\*x\\* | ok |\n|---|---|\n| y | z |");
+        assert_eq!(
+            r.body,
+            "#block(breakable: false)[#table(\n  columns: 2,\n  table.header([a|b \\*x\\*], [ok]),\n  [y], [z],\n)]\n"
+        );
+    }
+
+    #[test]
+    fn table_empty_cell() {
+        assert_eq!(
+            conv("|  |  |\n|---|---|\n| y | z |").body,
+            "#block(breakable: false)[#table(\n  columns: 2,\n  table.header([], []),\n  [y], [z],\n)]\n"
+        );
+    }
+
+    #[test]
+    fn table_cell_with_inline_markup() {
+        let r = conv("| **gras** | [lien](u) |\n|---|---|\n| y | z |");
+        assert_eq!(
+            r.body,
+            "#block(breakable: false)[#table(\n  columns: 2,\n  table.header([*gras*], [#link(\"u\")[lien]]),\n  [y], [z],\n)]\n"
+        );
+    }
+
+    #[test]
+    fn table_column_count_variants() {
+        let one = conv("| x |\n|---|\n| y |");
+        assert!(one.body.contains("columns: 1,"));
+        let eight = conv("| a | b | c | d | e | f | g | h |\n|---|---|---|---|---|---|---|---|\n| 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |");
+        assert!(eight.body.contains("columns: 8,"));
     }
 
     #[test]
