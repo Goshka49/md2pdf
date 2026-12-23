@@ -1,0 +1,63 @@
+name: Release
+
+# A tag v* publishes a release. A manual run only builds the archives and stores
+# them as an artifact of the run.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check that the tag is the version of Cargo.toml
+        if: github.event_name == 'push'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(sed -n '/^version = "/{s/^version = "\(.*\)"$/\1/p;q}' Cargo.toml)
+          if [ "$TAG" != "v$version" ]; then
+            echo "The tag is $TAG but the version in Cargo.toml is $version" >&2
+            exit 1
+          fi
+
+      - name: Install tools and Rust
+        run: bash scripts/setup-ci.sh
+
+      - name: Tests
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: cargo test --locked
+
+      - name: Build the archives
+        run: bash scripts/build-release.sh
+
+      - name: Publish the release
+        if: github.event_name == 'push'
+        env:
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: bash scripts/publish-release.sh "$TAG" dist/md2pdf-* dist/SHA256SUMS
+
+      # Version 3 on purpose: version 4 and later refuse to run on this server.
+      - name: Store the archives
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v3
+        with:
+          name: md2pdf
+          path: dist/
+          if-no-files-found: error
