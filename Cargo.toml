@@ -15,7 +15,7 @@ typst-layout = "0.15"
 typst-pdf = "0.15"
 typst-kit = { version = "0.15", features = ["embedded-fonts", "scan-fonts"] }
 yaml-rust2 = { version = "0.13.2", default-features = false }
-imagesize = "0.14"
+imagesize = "0.15"
 percent-encoding = "2.3.2"
 # Same line breaks as Typst.
 icu_segmenter = "2.2"
