@@ -6,6 +6,7 @@ pub mod directives;
 pub mod escape;
 pub mod layout;
 pub mod meta;
+pub mod pages;
 pub mod template;
 
 use compile::{compile_doc, compile_pdf};
@@ -22,11 +23,15 @@ use std::path::{Path, PathBuf};
 #[command(name = "md2pdf", about = "Convertit un fichier Markdown en PDF")]
 pub struct Args {
     /// Fichier Markdown d'entrée.
-    pub input: PathBuf,
+    #[arg(required_unless_present = "nouveau_template")]
+    pub input: Option<PathBuf>,
     /// Fichier PDF de sortie (défaut : même nom que l'entrée, extension .pdf).
     #[arg(short, long)]
     pub output: Option<PathBuf>,
-    /// Template : dossier contenant un `template.typ`, ou nom d'un template
+    /// Crée un dossier de template à personnaliser, puis s'arrête.
+    #[arg(long, value_name = "DOSSIER", conflicts_with = "input")]
+    pub nouveau_template: Option<PathBuf>,
+    /// Template : dossier contenant un `template.yaml`, ou nom d'un template
     /// installé ou fourni (default, rapport).
     #[arg(short, long)]
     pub template: Option<String>,
@@ -68,8 +73,10 @@ pub const DEFAULT_STYLE: &str = include_str!("../assets/style.typ");
 
 /// Réglages communs à tous les documents : les guillemets restent droits, comme
 /// dans le Markdown, et un très long mot de code (empreinte, jeton) peut être
-/// coupé au lieu de sortir de la page.
+/// coupé au lieu de sortir de la page. Un tableau centré (avec légende) garde ses
+/// cellules alignées à gauche.
 const PRELUDE: &str = r#"#set smartquote(enabled: false)
+#show table: set align(start)
 #show raw: it => {
   show regex("[^\s\u{200b}]{50,}"): mot => mot.text.clusters().join("\u{200b}")
   it
@@ -121,38 +128,22 @@ fn load_config(base_dir: &Path) -> Result<(Metadata, PathBuf)> {
     Ok((config, dir))
 }
 
-/// Remplace le chemin du logo, relatif au fichier qui le cite, par un chemin
-/// absolu utilisable depuis n'importe quel template.
-fn resolve_logo(meta: &mut Metadata, dir: &Path) -> Result<()> {
-    if let Some(logo) = meta.text("logo") {
-        let path = dir.join(logo);
-        let path = path
-            .canonicalize()
-            .with_context(|| format!("logo introuvable : {}", path.display()))?;
-        meta.set("logo", Value::Text(path.to_string_lossy().into_owned()));
-    }
-    Ok(())
-}
-
 /// Lit le Markdown, ses réglages et son template, mesure ses blocs et produit
 /// le source Typst.
 pub fn prepare(args: &Args) -> Result<Document> {
-    if !args.input.exists() {
-        bail!(
-            "le fichier d'entrée n'existe pas : {}",
-            args.input.display()
-        );
+    let input = args.input.as_deref().context("fichier d'entrée manquant")?;
+    if !input.exists() {
+        bail!("le fichier d'entrée n'existe pas : {}", input.display());
     }
-    let text = std::fs::read_to_string(&args.input)
-        .with_context(|| format!("impossible de lire {}", args.input.display()))?;
+    let text = std::fs::read_to_string(input)
+        .with_context(|| format!("impossible de lire {}", input.display()))?;
     let (mut meta, markdown) = meta::split(&text)?;
-    let base_dir = args
-        .input
+    let base_dir = input
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."))
         .canonicalize()
-        .with_context(|| format!("dossier inaccessible : {}", args.input.display()))?;
+        .with_context(|| format!("dossier inaccessible : {}", input.display()))?;
     let (mut config, config_dir) = load_config(&base_dir)?;
 
     // Priorité : ligne de commande, document, puis réglages communs. Un chemin
@@ -167,11 +158,12 @@ pub fn prepare(args: &Args) -> Result<Document> {
         (None, None, Some(spec)) => Template::find(spec, &config_dir)?,
         (None, None, None) => Template::default(),
     };
-    resolve_logo(&mut meta, &base_dir)?;
-    if meta.get("logo").is_none() {
-        resolve_logo(&mut config, &config_dir)?;
-    }
+    pages::resolve_paths(&mut meta, &base_dir)?;
+    pages::resolve_paths(&mut config, &config_dir).context(CONFIG_FILE)?;
     meta.add_defaults(config);
+    let (mut settings, template_dir) = template.settings()?;
+    pages::resolve_paths(&mut settings, &template_dir).context(template::SETTINGS)?;
+    meta.add_defaults(settings);
     if args.toc || args.no_toc {
         meta.set("toc", Value::Bool(args.toc));
     }
@@ -190,12 +182,14 @@ pub fn prepare(args: &Args) -> Result<Document> {
         extract_title: title.is_some() || !template.is_default(),
         title,
         base_dir: base_dir.clone(),
+        absolute_images: false,
     };
     let mut result = convert(markdown, &opts);
     if let (Some(title), None) = (&result.title, meta.get("title")) {
         meta.set("title", Value::Text(title.clone()));
     }
     let mut meta_warnings = Vec::new();
+    pages::render(&mut meta, &mut meta_warnings)?;
     let meta = meta_to_typst(&meta, &opts, &mut meta_warnings);
     let build = |body: &str| assemble(&template, style.as_deref(), &meta, body);
 
@@ -229,7 +223,16 @@ fn meta_to_typst(meta: &Metadata, opts: &ConvertOptions, warnings: &mut Vec<Stri
 
 /// Point d'entrée fonctionnel (séparé de `main` pour les tests).
 pub fn run(args: Args) -> Result<()> {
+    if let Some(dir) = &args.nouveau_template {
+        Template::create(dir)?;
+        println!(
+            "template créé dans {} : modifier template.yaml, garde.md et fin.md",
+            dir.display()
+        );
+        return Ok(());
+    }
     let document = prepare(&args)?;
+    let input = args.input.as_deref().unwrap_or_else(|| Path::new(""));
     for warning in &document.warnings {
         eprintln!("avertissement : {warning}");
     }
@@ -242,23 +245,16 @@ pub fn run(args: Args) -> Result<()> {
     if args.dry_run {
         // Valide sans écrire : compilation seule, pas de PDF.
         let doc = compile_doc(source, base_dir, template)
-            .with_context(|| format!("échec de la validation de {}", args.input.display()))?;
+            .with_context(|| format!("échec de la validation de {}", input.display()))?;
         println!(
             "dry-run : document valide ({} page(s)), aucun fichier écrit",
             doc.pages().len()
         );
         return Ok(());
     }
-    let output = args
-        .output
-        .clone()
-        .unwrap_or_else(|| default_output(&args.input));
-    let bytes = compile_pdf(source, base_dir, template).with_context(|| {
-        format!(
-            "échec de la génération du PDF depuis {}",
-            args.input.display()
-        )
-    })?;
+    let output = args.output.clone().unwrap_or_else(|| default_output(input));
+    let bytes = compile_pdf(source, base_dir, template)
+        .with_context(|| format!("échec de la génération du PDF depuis {}", input.display()))?;
     std::fs::write(&output, &bytes)
         .with_context(|| format!("impossible d'écrire {}", output.display()))?;
     Ok(())

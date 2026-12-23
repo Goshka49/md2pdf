@@ -7,7 +7,7 @@
   if type(authors) != array { authors = (authors,) }
   let date = meta.at("date", default: none)
 
-  if type(title) == str { set document(title: title) }
+  set document(title: title) if type(title) == str
 
   if title != none {
     align(center, block(below: 2em, {

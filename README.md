@@ -46,6 +46,7 @@ Options :
 | --- | --- |
 | `INPUT.md` | Fichier Markdown à convertir (positionnel). |
 | `-o, --output <FICHIER>` | PDF de sortie (défaut : `<input>.pdf`). |
+| `--nouveau-template <DOSSIER>` | Crée une charte à personnaliser. |
 | `-t, --template <NOM\|DOSSIER>` | Template à utiliser (fournis : `default`, `rapport`). |
 | `-s, --style <FICHIER>` | Fichier Typst : remplace le style par défaut, ou ajuste le template choisi. |
 | `--toc`, `--no-toc` | Ajoute ou retire le sommaire. |
@@ -103,36 +104,62 @@ est relatif au fichier qui le contient.
 
 ## Templates
 
-Un template est un dossier contenant un fichier `template.typ` et ses
-ressources (images, `fonts/`…). Il définit une fonction
-`template(meta, body)`, où `meta` est le dictionnaire des métadonnées :
-
-```typst
-#let template(meta, body) = {
-  set page(paper: "a4", margin: 2cm)
-  text(size: 24pt, meta.at("title", default: ""))
-  body
-}
-```
-
 `--template` accepte un chemin (contenant `/` ou commençant par `.`) ou un nom,
 cherché dans `~/.config/md2pdf/templates/`, puis parmi les templates fournis :
+`default` (simple, mise en page donnée par le style) et `rapport` (page de garde,
+sommaire, en-tête, pied, dernière page).
 
-- `default` : titre et sommaire facultatifs, mise en page donnée par le style.
-- `rapport` : page de garde, sommaire, bandeau latéral, destinataires et
-  évolutions. Réglages par métadonnées : `couleur: "#c5000b"`, `logo`, `organisation`, `coordonnees`, `mention`.
+### Créer la charte de son entreprise
 
-Pour une charte graphique complète, partir de `rapport` évite de tout réécrire :
+```bash
+md2pdf --nouveau-template ma-charte
+md2pdf document.md --template ./ma-charte
+```
+
+Le dossier créé contient un `template.yaml` commenté, une page de garde
+(`garde.md`) et une dernière page (`fin.md`). Aucun code n'est nécessaire :
+
+| Clé | Rôle |
+| --- | --- |
+| `organisation`, `coordonnees`, `mention` | Textes de l'entreprise. |
+| `logo`, `couleur`, `bandeau` | Identité visuelle (`bandeau: false` retire la bande latérale). |
+| `police`, `taille`, `justifie` | Texte. Les polices du sous-dossier `fonts/` sont utilisées. |
+| `titres: { couleur, souligne }`, `numerotation` | Titres. |
+| `page: { format, marges, fond, fond-paysage }` | Page. `fond` accepte un papier à en-tête en PDF ou en image. |
+| `entete`, `pied` | Zones `gauche`, `centre`, `droite`, ou `false`. |
+| `garde`, `fin` | Page de garde et dernière page (voir ci-dessous). |
+| `filigrane` | Texte en travers des pages, par exemple `BROUILLON`. |
+
+Ces clés sont celles du template `rapport`. Elles s'écrivent aussi dans
+`md2pdf.yaml` ou dans l'en-tête d'un document, qui passe avant la charte.
+
+### Page de garde et dernière page
+
+```yaml
+garde: false                 # aucune
+garde: true                  # page standard
+garde: couverture.pdf        # page entière, exportée de Word ou d'un autre outil
+garde: garde.md              # texte Markdown
+garde: garde.typ             # Typst : #let page(meta) = …
+fin: { fond: dos.pdf, contenu: fin.md, alignement: bas gauche }
+```
+
+La dernière forme pose un texte sur un fond ; `alignement` combine `haut`, `bas`,
+`gauche`, `droite` et `centre`.
+
+Les textes Markdown, l'en-tête et le pied peuvent contenir des champs : `$title$`,
+`$author$`, `$date$`, `$logo$`, `$page$`, `$pages$`, `$destinataires$`,
+`$evolutions$`, ou toute autre clé (`$client$` si le document définit `client`).
+Un champ non renseigné est signalé.
+
+### Aller plus loin en Typst
+
+Un dossier peut contenir un `template.typ` qui définit `template(meta, body)`,
+où `meta` est le dictionnaire des réglages :
 
 ```typst
 #import "/@templates/rapport/template.typ": rapport
-#let template(meta, body) = rapport(
-  meta,
-  body,
-  couleur: rgb("#c5000b"),
-  logo: image("logo.png"),
-  organisation: "Ma société",
-)
+#let template(meta, body) = rapport(meta, body, couleur: rgb("#c5000b"))
 ```
 
 ## Contrat de style (`--style`)
@@ -183,7 +210,9 @@ Titres ATX/setext, paragraphes, gras/italique/barré/code inline, listes à puce
 et ordonnées imbriquées (y compris cases à cocher), citations, blocs de code
 avec coloration syntaxique, liens (web et internes, `[texte](#titre)`), images
 locales, tableaux GFM avec alignement, notes de bas de page, séparateurs
-(`---`, rendus par un filet), échappements. `<br>`, `<img>` et les
+(`---`, rendus par un filet), échappements. Une image avec un titre,
+`![](vue.png "Vue d'ensemble")`, et un tableau précédé d'un paragraphe
+`Tableau : Répartition des lots` reçoivent une légende numérotée. `<br>`, `<img>` et les
 commentaires HTML sont reconnus ; le reste du HTML est rendu en texte brut avec un avertissement.
 
 Limites v1 : pas de téléchargement des images distantes, pas de formules
@@ -205,6 +234,7 @@ Les tests E2E génèrent de vrais PDFs et vérifient la géométrie des pages
 
 - `src/meta.rs` : métadonnées YAML.
 - `src/template.rs` : recherche et lecture des templates.
+- `src/pages.rs` : page de garde, dernière page, en-tête et pied.
 - `src/directives.rs` : repères de mise en page.
 - `src/layout.rs` : mesure des blocs dans la vraie mise en page.
 - `src/convert.rs` — Markdown → markup Typst (échappement, tables

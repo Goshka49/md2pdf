@@ -1,12 +1,25 @@
-//! Templates : dossiers contenant un `template.typ` et ses ressources.
+//! Templates : dossiers contenant des réglages (`template.yaml`) ou du code
+//! (`template.typ`), et leurs ressources.
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
+
+use crate::meta::{self, Metadata};
 
 /// Préfixe des templates dans l'arborescence virtuelle vue par Typst.
 const VIRTUAL_DIR: &str = "@templates";
+
+/// Réglages d'un template écrit sans code, appliqués au template « rapport ».
+pub const SETTINGS: &str = "template.yaml";
+
+/// Modèle de template créé par `--nouveau-template`.
+const STARTER: &[(&str, &str)] = &[
+    (SETTINGS, include_str!("../templates/modele/template.yaml")),
+    ("garde.md", include_str!("../templates/modele/garde.md")),
+    ("fin.md", include_str!("../templates/modele/fin.md")),
+];
 
 type Files = &'static [(&'static str, &'static [u8])];
 
@@ -74,9 +87,9 @@ impl Template {
         let looks_like_path = spec.contains(['/', '\\']) || spec.starts_with('.');
         if looks_like_path {
             let dir = base_dir.join(spec);
-            if !dir.join("template.typ").is_file() {
+            if !is_template(&dir) {
                 bail!(
-                    "template invalide : {} ne contient pas de fichier template.typ",
+                    "template invalide : {} ne contient ni {SETTINGS} ni template.typ",
                     dir.display()
                 );
             }
@@ -116,9 +129,45 @@ impl Template {
         self.name == "default" && self.dir.is_none()
     }
 
-    /// Chemin Typst du fichier principal.
+    /// Chemin Typst du fichier principal. Un template sans code utilise celui
+    /// de « rapport ».
     pub fn entry(&self) -> String {
-        format!("/{VIRTUAL_DIR}/{}/template.typ", self.name)
+        let has_code = match &self.dir {
+            Some(dir) => dir.join("template.typ").is_file(),
+            None => true,
+        };
+        let name = if has_code { &self.name } else { "rapport" };
+        format!("/{VIRTUAL_DIR}/{name}/template.typ")
+    }
+
+    /// Réglages du template (`template.yaml`) et dossier auquel leurs chemins
+    /// sont relatifs.
+    pub fn settings(&self) -> Result<(Metadata, PathBuf)> {
+        let Some(dir) = &self.dir else {
+            return Ok(Default::default());
+        };
+        let path = dir.join(SETTINGS);
+        if !path.is_file() {
+            return Ok((Metadata::default(), dir.clone()));
+        }
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("impossible de lire {}", path.display()))?;
+        let settings = meta::parse_file(&text).with_context(|| path.display().to_string())?;
+        Ok((settings, dir.clone()))
+    }
+
+    /// Crée un dossier de template prêt à personnaliser.
+    pub fn create(dir: &Path) -> Result<()> {
+        if dir.exists() {
+            bail!("{} existe déjà", dir.display());
+        }
+        std::fs::create_dir_all(dir)
+            .with_context(|| format!("impossible de créer {}", dir.display()))?;
+        for (name, text) in STARTER {
+            std::fs::write(dir.join(name), text)
+                .with_context(|| format!("impossible d'écrire {name}"))?;
+        }
+        Ok(())
     }
 
     /// Lit un fichier de l'arborescence virtuelle des templates. Un template
@@ -180,7 +229,11 @@ fn config_dir() -> Option<PathBuf> {
 
 fn user_dir(name: &str) -> Option<PathBuf> {
     let dir = config_dir()?.join(name);
-    dir.join("template.typ").is_file().then_some(dir)
+    is_template(&dir).then_some(dir)
+}
+
+fn is_template(dir: &Path) -> bool {
+    dir.join(SETTINGS).is_file() || dir.join("template.typ").is_file()
 }
 
 #[cfg(test)]

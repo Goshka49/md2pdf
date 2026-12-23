@@ -17,6 +17,8 @@ pub enum Value {
     Text(String),
     List(Vec<Value>),
     Map(Vec<(String, Value)>),
+    /// Code Typst déjà produit par md2pdf.
+    Typst(String),
 }
 
 /// Métadonnées du document, dans l'ordre du fichier.
@@ -42,19 +44,26 @@ impl Metadata {
         }
     }
 
-    /// Complète avec les valeurs de `defaults` pour les clés absentes.
+    /// Complète avec les valeurs de `defaults` pour les clés absentes, y compris
+    /// à l'intérieur des groupes (`page`, `pied`…).
     pub fn add_defaults(&mut self, defaults: Metadata) {
-        for (key, value) in defaults.0 {
-            if self.get(&key).is_none() {
-                self.0.push((key, value));
-            }
-        }
+        merge(&mut self.0, defaults.0);
     }
 
     /// Dictionnaire Typst équivalent. Un texte de plusieurs lignes est du
     /// Markdown : `render` le convertit en contenu Typst.
     pub fn to_typst(&self, render: &mut dyn FnMut(&str) -> String) -> String {
         map_to_typst(&self.0, render)
+    }
+}
+
+fn merge(map: &mut Vec<(String, Value)>, defaults: Vec<(String, Value)>) {
+    for (key, default) in defaults {
+        match (map.iter_mut().find(|(k, _)| *k == key), default) {
+            (None, default) => map.push((key, default)),
+            (Some((_, Value::Map(inner))), Value::Map(default)) => merge(inner, default),
+            _ => {}
+        }
     }
 }
 
@@ -77,6 +86,7 @@ fn map_to_typst(map: &[(String, Value)], render: &mut dyn FnMut(&str) -> String)
 fn value_to_typst(value: &Value, render: &mut dyn FnMut(&str) -> String) -> String {
     match value {
         Value::Null => "none".to_string(),
+        Value::Typst(code) => code.clone(),
         Value::Bool(b) => b.to_string(),
         Value::Text(t) if t.trim().contains('\n') => format!("[\n{}\n]", render(t)),
         Value::Text(t) => format!("\"{}\"", escape_string(t.trim())),

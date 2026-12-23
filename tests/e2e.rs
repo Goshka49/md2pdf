@@ -497,3 +497,79 @@ fn shared_settings_are_read_from_a_parent_folder() {
     let md = "---\ntoc: true\n---\n# T\n\n## A\n";
     assert_eq!(render(&docs, md, &[]).len(), 3);
 }
+
+#[test]
+fn new_template_is_usable_as_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("charte");
+    run(Args::parse_from([
+        "md2pdf",
+        "--nouveau-template",
+        folder.to_str().unwrap(),
+    ]))
+    .unwrap();
+    let md = "---\ntemplate: ./charte\nauthor: A\ndate: B\nreference: C\nlogo: l.png\n---\n# T\n\n## A\n";
+    std::fs::write(dir.path().join("l.png"), include_bytes!("fixtures/1x1.png")).unwrap();
+    // Garde, sommaire, corps, dernière page.
+    assert_eq!(render(dir.path(), md, &[]).len(), 4);
+    // Un dossier existant n'est jamais écrasé.
+    let again = Args::parse_from(["md2pdf", "--nouveau-template", folder.to_str().unwrap()]);
+    assert!(run(again).is_err());
+}
+
+#[test]
+fn cover_and_last_page_accept_every_kind_of_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name);
+    std::fs::write(path("fond.png"), include_bytes!("fixtures/1x1.png")).unwrap();
+    std::fs::write(path("source.md"), "couverture\n").unwrap();
+    run(test_args(&path("source.md"), &path("couverture.pdf"), None)).unwrap();
+    std::fs::write(path("page.md"), "# $title$\n\n$page$ / $pages$\n").unwrap();
+    std::fs::write(path("page.typ"), "#let page(meta) = [Fin de #meta.title]\n").unwrap();
+    for page in [
+        "fond.png",
+        "couverture.pdf",
+        "page.md",
+        "page.typ",
+        "{ fond: couverture.pdf, contenu: page.md, alignement: bas gauche }",
+    ] {
+        let md = format!("---\ntoc: false\ngarde: {page}\nfin: {page}\n---\n# T\n\ntexte\n");
+        let pages = render(dir.path(), &md, &["-t", "rapport"]);
+        assert_eq!(pages.len(), 3, "{page}");
+    }
+    let md = "---\ntoc: false\ngarde: false\n---\n# T\n\ntexte\n";
+    assert_eq!(render(dir.path(), md, &["-t", "rapport"]).len(), 1);
+}
+
+#[test]
+fn page_settings_can_be_overridden_by_the_document() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("charte");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(
+        folder.join("template.yaml"),
+        "garde: false\ntoc: false\ntaille: 12pt\nfiligrane: X\nnumerotation: true\n\
+         page:\n  format: a5\n  marges: { haut: 1cm }\npied: $page$\n",
+    )
+    .unwrap();
+    let md = "---\ntemplate: ./charte\n---\ntexte\n";
+    assert!((render(dir.path(), md, &[])[0].0 - 148.0 * MM).abs() < 1.0);
+    let md = "---\ntemplate: ./charte\npage: { format: a4 }\npied: false\n---\ntexte\n";
+    assert!((render(dir.path(), md, &[])[0].0 - 210.0 * MM).abs() < 1.0);
+}
+
+#[test]
+fn captions_number_figures_and_tables() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("i.png"), include_bytes!("fixtures/1x1.png")).unwrap();
+    std::fs::write(
+        dir.path().join("doc.md"),
+        "Tableau : Les *lots*\n\n| a |\n|---|\n| 1 |\n\n![](i.png \"Vue\")\n",
+    )
+    .unwrap();
+    let args = test_args(&dir.path().join("doc.md"), Path::new("x.pdf"), None);
+    let source = prepare(&args).unwrap().source;
+    assert!(source.contains("caption: [Les _lots_]"), "{source}");
+    assert!(source.contains("caption: [Vue]"), "{source}");
+    pages_of(&args);
+}

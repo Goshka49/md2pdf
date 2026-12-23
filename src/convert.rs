@@ -24,6 +24,8 @@ pub struct ConvertOptions {
     pub title: Option<String>,
     /// Dossier du fichier Markdown d'entrée (résolution des images).
     pub base_dir: PathBuf,
+    /// Écrit des chemins d'image absolus (fichier hors du dossier du document).
+    pub absolute_images: bool,
 }
 
 impl Default for ConvertOptions {
@@ -33,6 +35,7 @@ impl Default for ConvertOptions {
             extract_title: false,
             title: None,
             base_dir: PathBuf::new(),
+            absolute_images: false,
         }
     }
 }
@@ -322,6 +325,8 @@ struct TypstWriter<'a> {
     headings_at: Option<usize>,
     heading_rank: usize,
     anchors: &'a Anchors,
+    /// Légende du tableau qui suit.
+    table_caption: Option<String>,
     /// Dans un lien : les adresses ne doivent pas être rendues cliquables.
     in_link: bool,
 }
@@ -346,6 +351,7 @@ impl<'a, 'e> TypstWriter<'a> {
             heading_rank: 0,
             anchors,
             in_link: false,
+            table_caption: None,
         }
     }
 
@@ -540,6 +546,14 @@ impl<'a, 'e> TypstWriter<'a> {
                     }
                     events.push(ev);
                 }
+                if let Some(caption) = table_caption(&events) {
+                    if matches!(it.peek(), Some(Event::Start(Tag::Table(_)))) {
+                        let saved = std::mem::take(&mut self.out);
+                        self.inline(&mut caption.into_iter().peekable());
+                        self.table_caption = Some(std::mem::replace(&mut self.out, saved));
+                        return;
+                    }
+                }
                 self.paragraph(events);
             }
             Event::Start(Tag::List(start)) => {
@@ -628,10 +642,19 @@ impl<'a, 'e> TypstWriter<'a> {
                 continue;
             };
             image.dest = source;
+            let caption = std::mem::take(&mut image.caption);
             if wide && self.landscape_open {
                 let markup = image_call(&image, "width: 100%, height: 100%, fit: \"contain\"");
                 self.out
                     .push_str(&format!("#block(width: 100%, height: 1fr, {markup})"));
+                if !caption.is_empty() {
+                    // Le bloc souple ne peut pas être dans une figure : la
+                    // figure ne porte ici que la légende.
+                    self.out.push_str(&format!(
+                        "\n#figure([], kind: image, supplement: [Figure], caption: [{}])",
+                        escape_text(&caption)
+                    ));
+                }
             } else {
                 let markup = match image.width.as_deref() {
                     None => image_call(&image, ""),
@@ -642,7 +665,14 @@ impl<'a, 'e> TypstWriter<'a> {
                         format!("layout(zone => {})", image_call(&image, &width))
                     }
                 };
-                self.out.push_str(&format!("#align(center, {markup})"));
+                self.out.push_str(&if caption.is_empty() {
+                    format!("#align(center, {markup})")
+                } else {
+                    format!(
+                        "#figure({markup}, kind: image, supplement: [Figure], caption: [{}])",
+                        escape_text(&caption)
+                    )
+                });
             }
             self.pending_sep = true;
         }
@@ -920,6 +950,7 @@ impl<'a, 'e> TypstWriter<'a> {
                     }
                 }
                 self.inline_image(Image {
+                    caption: String::new(),
                     dest: dest_url.to_string(),
                     alt,
                     width: None,
@@ -1014,7 +1045,9 @@ impl<'a, 'e> TypstWriter<'a> {
                 .components()
                 .any(|c| c == Component::ParentDir);
             let source = match path.canonicalize() {
-                Ok(full) if climbs => full.to_string_lossy().into_owned(),
+                Ok(full) if climbs || self.opts.absolute_images => {
+                    full.to_string_lossy().into_owned()
+                }
                 _ => candidate,
             };
             return Some((source, path));
@@ -1104,8 +1137,13 @@ impl<'a, 'e> TypstWriter<'a> {
             layout.tall
         };
         self.sep();
-        self.out
-            .push_str(&format!("#block(breakable: {breakable})[#{table}]"));
+        self.out.push_str(&match self.table_caption.take() {
+            None => format!("#block(breakable: {breakable})[#{table}]"),
+            Some(caption) => format!(
+                "#[\n#show figure: set block(breakable: {breakable})\n#figure({table}, \
+                 kind: table, supplement: [Tableau], caption: [{caption}])\n]"
+            ),
+        });
         self.pending_sep = true;
     }
 
@@ -1171,6 +1209,8 @@ fn table_call(rows: &[Vec<Cell>], ncols: usize, alignments: &[Alignment]) -> Str
 struct Image {
     dest: String,
     alt: String,
+    /// Légende : le titre Markdown, `![](x.png "Légende")`.
+    caption: String,
     /// Largeur Typst demandée par `<img width="…">`.
     width: Option<String>,
 }
@@ -1192,9 +1232,12 @@ fn standalone_images(events: &[Event]) -> Option<Vec<Image>> {
     let mut inside = false;
     for ev in events {
         match ev {
-            Event::Start(Tag::Image { dest_url, .. }) => {
+            Event::Start(Tag::Image {
+                dest_url, title, ..
+            }) => {
                 inside = true;
                 images.push(Image {
+                    caption: title.to_string(),
                     dest: dest_url.to_string(),
                     alt: String::new(),
                     width: None,
@@ -1212,6 +1255,20 @@ fn standalone_images(events: &[Event]) -> Option<Vec<Image>> {
     (!images.is_empty()).then_some(images)
 }
 
+/// Légende d'un tableau : un paragraphe `Tableau : …` placé juste avant.
+fn table_caption<'e>(events: &[Event<'e>]) -> Option<Vec<Event<'e>>> {
+    let Some(Event::Text(first)) = events.first() else {
+        return None;
+    };
+    let rest = first
+        .strip_prefix("Tableau")?
+        .trim_start()
+        .strip_prefix(':')?;
+    let mut caption = vec![Event::Text(rest.trim_start().to_string().into())];
+    caption.extend_from_slice(&events[1..]);
+    Some(caption)
+}
+
 /// Balise `<img src="…" alt="…" width="…">` : la façon standard de donner une
 /// taille à une image, comprise par les forges Git et les éditeurs.
 fn parse_img(html: &str) -> Option<Image> {
@@ -1221,6 +1278,7 @@ fn parse_img(html: &str) -> Option<Image> {
     let mut rest = html[4..].strip_suffix('>').filter(|_| is_img)?.trim();
     let mut image = Image {
         dest: String::new(),
+        caption: String::new(),
         alt: String::new(),
         width: None,
     };
@@ -1234,6 +1292,7 @@ fn parse_img(html: &str) -> Option<Image> {
         match name.to_ascii_lowercase().as_str() {
             "src" => image.dest = value.to_string(),
             "alt" => image.alt = value.to_string(),
+            "title" => image.caption = value.to_string(),
             "width" => image.width = image_width(value),
             _ => {}
         }
