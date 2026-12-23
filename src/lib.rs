@@ -1,5 +1,6 @@
 //! md2pdf : conversion Markdown → PDF via Typst.
 
+pub mod convert;
 pub mod escape;
 
 use anyhow::{bail, Context, Result};

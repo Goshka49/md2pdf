@@ -2,11 +2,13 @@
 
 /// Échappe un texte destiné au contexte markup Typst.
 ///
-/// `#`, `*`, `_`, `` ` ``, `$`, `\`, `<`, `>`, `@`, `~` sont échappés
-/// partout ; `+`, `-`, `=`, `/` seulement en début de ligne (après espaces),
-/// où ils ouvriraient une liste, un titre ou un commentaire.
+/// `#`, `*`, `_`, `` ` ``, `$`, `\`, `<`, `>`, `@`, `~`, `[`, `]` sont
+/// échappés partout ; `+`, `-`, `=`, `/` seulement en début de ligne
+/// (après espaces), où ils ouvriraient une liste, un titre ou un
+/// commentaire. Les crochets ferment/ouvrent des blocs de contenu
+/// (`#quote[...]`, `#link(...)[...]`).
 pub fn escape_text(s: &str) -> String {
-    const ALWAYS: &[char] = &['#', '*', '_', '`', '$', '\\', '<', '>', '@', '~'];
+    const ALWAYS: &[char] = &['#', '*', '_', '`', '$', '\\', '<', '>', '@', '~', '[', ']'];
     const LINE_START: &[char] = &['+', '-', '=', '/'];
 
     let mut out = String::with_capacity(s.len());
@@ -75,6 +77,15 @@ mod tests {
     #[test]
     fn escape_text_preserves_unicode() {
         assert_eq!(escape_text("éàœ Ç dupont"), "éàœ Ç dupont");
+    }
+
+    #[test]
+    fn escape_text_escapes_brackets() {
+        // `]` fermerait un bloc de contenu typst (#quote[...], #link(...)[...]).
+        assert_eq!(
+            escape_text("crochet ] et [ ouvrant"),
+            "crochet \\] et \\[ ouvrant"
+        );
     }
 
     #[test]

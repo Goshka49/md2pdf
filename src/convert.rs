@@ -1,0 +1,677 @@
+//! Conversion Markdown → markup Typst.
+
+use crate::escape::{escape_string, escape_text};
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use std::{collections::HashMap, path::PathBuf};
+
+type Iter<'e> = std::iter::Peekable<std::vec::IntoIter<Event<'e>>>;
+
+/// Options de conversion.
+pub struct ConvertOptions {
+    /// Largeur (caractères) au-delà de laquelle un bloc passe en paysage.
+    pub landscape_threshold: usize,
+    /// Dossier du fichier Markdown d'entrée (résolution des images).
+    pub base_dir: PathBuf,
+}
+
+impl Default for ConvertOptions {
+    fn default() -> Self {
+        Self {
+            landscape_threshold: 90,
+            base_dir: PathBuf::new(),
+        }
+    }
+}
+
+/// Résultat de la conversion : markup Typst + avertissements.
+pub struct ConvertResult {
+    pub body: String,
+    pub warnings: Vec<String>,
+}
+
+/// Convertit du Markdown en markup Typst.
+pub fn convert(markdown: &str, opts: &ConvertOptions) -> ConvertResult {
+    let mut md_opts = Options::empty();
+    md_opts.insert(Options::ENABLE_TABLES);
+    md_opts.insert(Options::ENABLE_FOOTNOTES);
+    md_opts.insert(Options::ENABLE_TASKLISTS);
+
+    let events: Vec<Event> = Parser::new_ext(markdown, md_opts).collect();
+    let mut warnings: Vec<String> = Vec::new();
+    let (footnotes, body_events) = split_footnotes(events, opts, &mut warnings);
+
+    let mut w = TypstWriter {
+        opts,
+        out: String::new(),
+        footnotes,
+        warnings,
+        pending_sep: false,
+        html_warned: false,
+    };
+    let mut it = body_events.into_iter().peekable();
+    w.blocks(&mut it);
+    w.finish()
+}
+
+/// Extrait les définitions de footnotes du flux d'événements et les convertit.
+/// Retourne (footnote -> markup, événements restants sans les définitions).
+fn split_footnotes<'e>(
+    events: Vec<Event<'e>>,
+    opts: &ConvertOptions,
+    warnings: &mut Vec<String>,
+) -> (HashMap<String, String>, Vec<Event<'e>>) {
+    let mut footnotes = HashMap::new();
+    let mut rest = Vec::new();
+    let mut i = 0;
+    while i < events.len() {
+        if let Event::Start(Tag::FootnoteDefinition(name)) = &events[i] {
+            let name = name.to_string();
+            i += 1;
+            let mut inner: Vec<Event> = Vec::new();
+            let mut depth = 1usize;
+            while i < events.len() {
+                match &events[i] {
+                    Event::Start(Tag::FootnoteDefinition(_)) => {
+                        depth += 1;
+                        inner.push(events[i].clone());
+                    }
+                    Event::End(TagEnd::FootnoteDefinition) => {
+                        depth -= 1;
+                        if depth == 0 {
+                            i += 1;
+                            break;
+                        }
+                        inner.push(events[i].clone());
+                    }
+                    _ => inner.push(events[i].clone()),
+                }
+                i += 1;
+            }
+            let snippet = render_snippet(inner, opts, warnings);
+            footnotes.insert(name, snippet);
+        } else {
+            rest.push(events[i].clone());
+            i += 1;
+        }
+    }
+    (footnotes, rest)
+}
+
+/// Rend un fragment d'événements blocs en markup Typst (sans \n final).
+fn render_snippet<'e>(
+    events: Vec<Event<'e>>,
+    opts: &ConvertOptions,
+    warnings: &mut Vec<String>,
+) -> String {
+    let mut w = TypstWriter {
+        opts,
+        out: String::new(),
+        footnotes: HashMap::new(),
+        warnings: std::mem::take(warnings),
+        pending_sep: false,
+        html_warned: false,
+    };
+    let mut it = events.into_iter().peekable();
+    w.blocks(&mut it);
+    *warnings = std::mem::take(&mut w.warnings);
+    w.out.trim_end().to_string()
+}
+
+struct TypstWriter<'a> {
+    opts: &'a ConvertOptions,
+    out: String,
+    footnotes: HashMap<String, String>,
+    warnings: Vec<String>,
+    pending_sep: bool,
+    html_warned: bool,
+}
+
+impl<'a, 'e> TypstWriter<'a> {
+    fn finish(self) -> ConvertResult {
+        let mut body = self.out.trim_end().to_string();
+        if !body.is_empty() {
+            body.push('\n');
+        }
+        ConvertResult {
+            body,
+            warnings: self.warnings,
+        }
+    }
+
+    fn warn(&mut self, msg: String) {
+        self.warnings.push(msg);
+    }
+
+    fn warn_html(&mut self) {
+        if !self.html_warned {
+            self.html_warned = true;
+            self.warnings
+                .push("HTML rencontré : rendu en texte brut (non supporté)".to_string());
+        }
+    }
+
+    /// Sépare deux blocs (double saut de ligne) si nécessaire.
+    fn sep(&mut self) {
+        if self.pending_sep && !self.out.is_empty() {
+            self.out.push_str("\n\n");
+        }
+        self.pending_sep = false;
+    }
+
+    /// Boucle blocs de premier niveau (et dans les citations).
+    fn blocks(&mut self, it: &mut Iter<'e>) {
+        while let Some(ev) = it.next() {
+            self.block(ev, it);
+        }
+    }
+
+    /// Traite un événement de niveau bloc.
+    fn block(&mut self, ev: Event<'e>, it: &mut Iter<'e>) {
+        match ev {
+            Event::Start(Tag::Heading { level, .. }) => {
+                self.sep();
+                let n = level as usize;
+                self.out.push_str(&"=".repeat(n));
+                self.out.push(' ');
+                self.inline(it);
+                it.next(); // End(Heading)
+                self.pending_sep = true;
+            }
+            Event::Start(Tag::Paragraph) => {
+                self.sep();
+                self.inline(it);
+                it.next(); // End(Paragraph)
+                self.pending_sep = true;
+            }
+            Event::Start(Tag::List(start)) => {
+                self.sep();
+                self.list(it, start.is_some(), 0);
+                self.pending_sep = true;
+            }
+            Event::Start(Tag::BlockQuote(_)) => {
+                self.sep();
+                self.out.push_str("#quote[");
+                loop {
+                    match it.next() {
+                        Some(Event::End(TagEnd::BlockQuote(_))) => break,
+                        Some(inner) => self.block(inner, it),
+                        None => break,
+                    }
+                }
+                self.out.push(']');
+                self.pending_sep = true;
+            }
+            Event::Start(Tag::CodeBlock(kind)) => self.code_block(it, &kind),
+            Event::Start(Tag::Table(_)) => {
+                self.skip_table(it);
+            }
+            Event::Start(Tag::HtmlBlock) => {
+                let mut html = String::new();
+                loop {
+                    match it.next() {
+                        Some(Event::Html(h)) => html.push_str(&h),
+                        Some(Event::End(TagEnd::HtmlBlock)) | None => break,
+                        Some(_) => {}
+                    }
+                }
+                self.sep();
+                self.out.push_str(&escape_text(&html));
+                self.warn_html();
+                self.pending_sep = true;
+            }
+            Event::Rule => {
+                self.sep();
+                self.out.push_str("#pagebreak(weak: true)");
+                self.pending_sep = true;
+            }
+            Event::Html(h) => {
+                self.sep();
+                self.out.push_str(&escape_text(&h));
+                self.warn_html();
+                self.pending_sep = true;
+            }
+            Event::Text(t) => {
+                // Texte hors bloc (défensif) : rendu comme paragraphe simple.
+                self.sep();
+                self.out.push_str(&escape_text(&t));
+                self.pending_sep = true;
+            }
+            Event::FootnoteReference(name) => {
+                self.footnote_at(&name);
+            }
+            _ => {}
+        }
+    }
+
+    /// Liste (à puces ou ordonnée). Consomme jusqu'à End(List) inclus.
+    fn list(&mut self, it: &mut Iter<'e>, ordered: bool, indent: usize) {
+        let mut first = true;
+        loop {
+            match it.next() {
+                Some(Event::Start(Tag::Item)) => {
+                    let need_nl = if first {
+                        !self.out.is_empty() && !self.out.ends_with('\n')
+                    } else {
+                        true
+                    };
+                    if need_nl {
+                        self.out.push('\n');
+                    }
+                    first = false;
+                    self.out.push_str(&" ".repeat(indent));
+                    self.out.push(if ordered { '+' } else { '-' });
+                    self.out.push(' ');
+                    self.item(it, indent);
+                }
+                Some(Event::End(TagEnd::List(_))) | None => break,
+                Some(_) => {}
+            }
+        }
+    }
+
+    /// Contenu d'un item de liste. Consomme jusqu'à End(Item) inclus.
+    fn item(&mut self, it: &mut Iter<'e>, indent: usize) {
+        loop {
+            let peeked = it.peek().cloned();
+            match peeked {
+                Some(Event::End(TagEnd::Item)) | None => {
+                    it.next();
+                    break;
+                }
+                Some(Event::Start(Tag::List(start))) => {
+                    let ordered = start.is_some();
+                    it.next();
+                    self.list(it, ordered, indent + 2);
+                }
+                Some(Event::Start(Tag::Paragraph)) => {
+                    it.next();
+                    self.inline(it);
+                    it.next(); // End(Paragraph)
+                }
+                Some(Event::TaskListMarker(checked)) => {
+                    it.next();
+                    self.out.push_str(if checked { "☑ " } else { "☐ " });
+                }
+                Some(Event::End(_)) => {
+                    it.next();
+                    break;
+                }
+                _ => self.inline(it),
+            }
+        }
+    }
+
+    /// Rend les événements inline jusqu'au prochain End ou bloc imbriqué.
+    fn inline(&mut self, it: &mut Iter<'e>) {
+        while let Some(p) = it.peek() {
+            match p {
+                Event::End(_)
+                | Event::Start(Tag::List(_))
+                | Event::Start(Tag::Paragraph)
+                | Event::Start(Tag::Heading { .. })
+                | Event::Start(Tag::CodeBlock(_))
+                | Event::Start(Tag::BlockQuote(_))
+                | Event::Start(Tag::Table(_)) => break,
+                _ => {}
+            }
+            self.inline_step(it);
+        }
+    }
+
+    /// Consomme et rend un élément inline.
+    fn inline_step(&mut self, it: &mut Iter<'e>) {
+        match it.next() {
+            Some(Event::Text(t)) => self.out.push_str(&escape_text(&t)),
+            Some(Event::Code(c)) => self.raw_inline(&c),
+            Some(Event::SoftBreak) => self.out.push(' '),
+            Some(Event::HardBreak) => self.out.push_str("\\\n"),
+            Some(Event::InlineHtml(h)) | Some(Event::Html(h)) => {
+                self.out.push_str(&escape_text(&h));
+                self.warn_html();
+            }
+            Some(Event::InlineMath(t)) | Some(Event::DisplayMath(t)) => {
+                self.out.push_str(&escape_text(&t));
+            }
+            Some(Event::Start(Tag::Strong)) => {
+                self.out.push('*');
+                self.inline(it);
+                it.next(); // End(Strong)
+                self.out.push('*');
+            }
+            Some(Event::Start(Tag::Emphasis)) => {
+                self.out.push('_');
+                self.inline(it);
+                it.next(); // End(Emphasis)
+                self.out.push('_');
+            }
+            Some(Event::Start(Tag::Strikethrough)) => {
+                self.inline(it);
+                it.next(); // End(Strikethrough)
+            }
+            Some(Event::Start(Tag::Link { dest_url, .. })) => {
+                self.out.push_str("#link(\"");
+                self.out.push_str(&escape_string(&dest_url));
+                self.out.push_str("\")[");
+                self.inline(it);
+                it.next(); // End(Link)
+                self.out.push(']');
+            }
+            Some(Event::Start(Tag::Image { dest_url, .. })) => {
+                self.image_markup(&dest_url);
+                // consomme le texte alternatif
+                loop {
+                    match it.next() {
+                        Some(Event::End(TagEnd::Image)) | None => break,
+                        Some(_) => {}
+                    }
+                }
+            }
+            Some(Event::FootnoteReference(name)) => self.footnote_at(&name),
+            Some(_) => {}
+            None => {}
+        }
+    }
+
+    /// Raw inline avec délimiteur adapté au contenu.
+    fn raw_inline(&mut self, code: &str) {
+        let delim = fence_for(code, 1);
+        let pad = code.starts_with('`') || code.ends_with('`');
+        self.out.push_str(&delim);
+        if pad {
+            self.out.push(' ');
+        }
+        self.out.push_str(code);
+        if pad {
+            self.out.push(' ');
+        }
+        self.out.push_str(&delim);
+    }
+
+    /// Bloc de code raw avec langue éventuelle.
+    fn code_block(&mut self, it: &mut Iter<'e>, kind: &CodeBlockKind) {
+        let mut code = String::new();
+        loop {
+            match it.next() {
+                Some(Event::Text(t)) => code.push_str(&t),
+                Some(Event::Html(h)) => code.push_str(&h),
+                Some(Event::End(TagEnd::CodeBlock)) | None => break,
+                Some(_) => {}
+            }
+        }
+        let lang = match kind {
+            CodeBlockKind::Fenced(info) => sanitize_lang(info),
+            CodeBlockKind::Indented => String::new(),
+        };
+        let fence = fence_for(&code, 3);
+        self.sep();
+        self.out.push_str(&fence);
+        if !lang.is_empty() {
+            self.out.push_str(&lang);
+        }
+        self.out.push('\n');
+        self.out.push_str(&code);
+        if !code.ends_with('\n') {
+            self.out.push('\n');
+        }
+        self.out.push_str(&fence);
+        self.pending_sep = true;
+    }
+
+    /// Image locale ou placeholder si introuvable.
+    fn image_markup(&mut self, dest: &str) {
+        let p = std::path::Path::new(dest);
+        let candidate = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            self.opts.base_dir.join(p)
+        };
+        if candidate.exists() {
+            self.out.push_str("#image(\"");
+            self.out.push_str(&escape_string(dest));
+            self.out.push_str("\")");
+        } else {
+            self.out
+                .push_str("#block(stroke: 0.5pt, inset: 8pt)[⚠ image introuvable : ");
+            self.out.push_str(&escape_text(dest));
+            self.out.push(']');
+            self.warn(format!("image introuvable : {dest}"));
+        }
+    }
+
+    /// Footnote inline à l'endroit de la référence.
+    fn footnote_at(&mut self, name: &str) {
+        if let Some(def) = self.footnotes.get(name).cloned() {
+            self.out.push_str("#footnote[");
+            self.out.push_str(&def);
+            self.out.push(']');
+        } else {
+            self.warn(format!("référence de footnote sans définition : {name}"));
+        }
+    }
+
+    /// Ignore une table (support complet en tâche suivante).
+    fn skip_table(&mut self, it: &mut Iter<'e>) {
+        let mut depth = 1usize;
+        loop {
+            match it.next() {
+                Some(Event::Start(Tag::Table(_))) => depth += 1,
+                Some(Event::End(TagEnd::Table)) => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                None => break,
+                Some(_) => {}
+            }
+        }
+        self.warn("table ignorée (support non encore implémenté)".to_string());
+    }
+}
+
+/// Délimiteur raw (backticks) plus long que toute séquence du contenu.
+fn fence_for(content: &str, min: usize) -> String {
+    let mut max_run = 0;
+    let mut run = 0;
+    for ch in content.chars() {
+        if ch == '`' {
+            run += 1;
+            max_run = max_run.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    let n = (max_run + 1).max(min).max(1); // au moins `min` backticks
+    "`".repeat(n)
+}
+
+/// Garde uniquement une langue simple [A-Za-z0-9-]+ du info-string.
+fn sanitize_lang(info: &str) -> String {
+    let first = info.split_whitespace().next().unwrap_or("");
+    first
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn conv(md: &str) -> ConvertResult {
+        let base = std::env::temp_dir().join("md2pdf-conv-tests");
+        fs::create_dir_all(&base).unwrap();
+        convert(
+            md,
+            &ConvertOptions {
+                landscape_threshold: 90,
+                base_dir: base,
+            },
+        )
+    }
+
+    fn conv_in(md: &str, base: &std::path::Path) -> ConvertResult {
+        convert(
+            md,
+            &ConvertOptions {
+                landscape_threshold: 90,
+                base_dir: base.to_path_buf(),
+            },
+        )
+    }
+
+    #[test]
+    fn heading_and_paragraph() {
+        assert_eq!(
+            conv("# Titre\n\nUn paragraphe.").body,
+            "= Titre\n\nUn paragraphe.\n"
+        );
+    }
+
+    #[test]
+    fn heading_level2() {
+        assert_eq!(conv("## Sous-titre").body, "== Sous-titre\n");
+    }
+
+    #[test]
+    fn inline_marks() {
+        assert_eq!(
+            conv("Voici **du gras**, _de l'italique_ et `du code`.").body,
+            "Voici *du gras*, _de l'italique_ et `du code`.\n"
+        );
+    }
+
+    #[test]
+    fn softbreak_becomes_space() {
+        assert_eq!(conv("ligne a\nligne b").body, "ligne a ligne b\n");
+    }
+
+    #[test]
+    fn hostile_text_is_escaped() {
+        // Caractères NON appariés : ils restent du texte littéral en
+        // CommonMark (pas du markup markdown) et doivent ressortir
+        // échappés en Typst.
+        let r = conv("Symboles : # a*b 2_3 < et > @ ~ $ \\ `seul");
+        assert_eq!(
+            r.body,
+            "Symboles : \\# a\\*b 2\\_3 \\< et \\> \\@ \\~ \\$ \\\\ \\`seul\n"
+        );
+    }
+
+    #[test]
+    fn nested_and_ordered_lists() {
+        assert_eq!(
+            conv("- a\n- b\n  - b1\n\n1. premier\n2. deuxième").body,
+            "- a\n- b\n  - b1\n\n+ premier\n+ deuxième\n"
+        );
+    }
+
+    #[test]
+    fn task_lists() {
+        assert_eq!(
+            conv("- [x] fait\n- [ ] à faire").body,
+            "- ☑ fait\n- ☐ à faire\n"
+        );
+    }
+
+    #[test]
+    fn code_block_with_language() {
+        assert_eq!(
+            conv("```rust\nfn main() {}\n```").body,
+            "```rust\nfn main() {}\n```\n"
+        );
+    }
+
+    #[test]
+    fn code_block_with_backticks_gets_longer_fence() {
+        assert_eq!(
+            conv("````\ncontenu ``` triple\n````").body,
+            "````\ncontenu ``` triple\n````\n"
+        );
+    }
+
+    #[test]
+    fn indented_code_block_has_no_language() {
+        assert_eq!(conv("    code simple").body, "```\ncode simple\n```\n");
+    }
+
+    #[test]
+    fn blockquote() {
+        assert_eq!(conv("> Une citation").body, "#quote[Une citation]\n");
+    }
+
+    #[test]
+    fn rule_becomes_pagebreak() {
+        assert_eq!(conv("---").body, "#pagebreak(weak: true)\n");
+    }
+
+    #[test]
+    fn link() {
+        assert_eq!(
+            conv("[Un lien](https://ex.fr)").body,
+            "#link(\"https://ex.fr\")[Un lien]\n"
+        );
+    }
+
+    #[test]
+    fn link_with_markup_label() {
+        assert_eq!(
+            conv("[**gras** en lien](https://ex.fr)").body,
+            "#link(\"https://ex.fr\")[*gras* en lien]\n"
+        );
+    }
+
+    #[test]
+    fn inline_footnote_is_inlined_at_reference() {
+        assert_eq!(
+            conv("Un mot[^1].\n\n[^1]: la définition").body,
+            "Un mot#footnote[la définition].\n"
+        );
+    }
+
+    #[test]
+    fn missing_image_gives_placeholder_and_warning() {
+        let r = conv("![alt](inconnu.png)");
+        assert_eq!(
+            r.body,
+            "#block(stroke: 0.5pt, inset: 8pt)[⚠ image introuvable : inconnu.png]\n"
+        );
+        assert_eq!(r.warnings.len(), 1);
+        assert!(r.warnings[0].contains("inconnu.png"));
+    }
+
+    #[test]
+    fn existing_image_is_referenced() {
+        let base = std::env::temp_dir().join("md2pdf-conv-img-ok");
+        fs::create_dir_all(&base).unwrap();
+        fs::write(base.join("img.png"), b"dummy").unwrap();
+        let r = conv_in("![alt](img.png)", &base);
+        assert_eq!(r.body, "#image(\"img.png\")\n");
+        assert!(r.warnings.is_empty());
+    }
+
+    #[test]
+    fn empty_markdown() {
+        let r = conv("");
+        assert_eq!(r.body, "");
+        assert!(r.warnings.is_empty());
+    }
+
+    #[test]
+    fn html_is_rendered_as_text_with_single_warning() {
+        let r = conv("<div>x</div>\n\na <b>gras</b>");
+        // Le `/` en milieu de texte n'est pas échappé (règle : début de
+        // ligne uniquement).
+        assert!(r.body.contains("\\<div\\>x\\</div\\>"));
+        assert!(r.body.contains("\\<b\\>gras\\</b\\>"));
+        assert_eq!(r.warnings.len(), 1);
+    }
+
+    #[test]
+    fn hostile_text_survives_block_and_inline() {
+        // `]` doit être échappé : il fermerait un bloc de contenu [#quote[...]]/lien.
+        let r = conv("crochet ] fermé");
+        assert_eq!(r.body, "crochet \\] fermé\n");
+    }
+}
