@@ -48,7 +48,7 @@ const HELPERS: &str = r#"
   }
   // A table is too wide if its longest words do not fit.
   let table-probe(words, content) = {
-    (measure(words).width > w, tall(content, w, h), tall(content, lw, lh))
+    (md2pdf-min-widths(words).sum() > w, tall(content, w, h), tall(content, lw, lh))
   }
 "#;
 

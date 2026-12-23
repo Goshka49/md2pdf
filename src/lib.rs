@@ -70,9 +70,62 @@ pub const DEFAULT_STYLE: &str = include_str!("../assets/style.typ");
 
 /// Settings shared by all documents: quotes stay straight, as in the Markdown,
 /// and a very long word of code (hash, token) can be split instead of leaving
-/// the page. A centered table (with a caption) keeps its cells aligned.
+/// the page. A centered table (with a caption) keeps its cells aligned, and cells
+/// are never justified: in a narrow column, that only spreads the words out.
+///
+/// `md2pdf-table` lays out the tables of the document. Typst gives the same width
+/// to all the columns that have to wrap, even when a word does not fit and runs
+/// over the next column. Here, no column is narrower than its longest word, as
+/// long as the page allows it. Otherwise, the words that are too long are split.
 const PRELUDE: &str = r#"#set smartquote(enabled: false)
 #show table: set align(start)
+#show table: set par(justify: false)
+#let md2pdf-column-width(cells) = measure(table(columns: 1, ..cells)).width
+#let md2pdf-min-widths(words) = words.map(md2pdf-column-width)
+#let md2pdf-table(words, it) = layout(size => {
+  let room = size.width
+  if measure(it).width <= room + 0.01pt { return it }
+  let (children, ..options) = it.fields()
+  let count = words.len()
+  let cells = children.map(c => if c.func() == table.header { c.children } else { (c,) }).join()
+  let min = md2pdf-min-widths(words)
+  let max = range(count).map(i => {
+    let column = cells.enumerate().filter(((n, _)) => calc.rem(n, count) == i)
+    calc.max(min.at(i), md2pdf-column-width(column.map(((_, c)) => c)))
+  })
+  // Same width for all, within the limits of each column.
+  let share(low, high) = {
+    let at(level) = low.zip(high).map(((l, h)) => calc.clamp(level.pt(), l.pt(), h.pt()) * 1pt)
+    let (a, b) = (0pt, room)
+    for _ in range(40) {
+      let level = (a + b) / 2
+      if at(level).sum() > room { b = level } else { a = level }
+    }
+    at(a)
+  }
+  let split = min.sum() > room
+  let widths = if split { share(min.map(_ => 0pt), min) } else { share(min, max) }
+  let inset = md2pdf-column-width(([],))
+  show table.cell: cell => {
+    if not split or widths.at(cell.x) > min.at(cell.x) - 0.01pt { return cell }
+    let inner = widths.at(cell.x) - inset - 1em.to-absolute()
+    show regex("[^\s\u{200b}]{2,}"): word => context {
+      if measure(word).width <= inner { return word }
+      // One break per line, so that a copied word stays as clean as possible.
+      let (lines, line) = ((), "")
+      for cluster in word.text.clusters() {
+        if line != "" and measure(line + cluster).width > inner {
+          lines.push(line)
+          line = ""
+        }
+        line += cluster
+      }
+      (..lines, line).join("\u{200b}")
+    }
+    cell
+  }
+  table(..options, columns: widths, ..children)
+})
 #show raw: it => {
   show regex("[^\s\u{200b}]{50,}"): word => word.text.clusters().join("\u{200b}")
   it

@@ -1410,6 +1410,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "icu_segmenter",
  "image",
  "imagesize",
  "percent-encoding",
