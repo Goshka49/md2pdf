@@ -2,6 +2,7 @@
 
 pub mod choices;
 pub mod compile;
+pub mod completion;
 pub mod convert;
 pub mod directives;
 pub mod escape;
@@ -9,6 +10,7 @@ pub mod layout;
 pub mod meta;
 mod office;
 pub mod pages;
+mod storage;
 pub mod template;
 
 use compile::{compile_doc, compile_pdf};
@@ -19,6 +21,8 @@ use template::Template;
 
 use anyhow::{bail, Context, Result};
 use clap::Parser;
+use clap_complete::engine::ArgValueCompleter;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// Command line arguments.
@@ -26,21 +30,22 @@ use std::path::{Path, PathBuf};
 #[command(name = "md2pdf", about = "Convert a Markdown file to PDF", version)]
 pub struct Args {
     /// Input Markdown file.
-    #[arg(required_unless_present = "new_template")]
+    #[arg(required_unless_present_any = ["new_template", "completions"])]
     pub input: Option<PathBuf>,
     /// Output PDF file (default: input name with a .pdf extension).
     #[arg(short, long)]
     pub output: Option<PathBuf>,
-    /// Create a template folder to customize, then exit.
-    #[arg(long, value_name = "FOLDER", conflicts_with = "input")]
+    /// Create a template to customize, then exit: in the storage folder for a
+    /// name, or at the given path (./my-template).
+    #[arg(long, value_name = "NAME|FOLDER", conflicts_with = "input")]
     pub new_template: Option<PathBuf>,
     /// Word or LibreOffice document (.docx, .dotx, .odt, .ott) whose look is
     /// copied to the new template.
     #[arg(long, value_name = "FILE", requires = "new_template")]
     pub from: Option<PathBuf>,
-    /// Template: folder holding a `template.yaml`, or name of an installed or
-    /// built-in template (default, report).
-    #[arg(short, long)]
+    /// Template: name of a stored or built-in template (default, report), or
+    /// path of a folder holding a `template.yaml` (./my-template).
+    #[arg(short, long, value_name = "NAME|FOLDER", add = ArgValueCompleter::new(completion::templates))]
     pub template: Option<String>,
     /// Typst style file: replaces the default style, or adjusts the template
     /// chosen with --template.
@@ -58,6 +63,9 @@ pub struct Args {
     /// Check the document without writing the PDF.
     #[arg(long)]
     pub dry_run: bool,
+    /// Print the script that sets up completion in a shell, then exit.
+    #[arg(long, value_name = "SHELL", exclusive = true)]
+    pub completions: Option<clap_complete::Shell>,
 }
 
 /// Default output path: same folder, .pdf extension.
@@ -185,10 +193,23 @@ fn load_config(base_dir: &Path) -> Result<(Metadata, PathBuf)> {
     else {
         return Ok((Metadata::default(), base_dir.to_path_buf()));
     };
-    let text = std::fs::read_to_string(&path)
-        .with_context(|| format!("cannot read {}", path.display()))?;
+    read_config(&path)
+}
+
+/// Settings for all the documents of the user, in the storage folder.
+fn load_user_config() -> Result<(Metadata, PathBuf)> {
+    match storage::places(CONFIG_FILE).find(|p| p.is_file()) {
+        Some(path) => read_config(&path),
+        None => Ok(Default::default()),
+    }
+}
+
+/// Settings of a file, and the folder their paths are relative to.
+fn read_config(path: &Path) -> Result<(Metadata, PathBuf)> {
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
     let config = meta::parse_file(&text).with_context(|| path.display().to_string())?;
-    let dir = path.parent().unwrap_or(base_dir).to_path_buf();
+    let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
     Ok((config, dir))
 }
 
@@ -209,22 +230,28 @@ pub fn prepare(args: &Args) -> Result<Document> {
         .canonicalize()
         .with_context(|| format!("cannot access folder: {}", input.display()))?;
     let (mut config, config_dir) = load_config(&base_dir)?;
+    let (mut user_config, user_dir) = load_user_config()?;
 
-    // Precedence: command line, document, shared settings, template. A path is
-    // relative to the place where it is written.
+    // Precedence: command line, document, settings of the folder, settings of
+    // the user, template. A path is relative to the place where it is written.
     let template = match (
         &args.template,
         meta.text("template"),
         config.text("template"),
+        user_config.text("template"),
     ) {
-        (Some(spec), _, _) => Template::find(spec, Path::new("."))?,
-        (None, Some(spec), _) => Template::find(spec, &base_dir)?,
-        (None, None, Some(spec)) => Template::find(spec, &config_dir)?,
-        (None, None, None) => Template::default(),
+        (Some(spec), ..) => Template::find(spec, Path::new("."))?,
+        (None, Some(spec), ..) => Template::find(spec, &base_dir)?,
+        (None, None, Some(spec), _) => Template::find(spec, &config_dir)?,
+        (None, None, None, Some(spec)) => Template::find(spec, &user_dir)?,
+        (None, None, None, None) => Template::default(),
     };
     pages::resolve_paths(&mut meta, &base_dir)?;
     pages::resolve_paths(&mut config, &config_dir).context(CONFIG_FILE)?;
+    pages::resolve_paths(&mut user_config, &user_dir)
+        .with_context(|| user_dir.join(CONFIG_FILE).display().to_string())?;
     meta.add_defaults(config);
+    meta.add_defaults(user_config);
     let (mut settings, template_dir) = template.settings()?;
     pages::resolve_paths(&mut settings, &template_dir).context(template::SETTINGS)?;
     let mut meta_warnings = Vec::new();
@@ -337,26 +364,39 @@ fn meta_to_typst(meta: &Metadata, opts: &ConvertOptions, warnings: &mut Vec<Stri
     })
 }
 
+/// Creates a template, empty or from an office document.
+fn new_template(spec: &Path, from: Option<&Path>) -> Result<()> {
+    let dir = template::new_folder(spec)?;
+    let place = dir.display();
+    match from {
+        Some(file) => {
+            for note in office::import(file, &dir)? {
+                eprintln!("note: {note}");
+            }
+            println!(
+                "template created in {place} from {}: settings are in template.yaml",
+                file.display()
+            );
+        }
+        None => {
+            Template::create(&dir)?;
+            println!("template created in {place}: edit template.yaml, cover.md and last-page.md");
+        }
+    }
+    if dir != spec {
+        println!("use it with: --template {}", spec.display());
+    }
+    Ok(())
+}
+
 /// Entry point, separate from `main` for tests.
 pub fn run(args: Args) -> Result<()> {
-    if let (Some(dir), Some(file)) = (&args.new_template, &args.from) {
-        for note in office::import(file, dir)? {
-            eprintln!("note: {note}");
-        }
-        println!(
-            "template created in {} from {}: settings are in template.yaml",
-            dir.display(),
-            file.display()
-        );
+    if let Some(shell) = args.completions {
+        std::io::stdout().write_all(&completion::script(shell)?)?;
         return Ok(());
     }
-    if let Some(dir) = &args.new_template {
-        Template::create(dir)?;
-        println!(
-            "template created in {}: edit template.yaml, cover.md and last-page.md",
-            dir.display()
-        );
-        return Ok(());
+    if let Some(spec) = &args.new_template {
+        return new_template(spec, args.from.as_deref());
     }
     let document = prepare(&args)?;
     let input = args.input.as_deref().unwrap_or_else(|| Path::new(""));

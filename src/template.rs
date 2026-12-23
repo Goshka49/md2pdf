@@ -2,11 +2,13 @@
 //! (`template.typ`), and their assets.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 
 use crate::meta::{self, Metadata};
+use crate::storage;
 
 /// Prefix of templates in the virtual file tree seen by Typst.
 const VIRTUAL_DIR: &str = "@templates";
@@ -78,6 +80,7 @@ const EMBEDDED: &[(&str, Files)] = &[
 /// Template chosen for a document.
 #[derive(Debug, Clone)]
 pub struct Template {
+    /// Name in the virtual file tree.
     name: String,
     /// Template folder; `None` if it ships in the binary.
     dir: Option<PathBuf>,
@@ -94,10 +97,9 @@ impl Default for Template {
 
 impl Template {
     /// Finds a template by folder path or by name. Names are looked up in the
-    /// configuration folder, then in the binary.
+    /// storage folder, then in the binary.
     pub fn find(spec: &str, base_dir: &Path) -> Result<Self> {
-        let looks_like_path = spec.contains(['/', '\\']) || spec.starts_with('.');
-        if looks_like_path {
+        if is_path(spec) {
             let dir = base_dir.join(spec);
             if !is_template(&dir) {
                 bail!(
@@ -110,16 +112,10 @@ impl Template {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "template".to_string());
-            return Ok(Self {
-                name,
-                dir: Some(dir),
-            });
+            return Ok(Self::in_folder(&name, dir));
         }
-        if let Some(dir) = user_dir(spec) {
-            return Ok(Self {
-                name: spec.to_string(),
-                dir: Some(dir),
-            });
+        if let Some(dir) = stored(spec) {
+            return Ok(Self::in_folder(spec, dir));
         }
         if embedded(spec).is_some() {
             return Ok(Self {
@@ -127,14 +123,33 @@ impl Template {
                 dir: None,
             });
         }
-        let names: Vec<&str> = EMBEDDED.iter().map(|(n, _)| *n).collect();
-        let place = config_dir()
-            .map(|d| format!("; search folder: {}", d.display()))
+        let names: Vec<String> = available().into_iter().map(|(name, _)| name).collect();
+        let place = storage::place(FOLDER)
+            .map(|d| format!("; storage folder: {}", d.display()))
             .unwrap_or_default();
+        let hint = if !spec.is_empty() && is_template(&base_dir.join(spec)) {
+            format!("\nto use the folder of this name, write ./{spec}")
+        } else {
+            String::new()
+        };
         bail!(
-            "template not found: {spec} (built-in templates: {}{place})",
+            "template not found: {spec} (available templates: {}{place}){hint}",
             names.join(", ")
         );
+    }
+
+    /// Template read from a folder. The names of the built-in templates stay
+    /// theirs in the virtual tree, so that a template of the same name can be
+    /// based on them.
+    fn in_folder(name: &str, dir: PathBuf) -> Self {
+        let name = match embedded(name) {
+            Some(_) => format!("custom-{name}"),
+            None => name.to_string(),
+        };
+        Self {
+            name,
+            dir: Some(dir),
+        }
     }
 
     pub fn is_default(&self) -> bool {
@@ -192,7 +207,8 @@ impl Template {
         let (name, file) = rest.split_once('/')?;
         let dir = match &self.dir {
             Some(dir) if name == self.name => Some(dir.clone()),
-            _ => user_dir(name),
+            _ if embedded(name).is_some() => None,
+            _ => stored(name),
         };
         if let Some(dir) = dir {
             return Some(std::fs::read(dir.join(file)).map(Cow::Owned));
@@ -229,17 +245,48 @@ fn embedded(name: &str) -> Option<Files> {
         .map(|(_, files)| *files)
 }
 
-fn config_dir() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("md2pdf").join("templates"))
+/// Templates of the storage folder.
+const FOLDER: &str = "templates";
+
+/// Tells a path from the name of a template.
+pub fn is_path(spec: &str) -> bool {
+    spec.contains(['/', '\\']) || spec.starts_with('.')
 }
 
-fn user_dir(name: &str) -> Option<PathBuf> {
-    let dir = config_dir()?.join(name);
-    is_template(&dir).then_some(dir)
+/// Where `--new-template` creates a template: the storage folder for a name.
+pub fn new_folder(spec: &Path) -> Result<PathBuf> {
+    match spec.to_str() {
+        Some(name) if !is_path(name) => storage::place(Path::new(FOLDER).join(name))
+            .context("no storage folder for this user: give a path, such as ./my-template"),
+        _ => Ok(spec.to_path_buf()),
+    }
+}
+
+/// Names that can be given to `--template`, sorted, and where they come from.
+/// A stored template hides the built-in one of the same name.
+pub fn available() -> Vec<(String, &'static str)> {
+    let mut found: BTreeMap<String, &str> = EMBEDDED
+        .iter()
+        .map(|(name, _)| (name.to_string(), "built-in template"))
+        .collect();
+    let entries = storage::places(FOLDER)
+        .filter_map(|dir| std::fs::read_dir(dir).ok())
+        .flatten()
+        .flatten();
+    for entry in entries {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if !is_path(&name) && is_template(&entry.path()) {
+            found.insert(name, "your template");
+        }
+    }
+    found.into_iter().collect()
+}
+
+/// Folder of a template of the storage folder.
+fn stored(name: &str) -> Option<PathBuf> {
+    storage::places(Path::new(FOLDER).join(name)).find(|dir| is_template(dir))
 }
 
 fn is_template(dir: &Path) -> bool {
