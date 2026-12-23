@@ -51,7 +51,7 @@
 // Effects of a heading level or of the title that are not text settings.
 #let decorate(look, body) = {
   if is-true(look.at("uppercase", default: false)) { body = upper(body) }
-  if is-true(look.at("underline", default: false)) { body = underline(offset: 3pt, body) }
+  if is-true(look.at("underline", default: false)) { body = underline(offset: 3pt, stroke: auto, evade: true, body) }
   body
 }
 
@@ -216,6 +216,11 @@
     center: (title, notice, organization).filter(x => x != none).join([ | ]),
     right: text(size: 10pt, value("page")),
   ))
+  // Underlined text, links above all: a thin unbroken line, as in an office
+  // suite. By default Typst follows the font, whose line can touch the round
+  // letters, and cuts it at each of them.
+  set underline(offset: 0.2em, stroke: 0.05em, evade: false)
+
   set page(
     paper: {
       let format = lower(page-settings.at("format", default: "a4"))
