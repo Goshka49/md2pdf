@@ -108,7 +108,7 @@ fn render(dir: &Path) -> String {
     )
     .unwrap();
     let doc = prepare(&Args::parse_from(["md2pdf".as_ref(), input.as_os_str()])).unwrap();
-    let pdf = md2pdf::compile::compile_doc(&doc.source, &doc.base_dir, &doc.template);
+    let pdf = md2pdf::compile::compile_doc(&doc.source, &doc.access, &doc.template);
     let mut text = String::new();
     for page in pdf.unwrap().pages() {
         walk(&page.frame, &mut text);

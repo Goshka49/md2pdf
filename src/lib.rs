@@ -1,5 +1,6 @@
 //! md2pdf: Markdown to PDF conversion through Typst.
 
+pub mod access;
 pub mod choices;
 pub mod compile;
 pub mod completion;
@@ -14,10 +15,12 @@ pub mod pages;
 mod storage;
 pub mod template;
 
+use access::Access;
 use compile::{compile_doc, compile_pdf};
 use convert::{convert, convert_with, ConvertOptions};
 use escape::escape_string;
 use meta::{Metadata, Value};
+use pages::{Origin, Place};
 use template::Template;
 
 use anyhow::{bail, Context, Result};
@@ -61,6 +64,9 @@ pub struct Args {
     /// Remove the table of contents.
     #[arg(long)]
     pub no_toc: bool,
+    /// Folder that the document can read, besides its own (repeatable).
+    #[arg(long, value_name = "FOLDER")]
+    pub allow: Vec<PathBuf>,
     /// Check the document without writing the PDF.
     #[arg(long)]
     pub dry_run: bool,
@@ -179,8 +185,11 @@ pub const CONFIG_FILE: &str = "md2pdf.yaml";
 /// Document ready to compile.
 pub struct Document {
     pub source: String,
-    pub base_dir: PathBuf,
+    /// Files that the document can read.
+    pub access: Access,
     pub template: Template,
+    /// Settings file of a parent folder, if one is used.
+    pub config: Option<PathBuf>,
     pub warnings: Vec<String>,
 }
 
@@ -214,6 +223,41 @@ fn read_config(path: &Path) -> Result<(Metadata, PathBuf)> {
     Ok((config, dir))
 }
 
+/// Settings key with the folders that all documents can read. Only the user can
+/// set it, in the storage folder.
+const ALLOW: &str = "allow";
+
+/// Folders allowed by the command line, then by the settings of the user.
+fn allowed_folders(
+    args: &Args,
+    user_config: &mut Metadata,
+    user_dir: &Path,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<PathBuf>> {
+    let mut folders = Vec::new();
+    for folder in &args.allow {
+        if !folder.is_dir() {
+            bail!("--allow: folder not found: {}", folder.display());
+        }
+        folders.push(folder.clone());
+    }
+    let values = match user_config.remove(ALLOW) {
+        Some(Value::List(values)) => values,
+        Some(value) => vec![value],
+        None => Vec::new(),
+    };
+    for value in values {
+        let Value::Text(folder) = value else { continue };
+        let folder = user_dir.join(folder);
+        if folder.is_dir() {
+            folders.push(folder);
+        } else {
+            warnings.push(format!("{ALLOW}: folder not found: {}", folder.display()));
+        }
+    }
+    Ok(folders)
+}
+
 /// Reads the Markdown, its settings and its template, measures its blocks and
 /// produces the Typst source.
 pub fn prepare(args: &Args) -> Result<Document> {
@@ -233,29 +277,78 @@ pub fn prepare(args: &Args) -> Result<Document> {
     let (mut config, config_dir) = load_config(&base_dir)?;
     let (mut user_config, user_dir) = load_user_config()?;
 
+    // The document only reads its folder and those that the user allows. The
+    // settings and the template read theirs.
+    let mut warnings = Vec::new();
+    let allowed = allowed_folders(args, &mut user_config, &user_dir, &mut warnings)?;
+    for source in [&mut meta, &mut config] {
+        if source.remove(ALLOW).is_some() {
+            warnings.push(format!(
+                "`{ALLOW}` is ignored here: use --allow, or the {CONFIG_FILE} of the storage folder"
+            ));
+        }
+    }
+    let open = |folder: &Path| {
+        let mut access = Access::new(folder);
+        allowed.iter().for_each(|f| access.allow_folder(f));
+        access
+    };
+    let doc_access = open(&base_dir);
+    let config_access = open(&config_dir);
+
     // Precedence: command line, document, settings of the folder, settings of
     // the user, template. A path is relative to the place where it is written.
-    let template = match (
+    let mut template = match (
         &args.template,
         meta.text("template"),
         config.text("template"),
         user_config.text("template"),
     ) {
-        (Some(spec), ..) => Template::find(spec, Path::new("."))?,
-        (None, Some(spec), ..) => Template::find(spec, &base_dir)?,
-        (None, None, Some(spec), _) => Template::find(spec, &config_dir)?,
-        (None, None, None, Some(spec)) => Template::find(spec, &user_dir)?,
+        (Some(spec), ..) => Template::find(spec, Path::new("."), None)?,
+        (None, Some(spec), ..) => Template::find(spec, &base_dir, Some(&doc_access))?,
+        (None, None, Some(spec), _) => Template::find(spec, &config_dir, Some(&config_access))?,
+        (None, None, None, Some(spec)) => Template::find(spec, &user_dir, None)?,
         (None, None, None, None) => Template::default(),
     };
-    pages::resolve_paths(&mut meta, &base_dir)?;
-    pages::resolve_paths(&mut config, &config_dir).context(CONFIG_FILE)?;
-    pages::resolve_paths(&mut user_config, &user_dir)
+    template.allow(&allowed);
+    // All that is read in the end: Typst code has no access to anything else.
+    let mut access = doc_access.clone();
+    let mut page_access = Access::default();
+    allowed.iter().for_each(|f| page_access.allow_folder(f));
+    if let Some(dir) = template.dir() {
+        access.allow_folder(dir);
+        page_access.allow_folder(dir);
+    }
+    let place = Place {
+        dir: base_dir.clone(),
+        origin: Origin::Limited(doc_access.clone()),
+    };
+    pages::resolve_paths(&mut meta, &place, &mut access)?;
+    let place = Place {
+        dir: config_dir.clone(),
+        origin: Origin::Limited(config_access),
+    };
+    pages::resolve_paths(&mut config, &place, &mut access).context(CONFIG_FILE)?;
+    let place = Place {
+        dir: user_dir.clone(),
+        origin: Origin::Trusted,
+    };
+    pages::resolve_paths(&mut user_config, &place, &mut access)
         .with_context(|| user_dir.join(CONFIG_FILE).display().to_string())?;
     meta.add_defaults(config);
     meta.add_defaults(user_config);
     let (mut settings, template_dir) = template.settings()?;
-    pages::resolve_paths(&mut settings, &template_dir).context(template::SETTINGS)?;
-    let mut meta_warnings = Vec::new();
+    let origin = open(&template_dir);
+    let place = Place {
+        dir: template_dir,
+        origin: if template.is_stored() {
+            Origin::Stored(origin)
+        } else {
+            Origin::Limited(origin)
+        },
+    };
+    pages::resolve_paths(&mut settings, &place, &mut access).context(template::SETTINGS)?;
+    let mut meta_warnings = warnings;
     let optional = choices::apply(&mut meta, settings, &mut meta_warnings);
     if args.toc || args.no_toc {
         meta.set("toc", Value::Bool(args.toc));
@@ -285,26 +378,39 @@ pub fn prepare(args: &Args) -> Result<Document> {
         title,
         base_dir: base_dir.clone(),
         absolute_images: false,
+        access: doc_access,
     };
     let mut result = convert(markdown, &opts);
     if let (Some(title), None) = (&result.title, meta.get("title")) {
         meta.set("title", Value::Text(title.clone()));
     }
-    pages::render(&mut meta, &optional, &mut meta_warnings)?;
-    let meta = meta_to_typst(&meta, &opts, &mut meta_warnings);
+    let texts = ConvertOptions {
+        base_dir: opts.base_dir.clone(),
+        access: opts.access.clone(),
+        ..Default::default()
+    };
+    pages::render(
+        &mut meta,
+        &optional,
+        &texts,
+        &page_access,
+        &mut meta_warnings,
+    )?;
+    let meta = meta_to_typst(&meta, &texts, &mut meta_warnings);
     let build = |body: &str| assemble(&template, style.as_deref(), &lang, &meta, body);
 
     if !result.probes.is_empty() {
         let probed = format!("{}{}", result.body, layout::probe_markup(&result.probes));
-        let doc = compile::compile_quiet(&build(&probed), &base_dir, &template)?;
+        let doc = compile::compile_quiet(&build(&probed), &access, &template)?;
         result = convert_with(markdown, &opts, &layout::read(&doc));
     }
     let mut warnings = result.warnings;
     warnings.extend(meta_warnings);
     Ok(Document {
         source: build(&result.body),
-        base_dir,
+        access,
         template,
+        config: (config_dir != base_dir).then(|| config_dir.join(CONFIG_FILE)),
         warnings,
     })
 }
@@ -354,12 +460,8 @@ fn detect_language(markdown: &str) -> &'static str {
 
 /// Multi-line metadata texts are Markdown.
 fn meta_to_typst(meta: &Metadata, opts: &ConvertOptions, warnings: &mut Vec<String>) -> String {
-    let opts = ConvertOptions {
-        base_dir: opts.base_dir.clone(),
-        ..Default::default()
-    };
     meta.to_typst(&mut |markdown| {
-        let result = convert(markdown, &opts);
+        let result = convert(markdown, opts);
         warnings.extend(result.warnings);
         result.body.trim_end().to_string()
     })
@@ -372,7 +474,7 @@ fn new_template(spec: &Path, from: Option<&Path>) -> Result<()> {
     match from {
         Some(file) => {
             for note in office::import(file, &dir)? {
-                eprintln!("note: {note}");
+                eprintln!("note: {}", printable(&note));
             }
             println!(
                 "template created in {place} from {}: settings are in template.yaml",
@@ -388,6 +490,18 @@ fn new_template(spec: &Path, from: Option<&Path>) -> Result<()> {
         println!("use it with: --template {}", spec.display());
     }
     Ok(())
+}
+
+/// Text for the terminal. Control characters, which a document can hold, could
+/// change its title or hide other lines.
+pub fn printable(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\n' | '\t' => c,
+            c if c.is_control() => '\u{fffd}',
+            c => c,
+        })
+        .collect()
 }
 
 /// Tells whether two paths lead to the same existing file.
@@ -414,17 +528,20 @@ pub fn run(args: Args) -> Result<()> {
     }
     let document = prepare(&args)?;
     for warning in &document.warnings {
-        eprintln!("warning: {warning}");
+        eprintln!("warning: {}", printable(warning));
+    }
+    if let Some(config) = &document.config {
+        eprintln!("note: settings read from {}", config.display());
     }
     let Document {
         source,
-        base_dir,
+        access,
         template,
         ..
     } = &document;
     if args.dry_run {
         // Compile only, without writing a PDF.
-        let doc = compile_doc(source, base_dir, template)
+        let doc = compile_doc(source, access, template)
             .with_context(|| format!("could not validate {}", input.display()))?;
         println!(
             "dry run: valid document ({} page(s)), no file written",
@@ -432,7 +549,7 @@ pub fn run(args: Args) -> Result<()> {
         );
         return Ok(());
     }
-    let bytes = compile_pdf(source, base_dir, template)
+    let bytes = compile_pdf(source, access, template)
         .with_context(|| format!("could not generate the PDF from {}", input.display()))?;
     std::fs::write(&output, &bytes)
         .with_context(|| format!("cannot write {}", output.display()))?;
@@ -447,7 +564,7 @@ mod tests {
     fn style_replaces_the_default_one_but_follows_a_template() {
         let default = assemble(&Template::default(), Some("STYLE"), "en", "(:)", "BODY");
         assert!(default.find("STYLE") < default.find("#import"));
-        let report = Template::find("report", Path::new(".")).unwrap();
+        let report = Template::find("report", Path::new("."), None).unwrap();
         let layered = assemble(&report, Some("STYLE"), "en", "(:)", "BODY");
         assert!(layered.find("#import") < layered.find("STYLE"));
         assert!(layered.ends_with("BODY\n"));

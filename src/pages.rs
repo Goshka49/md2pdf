@@ -11,11 +11,13 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 
+use crate::access::{normalize, Access, Refusal};
 use crate::choices;
 use crate::convert::{convert, ConvertOptions};
 use crate::disk;
 use crate::escape::escape_string;
 use crate::meta::{Metadata, Value};
+use crate::template::outside;
 
 const PAGES: [&str; 2] = ["cover", "last-page"];
 const BANDS: [&str; 2] = ["header", "footer"];
@@ -37,21 +39,57 @@ const OPTIONAL: [&str; 11] = [
     "version",
 ];
 
+/// Who wrote some settings, and so which files they can name.
+pub enum Origin {
+    /// A document, or a folder that anyone can have prepared: only these files.
+    Limited(Access),
+    /// A template of the storage folder: the files written as inside its folder,
+    /// even if they are links.
+    Stored(Access),
+    /// The user.
+    Trusted,
+}
+
+/// Settings file: its folder, and who wrote it.
+pub struct Place {
+    pub dir: PathBuf,
+    pub origin: Origin,
+}
+
+impl Place {
+    /// Canonical path of a file named by the settings.
+    fn file(&self, path: &str) -> Result<PathBuf> {
+        let full = self.dir.join(path);
+        let found = match &self.origin {
+            Origin::Limited(access) => access.resolve(&full),
+            Origin::Stored(_) if normalize(&full).starts_with(&self.dir) => Ok(full.clone()),
+            Origin::Stored(access) => access.resolve(&full),
+            Origin::Trusted => Ok(full.clone()),
+        };
+        match found {
+            Err(Refusal::Outside) => bail!("{}", outside(&full)),
+            Ok(found) if found.is_file() => Ok(found.canonicalize()?),
+            _ => bail!("file not found: {}", full.display()),
+        }
+    }
+}
+
 /// Makes paths absolute, from the folder of the file that holds them, and
-/// expands `cover` and `last-page` to their full form.
-pub fn resolve_paths(meta: &mut Metadata, dir: &Path) -> Result<()> {
+/// expands `cover` and `last-page` to their full form. The files are added to
+/// `used`.
+pub fn resolve_paths(meta: &mut Metadata, place: &Place, used: &mut Access) -> Result<()> {
     for (key, value) in &mut meta.0 {
         match (key.as_str(), value) {
-            ("logo", Value::Text(path)) => absolute(path, dir).context("logo")?,
+            ("logo", Value::Text(path)) => absolute(path, place, used).context("logo")?,
             ("page", Value::Map(map)) => {
                 for (k, v) in map {
                     if let (true, Value::Text(path)) = (k.starts_with("background"), v) {
-                        absolute(path, dir).context("page")?;
+                        absolute(path, place, used).context("page")?;
                     }
                 }
             }
             (band, Value::Text(path)) if BANDS.contains(&band) && is_typst(path) => {
-                absolute(path, dir).with_context(|| band.to_string())?;
+                absolute(path, place, used).with_context(|| band.to_string())?;
             }
             (page, value) if PAGES.contains(&page) => {
                 if let Value::Text(file) = value {
@@ -69,7 +107,7 @@ pub fn resolve_paths(meta: &mut Metadata, dir: &Path) -> Result<()> {
                 if let Value::Map(map) = value {
                     for (k, v) in map {
                         if let ("background" | "content", Value::Text(path)) = (k.as_str(), v) {
-                            absolute(path, dir).with_context(|| page.to_string())?;
+                            absolute(path, place, used).with_context(|| page.to_string())?;
                         }
                     }
                 }
@@ -82,7 +120,7 @@ pub fn resolve_paths(meta: &mut Metadata, dir: &Path) -> Result<()> {
                     for (_, option) in options {
                         if let Value::Map(map) = option {
                             let mut option = Metadata(std::mem::take(map));
-                            resolve_paths(&mut option, dir).context(choices::KEY)?;
+                            resolve_paths(&mut option, place, used).context(choices::KEY)?;
                             *map = option.0;
                         }
                     }
@@ -94,12 +132,23 @@ pub fn resolve_paths(meta: &mut Metadata, dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn absolute(path: &mut String, dir: &Path) -> Result<()> {
-    let full = dir.join(&*path);
-    if !full.is_file() {
-        bail!("file not found: {}", full.display());
+fn absolute(path: &mut String, place: &Place, used: &mut Access) -> Result<()> {
+    let full = place.file(path)?;
+    used.allow_file(&full);
+    // A page can use the files next to it. A link does not open where it leads.
+    let is_page = matches!(full.extension(), Some(e) if e == "typ" || e == "md");
+    let next = full.parent().filter(|parent| {
+        let asked = place.dir.join(&*path);
+        asked
+            .parent()
+            .and_then(|p| p.canonicalize().ok())
+            .as_deref()
+            == Some(*parent)
+    });
+    if let (true, Some(next)) = (is_page, next) {
+        used.allow_folder(next);
     }
-    *path = full.canonicalize()?.to_string_lossy().into_owned();
+    *path = full.to_string_lossy().into_owned();
     Ok(())
 }
 
@@ -120,8 +169,15 @@ fn is_background(file: &str) -> bool {
 
 /// Converts the content of the pages, header and footer to Typst. To be called
 /// once all settings are merged. `optional` holds the fields, besides the usual
-/// ones, that can be missing.
-pub fn render(meta: &mut Metadata, optional: &[String], warnings: &mut Vec<String>) -> Result<()> {
+/// ones, that can be missing. `opts` is for the texts, and `access` for the
+/// Markdown files, which also read their own folder.
+pub fn render(
+    meta: &mut Metadata,
+    optional: &[String],
+    opts: &ConvertOptions,
+    access: &Access,
+    warnings: &mut Vec<String>,
+) -> Result<()> {
     let known: Vec<String> = meta.0.iter().map(|(k, _)| k.clone()).collect();
     let set = |field: &str| known.iter().any(|k| k == field);
     let mut check = |text: &str, place: &str| {
@@ -143,7 +199,7 @@ pub fn render(meta: &mut Metadata, optional: &[String], warnings: &mut Vec<Strin
             for (k, v) in map {
                 let Value::Text(path) = &*v else { continue };
                 if k == "content" || (k == "background" && is_typst(path)) {
-                    *v = Value::Typst(page_content(path, key, &mut check, &mut notes)?);
+                    *v = Value::Typst(page_content(path, key, access, &mut check, &mut notes)?);
                 } else if k == "background" {
                     *v = Value::Text(disk::virtual_path(Path::new(path)));
                 }
@@ -153,7 +209,7 @@ pub fn render(meta: &mut Metadata, optional: &[String], warnings: &mut Vec<Strin
             for (k, v) in map {
                 match v {
                     Value::Text(path) if k.starts_with("background") && is_typst(path) => {
-                        *v = Value::Typst(page_content(path, key, &mut check, &mut notes)?);
+                        *v = Value::Typst(page_content(path, key, access, &mut check, &mut notes)?);
                     }
                     Value::Text(path) if k.starts_with("background") => {
                         *path = disk::virtual_path(Path::new(path));
@@ -164,7 +220,7 @@ pub fn render(meta: &mut Metadata, optional: &[String], warnings: &mut Vec<Strin
         } else if BANDS.contains(&key.as_str()) {
             if let Value::Text(text) = value {
                 if is_typst(text) {
-                    *value = Value::Typst(page_content(text, key, &mut check, &mut notes)?);
+                    *value = Value::Typst(page_content(text, key, access, &mut check, &mut notes)?);
                     continue;
                 }
                 *value = Value::Map(vec![("center".to_string(), Value::Text(text.clone()))]);
@@ -173,7 +229,7 @@ pub fn render(meta: &mut Metadata, optional: &[String], warnings: &mut Vec<Strin
             for (_, v) in map {
                 if let Value::Text(text) = v {
                     check(text, key);
-                    let result = convert(text, &ConvertOptions::default());
+                    let result = convert(text, opts);
                     notes.extend(result.warnings);
                     *v = Value::Typst(format!("[{}]", result.body.trim_end()));
                 }
@@ -187,6 +243,7 @@ pub fn render(meta: &mut Metadata, optional: &[String], warnings: &mut Vec<Strin
 fn page_content(
     path: &str,
     place: &str,
+    access: &Access,
     check: &mut dyn FnMut(&str, &str),
     notes: &mut Vec<String>,
 ) -> Result<String> {
@@ -215,6 +272,7 @@ fn page_content(
                 &ConvertOptions {
                     base_dir: file.parent().map(Path::to_path_buf).unwrap_or_default(),
                     absolute_images: true,
+                    access: access.clone(),
                     ..Default::default()
                 },
             );
@@ -265,7 +323,14 @@ mod tests {
             Value::Text("$titel$ $page$".to_string()),
         )]);
         let mut warnings = Vec::new();
-        render(&mut meta, &[], &mut warnings).unwrap();
+        render(
+            &mut meta,
+            &[],
+            &ConvertOptions::default(),
+            &Access::default(),
+            &mut warnings,
+        )
+        .unwrap();
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("$titel$"));
     }
@@ -276,7 +341,11 @@ mod tests {
             "cover".to_string(),
             Value::Text("missing.pdf".to_string()),
         )]);
-        let err = resolve_paths(&mut meta, Path::new("/tmp")).unwrap_err();
+        let place = Place {
+            dir: std::env::temp_dir(),
+            origin: Origin::Trusted,
+        };
+        let err = resolve_paths(&mut meta, &place, &mut Access::default()).unwrap_err();
         assert!(format!("{err:#}").contains("missing.pdf"));
     }
 }

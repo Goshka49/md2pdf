@@ -149,7 +149,7 @@ fn pages_with(dir: &Path, header: &str) -> Vec<String> {
     )
     .unwrap();
     let doc = prepare(&Args::parse_from(["md2pdf".as_ref(), input.as_os_str()])).unwrap();
-    md2pdf::compile::compile_doc(&doc.source, &doc.base_dir, &doc.template)
+    md2pdf::compile::compile_doc(&doc.source, &doc.access, &doc.template)
         .unwrap()
         .pages()
         .iter()

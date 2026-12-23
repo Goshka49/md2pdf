@@ -40,7 +40,7 @@ fn try_render(dir: &Path, md: &str) -> Result<Output, String> {
     let style = dir.join("style.typ");
     let args = Args::parse_from([Path::new("md2pdf"), &input, Path::new("--style"), &style]);
     let doc = prepare(&args).map_err(|e| format!("{e:#}"))?;
-    let pages = compile_doc(&doc.source, &doc.base_dir, &doc.template)
+    let pages = compile_doc(&doc.source, &doc.access, &doc.template)
         .map_err(|e| format!("{e:#}\n{}", doc.source))?;
     let mut text = String::new();
     for page in pages.pages() {

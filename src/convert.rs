@@ -1,5 +1,6 @@
 //! Markdown to Typst markup conversion.
 
+use crate::access::{Access, Refusal};
 use crate::directives::{self, Directive, Zone};
 use crate::disk;
 use crate::escape::{escape_string, escape_text, is_newline};
@@ -35,6 +36,8 @@ pub struct ConvertOptions {
     pub base_dir: PathBuf,
     /// Write absolute image paths (for a file outside the document folder).
     pub absolute_images: bool,
+    /// Files that can be read, besides those of `base_dir`.
+    pub access: Access,
 }
 
 impl Default for ConvertOptions {
@@ -45,6 +48,7 @@ impl Default for ConvertOptions {
             title: None,
             base_dir: PathBuf::new(),
             absolute_images: false,
+            access: Access::default(),
         }
     }
 }
@@ -1076,7 +1080,7 @@ impl<'a, 'e> TypstWriter<'a> {
             }
             Some(Event::Start(Tag::Link { dest_url, .. })) => {
                 let target = match dest_url.strip_prefix('#') {
-                    None if dest_url.trim().is_empty() || dest_url.len() > MAX_URL => {
+                    None if link_problem(&dest_url).is_some() => {
                         self.warn_link(&dest_url, it);
                         None
                     }
@@ -1151,11 +1155,7 @@ impl<'a, 'e> TypstWriter<'a> {
             .take_while(|e| !matches!(e, Event::End(TagEnd::Link)))
             .collect();
         let text = visible_text(&events);
-        let problem = if url.trim().is_empty() {
-            "without an address"
-        } else {
-            "with an address that is too long"
-        };
+        let problem = link_problem(url).unwrap_or_default();
         self.warn(format!("link {problem}, shown as plain text: {text}"));
     }
 
@@ -1219,32 +1219,40 @@ impl<'a, 'e> TypstWriter<'a> {
         if let Some(width) = image.bad_width.take() {
             self.warn(format!("image width ignored: {width} ({})", image.dest));
         }
-        let (source, path) = self.image_path(&image.dest).ok_or("missing image")?;
-        check_image(&source, &path, &self.opts.base_dir)?;
+        let access = self.opts.access.with(&self.opts.base_dir);
+        let (source, path) = self.image_path(&image.dest, &access)?;
+        check_image(&source, &path, &access)?;
         Ok((source, path))
     }
 
     /// Document image: path for Typst and path on disk.
-    fn image_path(&self, dest: &str) -> Option<(String, PathBuf)> {
+    fn image_path(&self, dest: &str, access: &Access) -> Result<(String, PathBuf), &'static str> {
+        let mut problem = "missing image";
         for candidate in [dest.to_string(), decode(dest)] {
             // `join` keeps an absolute path as is.
             let path = self.opts.base_dir.join(&candidate);
-            if !path.is_file() {
-                continue;
-            }
+            let full = match access.resolve(&path) {
+                Ok(full) if full.is_file() => full,
+                Err(Refusal::Outside) => {
+                    problem = OUTSIDE;
+                    continue;
+                }
+                _ => continue,
+            };
             // Typst reads neither `\` nor what is above the document folder.
             let outside = Path::new(&candidate).is_absolute()
                 || candidate.contains('\\')
                 || Path::new(&candidate)
                     .components()
                     .any(|c| c == Component::ParentDir);
-            let source = match path.canonicalize() {
-                Ok(full) if outside || self.opts.absolute_images => disk::virtual_path(&full),
-                _ => candidate,
+            let source = if outside || self.opts.absolute_images {
+                disk::virtual_path(&full)
+            } else {
+                candidate
             };
-            return Some((source, path));
+            return Ok((source, full));
         }
-        None
+        Err(problem)
     }
 
     /// Visible placeholder of an image that cannot be shown.
@@ -1253,7 +1261,12 @@ impl<'a, 'e> TypstWriter<'a> {
             "#block(stroke: 0.5pt, inset: 8pt)[⚠ {problem}: {}]",
             escape_text(dest)
         ));
-        self.warn(format!("{problem}: {dest}"));
+        let hint = if problem == OUTSIDE {
+            " (to accept it, add --allow with its folder)"
+        } else {
+            ""
+        };
+        self.warn(format!("{problem}: {dest}{hint}"));
     }
 
     /// Footnote at its reference. The body is only written at the first
@@ -1380,11 +1393,20 @@ fn cell_words(events: &[Event]) -> Vec<Word> {
     let segmenter = LineSegmenter::new_for_non_complex_scripts(Default::default());
     let mut words = Vec::new();
     let mut start = 0;
+    // First piece of the word, and its place in the text.
+    let (mut first, mut first_offset) = (0, 0);
     for end in segmenter.segment_str(&text).filter(|end| *end > 0) {
         let end_of_word = start + text[start..end].trim_end().len();
         let mut markup = String::new();
-        let mut offset = 0;
-        for (piece, bold, italic, code) in &pieces {
+        while first < pieces.len() && first_offset + pieces[first].0.len() <= start {
+            first_offset += pieces[first].0.len();
+            first += 1;
+        }
+        let mut offset = first_offset;
+        for (piece, bold, italic, code) in &pieces[first..] {
+            if offset >= end_of_word {
+                break;
+            }
             let from = start.max(offset);
             let to = end_of_word.min(offset + piece.len());
             if from < to {
@@ -1590,7 +1612,7 @@ fn image_width(value: &str) -> Option<String> {
 /// Checks that Typst can read an image: it would refuse the whole document. A
 /// document is converted twice, and can repeat an image: each file is checked
 /// once.
-fn check_image(source: &str, path: &Path, base_dir: &Path) -> Result<(), &'static str> {
+fn check_image(source: &str, path: &Path, access: &Access) -> Result<(), &'static str> {
     type File = (PathBuf, u64, Option<SystemTime>);
     static CHECKED: Mutex<BTreeMap<File, Result<(), &'static str>>> = Mutex::new(BTreeMap::new());
 
@@ -1604,14 +1626,14 @@ fn check_image(source: &str, path: &Path, base_dir: &Path) -> Result<(), &'stati
     if let Some(result) = checked().get(&file) {
         return *result;
     }
-    let result = load_image(source, path, base_dir);
+    let result = load_image(source, path, access);
     checked().insert(file, result);
     result
 }
 
 /// Loads an image as Typst does. Typst remembers it: the compilation does not
 /// decode it again.
-fn load_image(source: &str, path: &Path, base_dir: &Path) -> Result<(), &'static str> {
+fn load_image(source: &str, path: &Path, access: &Access) -> Result<(), &'static str> {
     const UNREADABLE: &str = "unreadable image";
     let data = Bytes::new(std::fs::read(path).map_err(|_| UNREADABLE)?);
     // As in Typst, the extension comes first.
@@ -1627,7 +1649,7 @@ fn load_image(source: &str, path: &Path, base_dir: &Path) -> Result<(), &'static
     // A PDF, or the files an SVG links to, can only be read by a compilation.
     let compiles = || {
         let image = format!("#image(\"{}\")", escape_string(source));
-        compile::compile_quiet(&image, base_dir, &Template::default()).is_ok()
+        compile::compile_quiet(&image, access, &Template::default()).is_ok()
     };
     let readable = match format {
         ImageFormat::Raster(RasterFormat::Exchange(format)) => {
@@ -1662,6 +1684,29 @@ fn links_images(svg: &[u8]) -> bool {
 
 /// Longest address that Typst accepts, in bytes.
 const MAX_URL: usize = 8000;
+
+/// An image that exists or not, but that the document has no right to read.
+const OUTSIDE: &str = "image outside the document folder";
+
+/// Why an address cannot be a link of the PDF, if so. A PDF reader could run
+/// `javascript:`, or open a program or a network share.
+fn link_problem(url: &str) -> Option<&'static str> {
+    const SCHEMES: [&str; 5] = ["http", "https", "mailto", "tel", "ftp"];
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Some("without an address");
+    }
+    if url.len() > MAX_URL {
+        return Some("with an address that is too long");
+    }
+    let scheme = trimmed
+        .find([':', '/', '\\', '?', '#'])
+        .filter(|end| trimmed[*end..].starts_with(':'))
+        .map(|end| trimmed[..end].to_ascii_lowercase());
+    let known = scheme.is_none_or(|s| SCHEMES.contains(&s.as_str()));
+    let network = trimmed.replace('\\', "/").starts_with("//");
+    (!known || network).then_some("with an address of a kind that is not accepted")
+}
 
 /// Raw text given as a string. The semicolon ends the call: what follows is not
 /// code.
@@ -1730,8 +1775,11 @@ fn split_url(text: &str) -> Option<(&str, &str, &str)> {
         .unwrap_or(tail.len());
     let mut url = tail[..end].trim_end_matches(['.', ',', ';', ':', '!', '?', '\'']);
     // An unmatched closing parenthesis belongs to the sentence.
-    while url.ends_with(')') && url.matches(')').count() > url.matches('(').count() {
+    let opened = url.matches('(').count();
+    let mut closed = url.matches(')').count();
+    while url.ends_with(')') && closed > opened {
         url = url[..url.len() - 1].trim_end_matches(['.', ',', ';', ':', '!', '?']);
+        closed -= 1;
     }
     if url.ends_with("//") || url.len() > MAX_URL {
         return None;
@@ -2151,6 +2199,7 @@ mod tests {
         fs::write(&abs, include_bytes!("../tests/fixtures/1x1.png")).unwrap();
         let opts = ConvertOptions {
             base_dir: PathBuf::from("/nonexistent"),
+            access: Access::new(&base),
             ..Default::default()
         };
         let r = convert(&format!("![alt]({})", abs.display()), &opts);
