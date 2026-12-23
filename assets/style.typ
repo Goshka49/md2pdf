@@ -45,6 +45,8 @@
 
 // --- Links: underlined blue ---
 #show link: set text(fill: rgb("#2563eb"))
+// An unbroken line clear of the letters, which the one of the font can touch.
+#set underline(offset: 0.2em, stroke: 0.05em, evade: false)
 #show link: underline
 
 // --- Tables: thin lines, bold header ---

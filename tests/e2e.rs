@@ -853,3 +853,56 @@ fn columns_of_the_tables_are_chosen_in_yaml() {
         "{out}"
     );
 }
+
+/// Lines drawn in the text color of links: distance below the baseline of the
+/// link and length, both in points.
+fn link_lines(template: &str, link: &str) -> Vec<(f64, f64)> {
+    use typst::layout::{Frame, FrameItem, Point};
+    use typst::visualize::Geometry;
+    fn walk(frame: &Frame, at: Point, texts: &mut Vec<f64>, lines: &mut Vec<(f64, f64)>) {
+        for (pos, item) in frame.items() {
+            let pos = at + *pos;
+            match item {
+                FrameItem::Group(group) => walk(&group.frame, pos, texts, lines),
+                FrameItem::Text(text) if text.text.contains("group") => texts.push(pos.y.to_pt()),
+                FrameItem::Shape(shape, _) => {
+                    if let Geometry::Line(end) = shape.geometry {
+                        lines.push((pos.y.to_pt(), end.x.to_pt()));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("doc.md");
+    let md = format!("---\ncover: false\nfooter: false\nheader: false\n---\n\n{link}\n");
+    std::fs::write(&input, md).unwrap();
+    let args = Args::parse_from([
+        "md2pdf",
+        input.to_str().unwrap(),
+        "-t",
+        template,
+        "--no-toc",
+    ]);
+    let doc = prepare(&args).unwrap();
+    let compiled = compile_doc(&doc.source, &doc.base_dir, &doc.template).unwrap();
+    let (mut texts, mut lines) = (Vec::new(), Vec::new());
+    for page in compiled.pages() {
+        walk(&page.frame, Point::zero(), &mut texts, &mut lines);
+    }
+    assert_eq!(texts.len(), 1, "one line of text is expected");
+    lines.iter().map(|(y, len)| (y - texts[0], *len)).collect()
+}
+
+#[test]
+fn links_have_an_unbroken_line_clear_of_the_letters() {
+    for template in ["report", "default"] {
+        let lines = link_lines(template, "[documentation, group page](https://example.org)");
+        assert_eq!(lines.len(), 1, "{template}: broken line {lines:?}");
+        let (below, length) = lines[0];
+        // Round letters go slightly below the baseline: the line stays away.
+        assert!((1.5..3.0).contains(&below), "{template}: {lines:?}");
+        assert!(length > 80.0, "{template}: {lines:?}");
+    }
+}
