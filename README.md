@@ -373,6 +373,10 @@ An image with a title, `![](view.png "Overview")`, and a table preceded by a
 `Table: Breakdown by lot` paragraph get a numbered caption. `Table:` is the same
 in every language; the caption in the PDF is translated.
 
+The columns of a table share the width of the page without cutting any word. A
+word is split only when the table fits neither in portrait nor in landscape. The
+text of the cells is never justified.
+
 `<br>`, `<img>` and HTML comments are recognized. Other HTML is rendered as plain
 text, with a warning.
 
