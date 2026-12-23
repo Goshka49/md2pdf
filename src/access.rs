@@ -70,13 +70,26 @@ impl Access {
         }
         match path.canonicalize() {
             Ok(full) if self.contains(&full) => Ok(full),
-            Err(_) if self.contains(&normalize(path)) => Err(Refusal::Missing),
+            Err(_) if self.contains(&real_place(&normalize(path))) => Err(Refusal::Missing),
             _ => Err(Refusal::Outside),
         }
     }
 
     fn contains(&self, path: &Path) -> bool {
         self.files.contains(path) || self.folders.iter().any(|folder| path.starts_with(folder))
+    }
+}
+
+/// Canonical place of a file that does not exist: the links of its folders are
+/// followed.
+fn real_place(path: &Path) -> PathBuf {
+    let found = path
+        .ancestors()
+        .skip(1)
+        .find_map(|dir| Some((dir, dir.canonicalize().ok()?)));
+    match found {
+        Some((dir, real)) => real.join(path.strip_prefix(dir).unwrap_or(path)),
+        None => path.to_path_buf(),
     }
 }
 
@@ -159,6 +172,11 @@ mod tests {
         std::os::unix::fs::symlink("../secret", docs.join("link")).unwrap();
         let access = Access::new(&docs);
         assert_eq!(access.resolve(&docs.join("link")), Err(Refusal::Outside));
+        // The folder itself can be reached through a link, as `/tmp` on macOS.
+        std::os::unix::fs::symlink(&docs, dir.path().join("short")).unwrap();
+        let short = dir.path().join("short");
+        assert_eq!(access.resolve(&short.join("no")), Err(Refusal::Missing));
+        assert_eq!(access.resolve(&short.join("link")), Err(Refusal::Outside));
     }
 
     #[test]
