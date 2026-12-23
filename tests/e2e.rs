@@ -1,6 +1,6 @@
 //! Tests de bout en bout : run() produit un PDF réel, avec bascule paysage.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use md2pdf::compile::compile_doc;
 use md2pdf::convert::{convert, ConvertOptions};
