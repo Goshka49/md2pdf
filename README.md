@@ -18,7 +18,54 @@ binary, with no LaTeX and no browser to install.
 
 ## Installation
 
-A recent stable Rust toolchain is required.
+### Ready-to-use binaries
+
+Download the archive for your computer from the
+[releases page](https://github.com/Goshka49/md2pdf/releases):
+
+| Computer | Archive |
+| --- | --- |
+| Windows | `md2pdf-<version>-windows-x86_64.zip` |
+| Mac with an Apple chip (M1 and later) | `md2pdf-<version>-macos-arm64.tar.gz` |
+| Mac with an Intel chip | `md2pdf-<version>-macos-x86_64.tar.gz` |
+| Linux, Intel or AMD | `md2pdf-<version>-linux-x86_64.tar.gz` |
+| Linux, ARM | `md2pdf-<version>-linux-arm64.tar.gz` |
+
+Extract it: the `md2pdf` program (`md2pdf.exe` on Windows) works on its own, with
+nothing else to install. Run it from a terminal, or move it to a folder of your
+`PATH` to call it from anywhere, for example on Linux and macOS:
+
+```bash
+tar xzf md2pdf-<version>-linux-x86_64.tar.gz
+sudo install md2pdf-<version>-linux-x86_64/md2pdf /usr/local/bin/
+```
+
+The binaries are not signed by a registered publisher, so the system may block
+the first run:
+
+- **macOS**: run `xattr -d com.apple.quarantine md2pdf` in the extracted folder.
+- **Windows**: choose "More info", then "Run anyway".
+
+`SHA256SUMS`, on the same page, lets you check the download.
+
+### Nix
+
+On Linux and on Macs with an Apple chip, with flakes enabled:
+
+```bash
+# try it without installing
+nix run git+https://github.com/Goshka49/md2pdf.git -- input.md
+# install it
+nix profile install git+https://github.com/Goshka49/md2pdf.git
+```
+
+In a NixOS or Home Manager flake, add the input
+`md2pdf.url = "git+https://github.com/Goshka49/md2pdf.git"` and the package
+`md2pdf.packages.${system}.default`. The first installation compiles the program.
+
+### From source
+
+With a recent stable Rust toolchain:
 
 ```bash
 cargo build --release
@@ -341,6 +388,20 @@ cargo clippy --all-targets -- -D warnings
 ```
 
 End-to-end tests build real PDFs and check their pages and texts.
+
+`nix develop` opens a shell with the Rust tools. Every push runs these checks
+(`.github/workflows/ci.yml`).
+
+To publish a release, set `version` in `Cargo.toml`, run `cargo build` to update
+`Cargo.lock`, commit, then push the matching tag:
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+`.github/workflows/release.yml` then builds the archives and publishes them. To
+build them by hand on Linux x86_64: `scripts/build-release.sh`.
 
 - `src/meta.rs`: YAML metadata.
 - `src/template.rs`: template lookup and reading.
