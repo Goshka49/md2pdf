@@ -2,14 +2,21 @@
 
 use crate::directives::{self, Directive, Zone};
 use crate::disk;
-use crate::escape::{escape_string, escape_text};
+use crate::escape::{escape_string, escape_text, is_newline};
 use crate::layout::BlockLayout;
+use crate::{compile, template::Template};
 use icu_segmenter::LineSegmenter;
 use pulldown_cmark::{
     Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd, TextMergeStream,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
+use std::time::SystemTime;
+use typst::foundations::Bytes;
+use typst::visualize::{
+    ExchangeFormat, ImageFormat, RasterFormat, RasterImage, SvgImage, VectorFormat,
+};
 
 type Iter<'e> = std::iter::Peekable<std::vec::IntoIter<Event<'e>>>;
 
@@ -71,7 +78,8 @@ pub fn convert_with(
     md_opts.insert(Options::ENABLE_TASKLISTS);
     md_opts.insert(Options::ENABLE_STRIKETHROUGH);
 
-    let mut events: Vec<Event> = TextMergeStream::new(Parser::new_ext(markdown, md_opts)).collect();
+    let events = TextMergeStream::new(Parser::new_ext(markdown, md_opts)).collect();
+    let (mut events, flattened) = limit_depth(events);
     let title = if opts.extract_title {
         extract_title(&mut events, opts.title.as_deref())
     } else {
@@ -86,6 +94,13 @@ pub fn convert_with(
                 .to_string(),
         );
     }
+    if flattened {
+        warnings.push(
+            "too many quotes, lists or styles inside each other: the deepest ones are \
+             shown as plain paragraphs or text"
+                .to_string(),
+        );
+    }
     let (footnotes, body_events) = split_footnotes(events, opts, &anchors, &mut warnings);
 
     let mut w = TypstWriter::new(opts, &anchors);
@@ -97,6 +112,76 @@ pub fn convert_with(
     let mut result = w.finish();
     result.title = title;
     result
+}
+
+/// Removes the quotes, lists and styles that are nested too deep, but not their
+/// content: Typst refuses a document with more than 64 levels, and a quote
+/// takes several of them. Returns the events, and whether some were removed.
+fn limit_depth(events: Vec<Event>) -> (Vec<Event>, bool) {
+    /// Part of the 64 levels, the rest is for tables, code and templates.
+    const LIMIT: usize = 42;
+    let cost = |tag: &Tag| match tag {
+        Tag::BlockQuote(_) => 6,
+        Tag::Item => 2,
+        Tag::Emphasis | Tag::Strong | Tag::Strikethrough | Tag::Link { .. } => 1,
+        _ => 0,
+    };
+    let is_inline = |event: &Event| match event {
+        Event::Start(tag) => is_inline_tag(&tag.to_end()),
+        Event::End(tag) => is_inline_tag(tag),
+        Event::Html(_) | Event::Rule => false,
+        _ => true,
+    };
+    let mut out = Vec::with_capacity(events.len());
+    let mut flattened = false;
+    let mut depth = 0;
+    // Open elements: (cost, removed). Styles are apart, to know the block.
+    let (mut blocks, mut styles) = (Vec::new(), Vec::new());
+    // Text of a removed item, put in a paragraph.
+    let mut in_paragraph = false;
+    for event in events {
+        let inline = is_inline(&event);
+        if in_paragraph && !inline {
+            out.push(Event::End(TagEnd::Paragraph));
+            in_paragraph = false;
+        }
+        if !in_paragraph && inline && matches!(blocks.last(), Some((_, true))) {
+            out.push(Event::Start(Tag::Paragraph));
+            in_paragraph = true;
+        }
+        let open = if inline { &mut styles } else { &mut blocks };
+        let removed = match &event {
+            Event::Start(tag) => {
+                let cost = cost(tag);
+                // The items of a list go with it.
+                let needed = if matches!(tag, Tag::List(_)) { 2 } else { cost };
+                let in_removed_list =
+                    matches!(tag, Tag::Item) && matches!(open.last(), Some((_, true)));
+                let removed = in_removed_list || (needed > 0 && depth + needed > LIMIT);
+                open.push((if removed { 0 } else { cost }, removed));
+                depth += if removed { 0 } else { cost };
+                removed
+            }
+            Event::End(_) => {
+                let (cost, removed) = open.pop().unwrap_or((0, false));
+                depth -= cost;
+                removed
+            }
+            _ => false,
+        };
+        flattened |= removed;
+        if !removed {
+            out.push(event);
+        }
+    }
+    (out, flattened)
+}
+
+fn is_inline_tag(tag: &TagEnd) -> bool {
+    matches!(
+        tag,
+        TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough | TagEnd::Link | TagEnd::Image
+    )
 }
 
 /// Removes the document title from the body and promotes the other headings:
@@ -175,20 +260,26 @@ impl Anchors {
         let mut headings: Vec<Vec<String>> = Vec::new();
         let mut current: Option<String> = None;
         let mut seen: HashMap<String, usize> = HashMap::new();
+        let mut footnotes = 0usize;
         for ev in events {
             match ev {
+                Event::Start(Tag::FootnoteDefinition(_)) => footnotes += 1,
+                Event::End(TagEnd::FootnoteDefinition) => footnotes -= 1,
                 Event::Start(Tag::Link { dest_url, .. }) => {
                     if let Some(a) = dest_url.strip_prefix('#') {
                         wanted.insert(decode(a));
                     }
                 }
-                Event::Start(Tag::Heading { .. }) => current = Some(String::new()),
+                // A footnote is moved to its reference: its headings do not count.
+                Event::Start(Tag::Heading { .. }) if footnotes == 0 => {
+                    current = Some(String::new())
+                }
                 Event::Text(t) | Event::Code(t) => {
                     if let Some(text) = &mut current {
                         text.push_str(t);
                     }
                 }
-                Event::End(TagEnd::Heading(_)) => {
+                Event::End(TagEnd::Heading(_)) if footnotes == 0 => {
                     let slug = slug(&current.take().unwrap_or_default());
                     let mut names: Vec<String> = Vec::new();
                     // GitHub keeps a leading number in the anchor, Pandoc drops
@@ -304,7 +395,11 @@ fn render_snippet<'e>(
     anchors: &Anchors,
     warnings: &mut Vec<String>,
 ) -> String {
-    let mut w = TypstWriter::new(opts, anchors);
+    let no_anchors = Anchors {
+        targets: anchors.targets.clone(),
+        ..Default::default()
+    };
+    let mut w = TypstWriter::new(opts, &no_anchors);
     w.warnings = std::mem::take(warnings);
     w.nested = 1;
     w.nested_landscape_warned = true; // not possible here: nothing to report
@@ -349,6 +444,8 @@ struct TypstWriter<'a> {
     table_caption: Option<String>,
     /// Inside a link, URLs must not become links themselves.
     in_link: bool,
+    /// Inside a heading, a line break in the markup would end it.
+    in_heading: bool,
 }
 
 impl<'a, 'e> TypstWriter<'a> {
@@ -371,6 +468,7 @@ impl<'a, 'e> TypstWriter<'a> {
             heading_rank: 0,
             anchors,
             in_link: false,
+            in_heading: false,
             table_caption: None,
         }
     }
@@ -387,7 +485,7 @@ impl<'a, 'e> TypstWriter<'a> {
             }
             self.out.push(']');
         }
-        let mut body = self.out.trim_end().to_string();
+        let mut body = trim_markup(&self.out).to_string();
         if !body.is_empty() {
             body.push('\n');
         }
@@ -546,7 +644,9 @@ impl<'a, 'e> TypstWriter<'a> {
                 let n = level as usize;
                 self.out.push_str(&"=".repeat(n));
                 self.out.push(' ');
+                self.in_heading = true;
                 self.inline(it);
+                self.in_heading = false;
                 it.next(); // End(Heading)
                 if let Some(label) = self.anchors.labels.get(&self.heading_rank) {
                     self.out.push_str(&format!(" <{label}>"));
@@ -641,10 +741,11 @@ impl<'a, 'e> TypstWriter<'a> {
 
     fn images(&mut self, images: Vec<Image>) {
         for mut image in images {
-            let found = self.image_path(&image.dest);
+            let found = self.find_image(&mut image);
             let wide = image.width.is_none()
                 && found
                     .as_ref()
+                    .ok()
                     .and_then(|(_, path)| imagesize::size(path).ok())
                     .is_some_and(|s| needs_landscape(s.width, s.height));
             if wide {
@@ -653,10 +754,13 @@ impl<'a, 'e> TypstWriter<'a> {
             }
             self.orient(wide);
             self.sep();
-            let Some((source, _)) = found else {
-                self.missing_image(&image.dest);
-                self.pending_sep = true;
-                continue;
+            let source = match found {
+                Ok((source, _)) => source,
+                Err(problem) => {
+                    self.no_image(&image.dest, problem);
+                    self.pending_sep = true;
+                    continue;
+                }
             };
             image.dest = source;
             let caption = std::mem::take(&mut image.caption);
@@ -735,32 +839,68 @@ impl<'a, 'e> TypstWriter<'a> {
         self.push_text(rest);
     }
 
+    /// Escapes text after what is already written: together, they must not form
+    /// a Typst token either.
     fn push_text(&mut self, text: &str) {
+        let Some(first) = text.chars().next() else {
+            return;
+        };
+        // `&#10;` is a space, and a line break would start a block.
+        let text = escape_text(&text.replace(is_newline, " "));
         // After a `#f[...]` call, Typst would read `(`, `.name` or `;` as more
         // code: a semicolon ends the call.
-        let after_call = self.out.ends_with(']') && !self.out.ends_with("\\]");
-        if after_call && text.starts_with(['(', '.', ';']) {
-            let mut next = text.chars().skip(1);
-            if !text.starts_with('.') || next.next().is_some_and(char::is_alphabetic) {
+        let name = |c: char| c.is_alphanumeric() || !c.is_ascii();
+        if ends_with_call(&self.out) {
+            let field = first == '.' && text.chars().nth(1).is_some_and(name);
+            if field || matches!(first, '(' | ';') {
                 self.out.push(';');
             }
+        } else if name(first) && self.out.strip_suffix('.').is_some_and(ends_with_call) {
+            self.out.pop();
+            self.out.push_str(";.");
         }
-        self.out.push_str(&escape_text(text));
+        // `1.` (list), `-?` (soft hyphen) and `-1` (minus sign) in two parts.
+        let joined = match self.out.chars().last() {
+            Some('-') => first == '?' || first.is_numeric(),
+            Some(last) => last.is_ascii_digit() && first == '.',
+            None => false,
+        };
+        if joined && !text.starts_with('\\') {
+            self.out.push('\\');
+        }
+        self.out.push_str(&text);
+    }
+
+    fn line_break(&mut self) {
+        self.out.push_str(if self.in_heading {
+            "#linebreak();"
+        } else {
+            "\\\n"
+        });
     }
 
     /// Bold or italic. The short delimiters (`*`, `_`) work neither inside a
-    /// word nor nested: the long form is used there.
+    /// word nor nested, and `/*` is a comment: the long form is used there.
     fn styled(&mut self, it: &mut Iter<'e>, mark: char, func: &str) {
-        let before = self.out.chars().last().is_some_and(char::is_alphanumeric);
+        let before = |c: char| c.is_alphanumeric() || c == '/';
+        let before = self.out.chars().last().is_some_and(before);
         let saved = std::mem::take(&mut self.out);
         self.inline(it);
         it.next(); // End
         let inner = std::mem::replace(&mut self.out, saved);
         let after = match it.peek() {
             Some(Event::Text(t)) => t.starts_with(char::is_alphanumeric),
+            // These can show nothing, or plain text that follows directly.
+            Some(
+                Event::InlineHtml(_)
+                | Event::FootnoteReference(_)
+                | Event::Start(Tag::Link { .. })
+                | Event::End(TagEnd::Link),
+            ) => true,
             _ => false,
         };
-        if before || after || inner.contains(mark) || inner.trim().is_empty() {
+        let comment = inner.ends_with('/');
+        if before || after || comment || inner.contains(mark) || inner.trim().is_empty() {
             self.out.push_str(&format!("#{func}[{inner}]"));
         } else {
             self.out.push_str(&format!("{mark}{inner}{mark}"));
@@ -775,7 +915,8 @@ impl<'a, 'e> TypstWriter<'a> {
         self.item(it);
         self.nested -= 1;
         self.pending_sep = saved_sep;
-        std::mem::replace(&mut self.out, saved).trim().to_string()
+        let markup = std::mem::replace(&mut self.out, saved);
+        trim_markup(&markup).trim_start().to_string()
     }
 
     /// Bullet or numbered list. Consumes up to End(List). A list that does not
@@ -801,6 +942,10 @@ impl<'a, 'e> TypstWriter<'a> {
                 self.out.push('\n');
             }
             self.out.push(marker);
+            if item.is_empty() {
+                // Directly before a `]`, a marker is plain text.
+                self.out.push_str(" #[]");
+            }
             // Following lines are indented to stay attached to the item.
             for (j, line) in item.split('\n').enumerate() {
                 if j > 0 {
@@ -897,10 +1042,10 @@ impl<'a, 'e> TypstWriter<'a> {
             Some(Event::Text(t)) => self.text(&t),
             Some(Event::Code(c)) => self.raw_inline(&c),
             Some(Event::SoftBreak) => self.out.push(' '),
-            Some(Event::HardBreak) => self.out.push_str("\\\n"),
+            Some(Event::HardBreak) => self.line_break(),
             Some(Event::InlineHtml(h)) | Some(Event::Html(h)) => {
                 if is_br(&h) {
-                    self.out.push_str("\\\n");
+                    self.line_break();
                     return;
                 }
                 if directives::parse(&h).is_some() {
@@ -915,11 +1060,11 @@ impl<'a, 'e> TypstWriter<'a> {
                 if h.is_empty() {
                     return;
                 }
-                self.out.push_str(&escape_text(&h));
+                self.push_text(&h);
                 self.warn_html();
             }
             Some(Event::InlineMath(t)) | Some(Event::DisplayMath(t)) => {
-                self.out.push_str(&escape_text(&t));
+                self.push_text(&t);
             }
             Some(Event::Start(Tag::Strong)) => self.styled(it, '*', "strong"),
             Some(Event::Start(Tag::Emphasis)) => self.styled(it, '_', "emph"),
@@ -931,6 +1076,10 @@ impl<'a, 'e> TypstWriter<'a> {
             }
             Some(Event::Start(Tag::Link { dest_url, .. })) => {
                 let target = match dest_url.strip_prefix('#') {
+                    None if dest_url.trim().is_empty() || dest_url.len() > MAX_URL => {
+                        self.warn_link(&dest_url, it);
+                        None
+                    }
                     None => Some(format!("\"{}\"", escape_string(&dest_url))),
                     Some(anchor) => {
                         let label = self.anchors.targets.get(&decode(anchor));
@@ -955,9 +1104,12 @@ impl<'a, 'e> TypstWriter<'a> {
             }
             Some(Event::Start(Tag::Image { dest_url, .. })) => {
                 let mut alt = String::new();
-                loop {
+                let mut depth = 1;
+                while depth > 0 {
                     match it.next() {
-                        Some(Event::End(TagEnd::Image)) | None => break,
+                        None => break,
+                        Some(Event::Start(Tag::Image { .. })) => depth += 1,
+                        Some(Event::End(TagEnd::Image)) => depth -= 1,
                         Some(Event::Text(t)) | Some(Event::Code(t)) => alt.push_str(&t),
                         Some(_) => {}
                     }
@@ -967,6 +1119,7 @@ impl<'a, 'e> TypstWriter<'a> {
                     dest: dest_url.to_string(),
                     alt,
                     width: None,
+                    bad_width: None,
                 });
             }
             Some(Event::FootnoteReference(name)) => self.footnote_at(&name),
@@ -978,19 +1131,32 @@ impl<'a, 'e> TypstWriter<'a> {
         }
     }
 
-    /// Inline raw text, with a delimiter suited to its content.
+    /// Inline raw text. Two backticks are an empty text in Typst, and after
+    /// three the first word is a language: code that holds a backtick is given
+    /// as a string.
     fn raw_inline(&mut self, code: &str) {
-        let delim = fence_for(code, 1);
-        let pad = code.starts_with('`') || code.ends_with('`');
-        self.out.push_str(&delim);
-        if pad {
-            self.out.push(' ');
-        }
-        self.out.push_str(code);
-        if pad {
-            self.out.push(' ');
-        }
-        self.out.push_str(&delim);
+        let code = code.replace(is_newline, " ");
+        self.out
+            .push_str(&if code.is_empty() || code.contains('`') {
+                raw_call(&code)
+            } else {
+                format!("`{code}`")
+            });
+    }
+
+    /// Reports a link that Typst would refuse: only its text is shown.
+    fn warn_link(&mut self, url: &str, it: &Iter<'e>) {
+        let events: Vec<Event> = it
+            .clone()
+            .take_while(|e| !matches!(e, Event::End(TagEnd::Link)))
+            .collect();
+        let text = visible_text(&events);
+        let problem = if url.trim().is_empty() {
+            "without an address"
+        } else {
+            "with an address that is too long"
+        };
+        self.warn(format!("link {problem}, shown as plain text: {text}"));
     }
 
     /// Raw code block, with an optional language.
@@ -1004,6 +1170,8 @@ impl<'a, 'e> TypstWriter<'a> {
                 Some(_) => {}
             }
         }
+        // Typst knows more line breaks than Markdown.
+        let code = code.replace("\r\n", "\n").replace(is_newline, "\n");
         let lang = match kind {
             CodeBlockKind::Fenced(info) => sanitize_lang(info),
             CodeBlockKind::Indented => String::new(),
@@ -1034,14 +1202,26 @@ impl<'a, 'e> TypstWriter<'a> {
 
     /// Image inside running text.
     fn inline_image(&mut self, mut image: Image) {
-        let Some((source, _)) = self.image_path(&image.dest) else {
-            self.missing_image(&image.dest);
-            return;
-        };
-        image.dest = source;
+        match self.find_image(&mut image) {
+            Ok((source, _)) => image.dest = source,
+            Err(problem) => {
+                self.no_image(&image.dest, problem);
+                return;
+            }
+        }
         let size = image.width.as_deref().map(|w| format!("width: {w}"));
         let markup = image_call(&image, size.as_deref().unwrap_or(""));
         self.out.push_str(&format!("#box({markup});"));
+    }
+
+    /// Path of an image that Typst can read, or what is wrong with it.
+    fn find_image(&mut self, image: &mut Image) -> Result<(String, PathBuf), &'static str> {
+        if let Some(width) = image.bad_width.take() {
+            self.warn(format!("image width ignored: {width} ({})", image.dest));
+        }
+        let (source, path) = self.image_path(&image.dest).ok_or("missing image")?;
+        check_image(&source, &path, &self.opts.base_dir)?;
+        Ok((source, path))
     }
 
     /// Document image: path for Typst and path on disk.
@@ -1067,12 +1247,13 @@ impl<'a, 'e> TypstWriter<'a> {
         None
     }
 
-    fn missing_image(&mut self, dest: &str) {
-        self.out
-            .push_str("#block(stroke: 0.5pt, inset: 8pt)[⚠ missing image: ");
-        self.out.push_str(&escape_text(dest));
-        self.out.push(']');
-        self.warn(format!("missing image: {dest}"));
+    /// Visible placeholder of an image that cannot be shown.
+    fn no_image(&mut self, dest: &str, problem: &str) {
+        self.out.push_str(&format!(
+            "#block(stroke: 0.5pt, inset: 8pt)[⚠ {problem}: {}]",
+            escape_text(dest)
+        ));
+        self.warn(format!("{problem}: {dest}"));
     }
 
     /// Footnote at its reference. The body is only written at the first
@@ -1209,7 +1390,7 @@ fn cell_words(events: &[Event]) -> Vec<Word> {
             if from < to {
                 let part = &piece[from - offset..to - offset];
                 let mut part = if *code {
-                    format!("#raw(\"{}\");", escape_string(part))
+                    raw_call(part)
                 } else {
                     escape_text(part)
                 };
@@ -1293,6 +1474,8 @@ struct Image {
     caption: String,
     /// Typst width requested by `<img width="…">`.
     width: Option<String>,
+    /// Width that makes no sense, to report.
+    bad_width: Option<String>,
 }
 
 fn image_call(image: &Image, size: &str) -> String {
@@ -1315,12 +1498,15 @@ fn standalone_images(events: &[Event]) -> Option<Vec<Image>> {
             Event::Start(Tag::Image {
                 dest_url, title, ..
             }) => {
-                inside = true;
+                if std::mem::replace(&mut inside, true) {
+                    return None;
+                }
                 images.push(Image {
                     caption: title.to_string(),
                     dest: dest_url.to_string(),
                     alt: String::new(),
                     width: None,
+                    bad_width: None,
                 });
             }
             Event::End(TagEnd::Image) => inside = false,
@@ -1361,6 +1547,7 @@ fn parse_img(html: &str) -> Option<Image> {
         caption: String::new(),
         alt: String::new(),
         width: None,
+        bad_width: None,
     };
     while let Some((name, after)) = rest.split_once('=') {
         let name = name.split_whitespace().last().unwrap_or("");
@@ -1373,7 +1560,11 @@ fn parse_img(html: &str) -> Option<Image> {
             "src" => image.dest = value.to_string(),
             "alt" => image.alt = value.to_string(),
             "title" => image.caption = value.to_string(),
-            "width" => image.width = image_width(value),
+            "width" => {
+                image.width = image_width(value);
+                let bad = image.width.is_none() && !value.eq_ignore_ascii_case("auto");
+                image.bad_width = bad.then(|| value.to_string());
+            }
             _ => {}
         }
         rest = next;
@@ -1381,15 +1572,124 @@ fn parse_img(html: &str) -> Option<Image> {
     (!image.dest.is_empty()).then_some(image)
 }
 
-/// Largeur HTML (`300`, `300px`, `50%`) en notation Typst.
+/// HTML width (`300`, `300px`, `50%`) in Typst notation. `None` if it is not
+/// one, or cannot be the width of an image (`inf`, `-20`, `0%`).
 fn image_width(value: &str) -> Option<String> {
     let value = value.trim();
-    if let Some(percent) = value.strip_suffix('%') {
-        let percent: f64 = percent.trim().parse().ok()?;
-        return Some(format!("{percent}%"));
+    let (number, factor, unit) = match value.strip_suffix('%') {
+        Some(percent) => (percent, 1.0, "%"),
+        None => (value.trim_end_matches("px"), 0.75, "pt"),
+    };
+    let number: f64 = number.trim().parse().ok()?;
+    let size = number * factor;
+    (0.01..=100_000.0)
+        .contains(&size)
+        .then(|| format!("{size}{unit}"))
+}
+
+/// Checks that Typst can read an image: it would refuse the whole document. A
+/// document is converted twice, and can repeat an image: each file is checked
+/// once.
+fn check_image(source: &str, path: &Path, base_dir: &Path) -> Result<(), &'static str> {
+    type File = (PathBuf, u64, Option<SystemTime>);
+    static CHECKED: Mutex<BTreeMap<File, Result<(), &'static str>>> = Mutex::new(BTreeMap::new());
+
+    let info = path.metadata().ok();
+    let file = (
+        path.to_path_buf(),
+        info.as_ref().map_or(0, |i| i.len()),
+        info.and_then(|i| i.modified().ok()),
+    );
+    let checked = || CHECKED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(result) = checked().get(&file) {
+        return *result;
     }
-    let pixels: f64 = value.trim_end_matches("px").trim().parse().ok()?;
-    Some(format!("{}pt", pixels * 0.75))
+    let result = load_image(source, path, base_dir);
+    checked().insert(file, result);
+    result
+}
+
+/// Loads an image as Typst does. Typst remembers it: the compilation does not
+/// decode it again.
+fn load_image(source: &str, path: &Path, base_dir: &Path) -> Result<(), &'static str> {
+    const UNREADABLE: &str = "unreadable image";
+    let data = Bytes::new(std::fs::read(path).map_err(|_| UNREADABLE)?);
+    // As in Typst, the extension comes first.
+    let format = match source.rsplit_once('.').map_or("", |(_, ext)| ext) {
+        "png" => ExchangeFormat::Png.into(),
+        "jpg" | "jpeg" => ExchangeFormat::Jpg.into(),
+        "gif" => ExchangeFormat::Gif.into(),
+        "webp" => ExchangeFormat::Webp.into(),
+        "svg" | "svgz" => VectorFormat::Svg.into(),
+        "pdf" => VectorFormat::Pdf.into(),
+        _ => ImageFormat::detect(&data).ok_or("unsupported image format")?,
+    };
+    // A PDF, or the files an SVG links to, can only be read by a compilation.
+    let compiles = || {
+        let image = format!("#image(\"{}\")", escape_string(source));
+        compile::compile_quiet(&image, base_dir, &Template::default()).is_ok()
+    };
+    let readable = match format {
+        ImageFormat::Raster(RasterFormat::Exchange(format)) => {
+            // The size limit of a JPEG only appears when the PDF is written.
+            const MAX_JPEG: u32 = 16_384;
+            RasterImage::plain(data, format).is_ok_and(|image| {
+                format != ExchangeFormat::Jpg || image.width().max(image.height()) <= MAX_JPEG
+            })
+        }
+        ImageFormat::Raster(_) => false,
+        ImageFormat::Vector(VectorFormat::Pdf) => compiles(),
+        ImageFormat::Vector(VectorFormat::Svg) => {
+            let linked = links_images(&data);
+            SvgImage::new(data).is_ok() && (!linked || compiles())
+        }
+    };
+    readable.then_some(()).ok_or(UNREADABLE)
+}
+
+/// Whether an SVG may show other image files. Unknown if it is compressed.
+fn links_images(svg: &[u8]) -> bool {
+    if svg.starts_with(&[0x1f, 0x8b]) {
+        return true;
+    }
+    let svg = String::from_utf8_lossy(svg);
+    svg.contains("image")
+        && svg.split("href").skip(1).any(|after| {
+            let value = after.trim_start_matches(|c: char| c.is_whitespace() || "='\"".contains(c));
+            !value.starts_with('#') && !value.starts_with("data:")
+        })
+}
+
+/// Longest address that Typst accepts, in bytes.
+const MAX_URL: usize = 8000;
+
+/// Raw text given as a string. The semicolon ends the call: what follows is not
+/// code.
+fn raw_call(code: &str) -> String {
+    format!("#raw(\"{}\");", escape_string(code))
+}
+
+/// Whether markup ends with the `]` of a call, and not with an escaped one.
+fn ends_with_call(markup: &str) -> bool {
+    markup
+        .strip_suffix(']')
+        .is_some_and(|before| !ends_with_backslash(before))
+}
+
+/// Whether markup ends with a backslash that is not itself escaped.
+fn ends_with_backslash(markup: &str) -> bool {
+    let kept = markup.trim_end_matches('\\');
+    (markup.len() - kept.len()) % 2 == 1
+}
+
+/// Removes the end spaces, and a last line break: its backslash would escape
+/// the bracket that comes next.
+fn trim_markup(markup: &str) -> &str {
+    let mut markup = markup.trim_end();
+    while ends_with_backslash(markup) {
+        markup = markup[..markup.len() - 1].trim_end();
+    }
+    markup
 }
 
 fn is_br(html: &str) -> bool {
@@ -1433,7 +1733,7 @@ fn split_url(text: &str) -> Option<(&str, &str, &str)> {
     while url.ends_with(')') && url.matches(')').count() > url.matches('(').count() {
         url = url[..url.len() - 1].trim_end_matches(['.', ',', ';', ':', '!', '?']);
     }
-    if url.ends_with("//") {
+    if url.ends_with("//") || url.len() > MAX_URL {
         return None;
     }
     Some((&text[..start], url, &tail[url.len()..]))
@@ -1473,12 +1773,15 @@ fn fence_for(content: &str, min: usize) -> String {
     "`".repeat(n)
 }
 
-/// Keeps only a plain language name, [A-Za-z0-9-]+, from the info string.
+/// Plain language name, `[A-Za-z][A-Za-z0-9-]*`, that starts the info string:
+/// `rust` for `rust,ignore` or `{.rust}`. Typst would add any other to the code.
 fn sanitize_lang(info: &str) -> String {
-    let first = info.split_whitespace().next().unwrap_or("");
-    first
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+    let name = info.trim_start_matches(['{', '.', ' ']);
+    if !name.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        return String::new();
+    }
+    name.chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
         .collect()
 }
 
@@ -1658,7 +1961,11 @@ mod tests {
     fn existing_image_is_referenced() {
         let base = std::env::temp_dir().join("md2pdf-conv-img-ok");
         fs::create_dir_all(&base).unwrap();
-        fs::write(base.join("img.png"), b"dummy").unwrap();
+        fs::write(
+            base.join("img.png"),
+            include_bytes!("../tests/fixtures/1x1.png"),
+        )
+        .unwrap();
         let r = conv_in("![alt](img.png)", &base);
         assert_eq!(r.body, "#align(center, image(\"img.png\", alt: \"alt\"))\n");
         assert!(r.warnings.is_empty());
@@ -1841,7 +2148,7 @@ mod tests {
         let base = std::env::temp_dir().join("md2pdf-conv-abs-img");
         fs::create_dir_all(&base).unwrap();
         let abs = base.join("abs.png");
-        fs::write(&abs, b"dummy").unwrap();
+        fs::write(&abs, include_bytes!("../tests/fixtures/1x1.png")).unwrap();
         let opts = ConvertOptions {
             base_dir: PathBuf::from("/nonexistent"),
             ..Default::default()
@@ -1938,7 +2245,11 @@ mod tests {
     #[test]
     fn html_images_carry_a_width() {
         let base = tempfile::tempdir().unwrap();
-        fs::write(base.path().join("i.png"), b"x").unwrap();
+        fs::write(
+            base.path().join("i.png"),
+            include_bytes!("../tests/fixtures/1x1.png"),
+        )
+        .unwrap();
         let r = conv_in("<img src=\"i.png\" alt=\"A b\" width=\"50%\">", base.path());
         assert_eq!(
             r.body,

@@ -1,5 +1,13 @@
 //! Escaping of Typst markup.
 
+/// Whether Typst ends a line at this character.
+pub fn is_newline(c: char) -> bool {
+    matches!(
+        c,
+        '\n' | '\x0b' | '\x0c' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}'
+    )
+}
+
 /// Escapes text for a Typst markup context.
 ///
 /// `#`, `*`, `_`, `` ` ``, `$`, `\`, `<`, `>`, `@`, `~`, `[`, `]` are escaped
@@ -22,7 +30,7 @@ pub fn escape_text(s: &str) -> String {
         let next = chars.peek().copied();
         let shorthand = match ch {
             '/' => next == Some('/'),
-            '-' => next.is_some_and(|n| n == '-' || n == '?' || n.is_ascii_digit()),
+            '-' => next.is_some_and(|n| n == '-' || n == '?' || n.is_numeric()),
             '.' => next == Some('.') || number_at_line_start,
             _ => false,
         };
@@ -31,7 +39,7 @@ pub fn escape_text(s: &str) -> String {
         }
         out.push(ch);
         number_at_line_start = ch.is_ascii_digit() && (at_line_start || number_at_line_start);
-        at_line_start = ch == '\n' || (at_line_start && (ch == ' ' || ch == '\t'));
+        at_line_start = is_newline(ch) || (at_line_start && (ch == ' ' || ch == '\t'));
     }
     out
 }
