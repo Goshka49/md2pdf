@@ -1,0 +1,179 @@
+//! Tests de bout en bout : run() produit un PDF réel, avec bascule paysage.
+
+use std::path::{Path, PathBuf};
+
+use md2pdf::compile::compile_doc;
+use md2pdf::convert::{convert, ConvertOptions};
+use md2pdf::Args;
+use md2pdf::{assemble, run, DEFAULT_STYLE};
+
+/// 1 mm en points.
+const MM: f64 = 2.834645669291339;
+
+fn test_args(input: &Path, output: &Path, style: Option<&Path>) -> Args {
+    Args {
+        input: input.to_path_buf(),
+        output: Some(output.to_path_buf()),
+        style: style.map(|p| p.to_path_buf()),
+        landscape_threshold: 90,
+    }
+}
+
+fn page_sizes(source: &str, root: &Path) -> Vec<(f64, f64)> {
+    let doc = compile_doc(source, root).unwrap();
+    doc.pages()
+        .iter()
+        .map(|page| {
+            let size = page.frame.size();
+            (size.x.to_pt(), size.y.to_pt())
+        })
+        .collect()
+}
+
+fn markdown_mixed() -> String {
+    let mut md =
+        String::from("# Rapport\n\nUn paragraphe d'introduction. **Gras** et accents : éàœ.\n\n");
+    md.push_str("| Colonne A | Colonne B |\n|---|---|\n");
+    md.push_str("| 1 | 2 |\n");
+    // Cellule très large : force le passage en paysage.
+    md.push_str("| ");
+    md.push_str(&"x".repeat(120));
+    md.push_str(" | fin |\n\n");
+    md.push_str("Paragraphe final, enfin.\n");
+    md
+}
+
+#[test]
+fn mixed_document_produces_portrait_landscape_portrait() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("mixed.md");
+    let output = dir.path().join("mixed.pdf");
+    std::fs::write(&input, markdown_mixed()).unwrap();
+
+    run(test_args(&input, &output, None)).unwrap();
+
+    let bytes = std::fs::read(&output).unwrap();
+    assert!(bytes.starts_with(b"%PDF-"), "pas de magic PDF");
+    assert!(
+        bytes.len() > 5000,
+        "PDF anormalement petit : {} octets",
+        bytes.len()
+    );
+
+    // Même assemblage, introspecté pour vérifier la géométrie des pages.
+    let opts = ConvertOptions {
+        landscape_threshold: 90,
+        base_dir: dir.path().to_path_buf(),
+    };
+    let result = convert(&markdown_mixed(), &opts);
+    let source = assemble(DEFAULT_STYLE, &result.body);
+    let pages = page_sizes(&source, dir.path());
+
+    assert!(
+        pages.len() >= 3,
+        "attendu >= 3 pages, obtenu {}",
+        pages.len()
+    );
+    assert!(
+        pages[0].0 < pages[0].1,
+        "page 0 pas en portrait : {:?}",
+        pages[0]
+    );
+    assert!(
+        pages[1].0 > pages[1].1,
+        "page 1 pas en paysage : {:?}",
+        pages[1]
+    );
+    let last = pages.last().unwrap();
+    assert!(
+        last.0 < last.1,
+        "dernière page pas en portrait : {:?}",
+        last
+    );
+}
+
+#[test]
+fn empty_markdown_produces_valid_pdf() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("empty.md");
+    let output = dir.path().join("empty.pdf");
+    std::fs::write(&input, "").unwrap();
+
+    run(test_args(&input, &output, None)).unwrap();
+
+    let bytes = std::fs::read(&output).unwrap();
+    assert!(bytes.starts_with(b"%PDF-"));
+    let pages = page_sizes(&assemble(DEFAULT_STYLE, ""), dir.path());
+    assert!(!pages.is_empty(), "PDF vide sans pages");
+}
+
+#[test]
+fn missing_image_warns_but_succeeds() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("missing_img.md");
+    let output = dir.path().join("missing_img.pdf");
+    std::fs::write(&input, "# Titre\n\n![image absente](nope.png)\n").unwrap();
+
+    let opts = ConvertOptions {
+        landscape_threshold: 90,
+        base_dir: dir.path().to_path_buf(),
+    };
+    let result = convert("# Titre\n\n![image absente](nope.png)\n", &opts);
+    assert!(
+        result.warnings.iter().any(|w| w.contains("nope.png")),
+        "pas de warning sur l'image manquante : {:?}",
+        result.warnings
+    );
+    assert!(
+        result.body.contains("image introuvable"),
+        "placeholder absent du corps"
+    );
+
+    run(test_args(&input, &output, None)).unwrap();
+    let bytes = std::fs::read(&output).unwrap();
+    assert!(
+        bytes.starts_with(b"%PDF-"),
+        "PDF invalide malgré l'image manquante"
+    );
+}
+
+#[test]
+fn custom_style_replaces_default_and_derives_landscape() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("custom.md");
+    let output = dir.path().join("custom.pdf");
+    let style_path = dir.path().join("style.typ");
+    std::fs::write(
+        &style_path,
+        "// Style minimal : A5 paysage par défaut, sans page de garde.\n#set page(width: 148mm, height: 210mm)\n",
+    )
+    .unwrap();
+    std::fs::write(&input, markdown_mixed()).unwrap();
+
+    run(test_args(&input, &output, Some(&style_path))).unwrap();
+    let bytes = std::fs::read(&output).unwrap();
+    assert!(bytes.starts_with(b"%PDF-"));
+
+    let opts = ConvertOptions {
+        landscape_threshold: 90,
+        base_dir: dir.path().to_path_buf(),
+    };
+    let result = convert(&markdown_mixed(), &opts);
+    let source = assemble(&std::fs::read_to_string(&style_path).unwrap(), &result.body);
+    let pages = page_sizes(&source, dir.path());
+
+    let portrait_w = 148.0 * MM;
+    let landscape_w = 210.0 * MM;
+    assert!(
+        (pages[0].0 - portrait_w).abs() < 1.0,
+        "page 0 largeur {} != 148mm",
+        pages[0].0
+    );
+    assert!(
+        pages
+            .iter()
+            .any(|(w, h)| (w - landscape_w).abs() < 1.0 && h < w),
+        "aucune page paysage dérivée de 210mm : {:?}",
+        pages
+    );
+}

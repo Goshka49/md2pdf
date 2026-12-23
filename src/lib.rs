@@ -4,6 +4,9 @@ pub mod compile;
 pub mod convert;
 pub mod escape;
 
+use compile::compile_pdf;
+use convert::{convert, ConvertOptions};
+
 use anyhow::{bail, Context, Result};
 use clap::Parser;
 use std::path::{Path, PathBuf};
@@ -46,8 +49,39 @@ pub fn run(args: Args) -> Result<()> {
             args.input.display()
         );
     }
-    std::fs::read_to_string(&args.input)
+    let markdown = std::fs::read_to_string(&args.input)
         .with_context(|| format!("impossible de lire {}", args.input.display()))?;
+    let base_dir = args
+        .input
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf();
+    let opts = ConvertOptions {
+        landscape_threshold: args.landscape_threshold,
+        base_dir: base_dir.clone(),
+    };
+    let result = convert(&markdown, &opts);
+    for warning in &result.warnings {
+        eprintln!("avertissement : {warning}");
+    }
+    let style = match &args.style {
+        Some(path) => std::fs::read_to_string(path)
+            .with_context(|| format!("impossible de lire le style {}", path.display()))?,
+        None => DEFAULT_STYLE.to_string(),
+    };
+    let source = assemble(&style, &result.body);
+    let output = args
+        .output
+        .clone()
+        .unwrap_or_else(|| default_output(&args.input));
+    let bytes = compile_pdf(&source, &base_dir).with_context(|| {
+        format!(
+            "échec de la génération du PDF depuis {}",
+            args.input.display()
+        )
+    })?;
+    std::fs::write(&output, &bytes)
+        .with_context(|| format!("impossible d'écrire {}", output.display()))?;
     Ok(())
 }
 

@@ -48,9 +48,9 @@
 #show link: set text(fill: rgb("#2563eb"))
 #show link: underline
 
-// --- Tables : traits fins, en-tête grisé ---
+// --- Tables : traits fins, en-tête en gras ---
 #set table(stroke: 0.5pt + luma(160), inset: 6pt)
-#show table.cell.where(y: 0): set fill(luma(228))
+#show table.cell.where(y: 0): set text(weight: "bold")
 
 // --- Citations : bloc gris avec filet gauche ---
 #show quote: it => block(
