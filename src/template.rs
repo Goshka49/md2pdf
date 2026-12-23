@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 
+use crate::access::{is_below, Access, Refusal};
 use crate::meta::{self, Metadata};
 use crate::storage;
 
@@ -84,6 +85,9 @@ pub struct Template {
     name: String,
     /// Template folder; `None` if it ships in the binary.
     dir: Option<PathBuf>,
+    /// What a template given by its path can read. `None` for one of the storage
+    /// folder: its files can be links, as some package managers make them.
+    access: Option<Access>,
 }
 
 impl Default for Template {
@@ -91,16 +95,21 @@ impl Default for Template {
         Self {
             name: "default".to_string(),
             dir: None,
+            access: None,
         }
     }
 }
 
 impl Template {
     /// Finds a template by folder path or by name. Names are looked up in the
-    /// storage folder, then in the binary.
-    pub fn find(spec: &str, base_dir: &Path) -> Result<Self> {
+    /// storage folder, then in the binary. `limit` is where the folder must be,
+    /// `None` when the user is the one who gives the path.
+    pub fn find(spec: &str, base_dir: &Path, limit: Option<&Access>) -> Result<Self> {
         if is_path(spec) {
             let dir = base_dir.join(spec);
+            if limit.is_some_and(|access| access.resolve(&dir) == Err(Refusal::Outside)) {
+                bail!("template: {}", outside(&dir));
+            }
             if !is_template(&dir) {
                 bail!(
                     "invalid template: {} contains neither {SETTINGS} nor template.typ",
@@ -112,7 +121,11 @@ impl Template {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "template".to_string());
-            return Ok(Self::in_folder(&name, dir));
+            let access = Some(Access::new(&dir));
+            return Ok(Self {
+                access,
+                ..Self::in_folder(&name, dir)
+            });
         }
         if let Some(dir) = stored(spec) {
             return Ok(Self::in_folder(spec, dir));
@@ -121,6 +134,7 @@ impl Template {
             return Ok(Self {
                 name: spec.to_string(),
                 dir: None,
+                access: None,
             });
         }
         let names: Vec<String> = available().into_iter().map(|(name, _)| name).collect();
@@ -149,6 +163,24 @@ impl Template {
         Self {
             name,
             dir: Some(dir),
+            access: None,
+        }
+    }
+
+    /// Template folder; `None` if it ships in the binary.
+    pub fn dir(&self) -> Option<&Path> {
+        self.dir.as_deref()
+    }
+
+    /// Whether it comes from the storage folder.
+    pub fn is_stored(&self) -> bool {
+        self.dir.is_some() && self.access.is_none()
+    }
+
+    /// Adds the folders allowed by the user.
+    pub fn allow(&mut self, folders: &[PathBuf]) {
+        if let Some(access) = &mut self.access {
+            folders.iter().for_each(|f| access.allow_folder(f));
         }
     }
 
@@ -205,13 +237,23 @@ impl Template {
             .strip_prefix(VIRTUAL_DIR)?
             .strip_prefix('/')?;
         let (name, file) = rest.split_once('/')?;
-        let dir = match &self.dir {
-            Some(dir) if name == self.name => Some(dir.clone()),
-            _ if embedded(name).is_some() => None,
-            _ => stored(name),
+        let (dir, access) = match &self.dir {
+            Some(dir) if name == self.name => (Some(dir.clone()), self.access.as_ref()),
+            _ if embedded(name).is_some() => (None, None),
+            _ => (stored(name), None),
         };
         if let Some(dir) = dir {
-            return Some(std::fs::read(dir.join(file)).map(Cow::Owned));
+            let path = dir.join(file);
+            let path = match access {
+                _ if !is_below(Path::new(file)) => Err(Refusal::Outside),
+                Some(access) => access.resolve(&path),
+                None => Ok(path),
+            };
+            let data = path.map_err(|refusal| match refusal {
+                Refusal::Missing => std::io::ErrorKind::NotFound.into(),
+                Refusal::Outside => std::io::ErrorKind::PermissionDenied.into(),
+            });
+            return Some(data.and_then(std::fs::read).map(Cow::Owned));
         }
         let data = embedded(name).and_then(|files| files.iter().find(|(f, _)| *f == file));
         Some(match data {
@@ -284,8 +326,21 @@ pub fn available() -> Vec<(String, &'static str)> {
     found.into_iter().collect()
 }
 
+/// Error message for a path that a document or a template cannot use.
+pub fn outside(path: &Path) -> String {
+    let path = crate::access::normalize(path);
+    let folder = path.parent().unwrap_or(&path).display().to_string();
+    format!(
+        "{} is outside the folder of the file that names it: to accept it, add --allow \"{folder}\"",
+        path.display()
+    )
+}
+
 /// Folder of a template of the storage folder.
 fn stored(name: &str) -> Option<PathBuf> {
+    if !is_below(Path::new(name)) {
+        return None;
+    }
     storage::places(Path::new(FOLDER).join(name)).find(|dir| is_template(dir))
 }
 
@@ -302,7 +357,7 @@ mod tests {
         for (name, _) in EMBEDDED {
             let t = Template {
                 name: name.to_string(),
-                dir: None,
+                ..Template::default()
             };
             assert!(t.read(&t.entry()).unwrap().is_ok(), "{name}");
         }
@@ -310,7 +365,7 @@ mod tests {
 
     #[test]
     fn unknown_template_lists_the_available_ones() {
-        let err = Template::find("unknown", Path::new("."))
+        let err = Template::find("unknown", Path::new("."), None)
             .unwrap_err()
             .to_string();
         assert!(err.contains("report"), "{err}");
@@ -321,9 +376,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("house");
         std::fs::create_dir(&folder).unwrap();
-        assert!(Template::find("./house", dir.path()).is_err());
+        assert!(Template::find("./house", dir.path(), None).is_err());
         std::fs::write(folder.join("template.typ"), "x").unwrap();
-        let t = Template::find("./house", dir.path()).unwrap();
+        let t = Template::find("./house", dir.path(), None).unwrap();
         assert_eq!(&*t.read(&t.entry()).unwrap().unwrap(), b"x");
         assert!(t.read("/@templates/report/template.typ").unwrap().is_ok());
         assert!(t.read("/image.png").is_none());

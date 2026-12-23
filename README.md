@@ -128,6 +128,7 @@ md2pdf input.md --style style.typ    # your own Typst style
 | `-t, --template <NAME\|FOLDER>` | Template to use: a stored or built-in (`default`, `report`) one by its name, or a path. |
 | `-s, --style <FILE>` | Typst file: replaces the default style, or adjusts the chosen template. |
 | `-l, --lang <LANG>` | Document language, such as `fr` or `pt-BR` (default: detected). |
+| `--allow <FOLDER>` | Folder that the document can read, besides its own (repeatable, see [Files that a document can read](#files-that-a-document-can-read)). |
 | `--toc`, `--no-toc` | Adds or removes the table of contents. |
 | `--dry-run` | Checks the document without writing the PDF. |
 | `--completions <SHELL>` | Prints the completion script for `bash`, `zsh`, `fish`, `powershell` or `elvish`. |
@@ -184,6 +185,31 @@ For settings common to all your documents, put an `md2pdf.yaml` in the
 Precedence: command line, document header, `md2pdf.yaml` of the nearest folder,
 `md2pdf.yaml` of the storage folder, then the template. A path is relative to the
 file that contains it.
+
+### Files that a document can read
+
+A PDF is made to be shared, and a Markdown file can come from someone else. So a
+document cannot copy the other files of your computer into the PDF: the images,
+pages and templates that it names must be in its folder or below. In the same way,
+an `md2pdf.yaml` file and a template only name files of their own folder, and Typst
+code reads nothing else. A link that leads outside does not count as inside.
+
+To use a shared folder, such as `../images`, allow it:
+
+```bash
+md2pdf docs/guide.md --allow images
+```
+
+For all your documents, list the folders in the `md2pdf.yaml` of the
+[storage folder](#storage-folder). This key is ignored anywhere else:
+
+```yaml
+allow: [/home/camille/brand, /home/camille/images]
+```
+
+The templates of the storage folder can be called by any document, and the
+`md2pdf.yaml` of that folder can name any file: only you write there. When the
+settings come from a parent folder, a note tells which file is used.
 
 ### Storage folder
 
@@ -451,6 +477,10 @@ text of the cells is never justified.
 `<br>`, `<img>` and HTML comments are recognized. Other HTML is rendered as plain
 text, with a warning.
 
+A link can use `http`, `https`, `mailto`, `tel` or `ftp`, or be relative. The text of
+any other one, such as `javascript:` or `file:`, is kept without the link, with a
+warning.
+
 Not supported: remote images, math formulas, standard input, several files at
 once.
 
@@ -481,6 +511,7 @@ git push origin v0.1.0
 system and publishes them, with the notes of that version in `CHANGELOG.md`. To
 build them by hand on Linux x86_64: `scripts/build-release.sh`.
 
+- `src/access.rs`: files that a document can read.
 - `src/meta.rs`: YAML metadata.
 - `src/storage.rs`: storage folder of each OS.
 - `src/template.rs`: template lookup and reading.

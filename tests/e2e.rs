@@ -36,7 +36,7 @@ fn page_sizes(input: &Path, style: Option<&Path>) -> Vec<(f64, f64)> {
 
 fn pages_of(args: &Args) -> Vec<(f64, f64)> {
     let doc = prepare(args).unwrap();
-    compile_doc(&doc.source, &doc.base_dir, &doc.template)
+    compile_doc(&doc.source, &doc.access, &doc.template)
         .unwrap()
         .pages()
         .iter()
@@ -385,7 +385,8 @@ fn image_outside_the_document_folder_is_found() {
         include_bytes!("fixtures/1x1.png"),
     )
     .unwrap();
-    render(&docs, "![](../my%20image.png)\n", &[]);
+    let allow = dir.path().to_str().unwrap();
+    render(&docs, "![](../my%20image.png)\n", &["--allow", allow]);
 }
 
 #[test]
@@ -573,7 +574,7 @@ fn text_of(dir: &Path, md: &str, extra: &[&str]) -> String {
     let mut argv = vec!["md2pdf", input.to_str().unwrap()];
     argv.extend(extra);
     let doc = prepare(&Args::parse_from(argv)).unwrap();
-    let compiled = compile_doc(&doc.source, &doc.base_dir, &doc.template).unwrap();
+    let compiled = compile_doc(&doc.source, &doc.access, &doc.template).unwrap();
     let mut out = String::new();
     for page in compiled.pages() {
         walk(&page.frame, &mut out);
@@ -722,7 +723,7 @@ fn looks_of(dir: &Path, header: &str, body: &str, word: &str) -> Vec<(f64, Strin
         "--no-toc",
     ]);
     let doc = prepare(&args).unwrap();
-    let compiled = compile_doc(&doc.source, &doc.base_dir, &doc.template).unwrap();
+    let compiled = compile_doc(&doc.source, &doc.access, &doc.template).unwrap();
     let mut out = Vec::new();
     for page in compiled.pages() {
         walk(&page.frame, word, &mut out);
@@ -821,7 +822,7 @@ fn nothing_is_required_from_a_document() {
         let argv = ["md2pdf", path.to_str().unwrap(), "-t", template];
         let doc = prepare(&Args::parse_from(argv)).unwrap();
         assert!(doc.warnings.is_empty(), "{template}: {:?}", doc.warnings);
-        compile_doc(&doc.source, &doc.base_dir, &doc.template).unwrap();
+        compile_doc(&doc.source, &doc.access, &doc.template).unwrap();
     }
 }
 
@@ -886,7 +887,7 @@ fn link_lines(template: &str, link: &str) -> Vec<(f64, f64)> {
         "--no-toc",
     ]);
     let doc = prepare(&args).unwrap();
-    let compiled = compile_doc(&doc.source, &doc.base_dir, &doc.template).unwrap();
+    let compiled = compile_doc(&doc.source, &doc.access, &doc.template).unwrap();
     let (mut texts, mut lines) = (Vec::new(), Vec::new());
     for page in compiled.pages() {
         walk(&page.frame, Point::zero(), &mut texts, &mut lines);
@@ -926,7 +927,7 @@ fn positions_of(dir: &Path, md: &str, extra: &[&str]) -> Vec<Vec<(String, f64, f
     let mut argv = vec!["md2pdf", input.to_str().unwrap()];
     argv.extend(extra);
     let doc = prepare(&Args::parse_from(argv)).unwrap();
-    let compiled = compile_doc(&doc.source, &doc.base_dir, &doc.template).unwrap();
+    let compiled = compile_doc(&doc.source, &doc.access, &doc.template).unwrap();
     let pages = compiled.pages().iter();
     pages
         .map(|page| {

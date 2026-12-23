@@ -14,6 +14,7 @@ use typst_kit::fonts::{embedded, scan, system, FontStore};
 use typst_layout::PagedDocument;
 use typst_pdf::{pdf, PdfOptions};
 
+use crate::access::{Access, Refusal};
 use crate::disk;
 use crate::template::{embedded_fonts, Template};
 
@@ -22,14 +23,14 @@ use crate::template::{embedded_fonts, Template};
 /// read again on demand to locate diagnostics.
 struct MdWorld {
     source: String,
-    root: std::path::PathBuf,
+    access: Access,
     template: Template,
     fonts: FontStore,
     library: LazyHash<Library>,
 }
 
 impl MdWorld {
-    fn new(source: String, root: &Path, template: &Template) -> Self {
+    fn new(source: String, access: &Access, template: &Template) -> Self {
         let mut fonts = FontStore::new();
         // Template fonts come before system fonts.
         if let Some(dir) = template.font_dir() {
@@ -45,7 +46,7 @@ impl MdWorld {
         fonts.extend(system());
         Self {
             source,
-            root: root.to_path_buf(),
+            access: access.clone(),
             template: template.clone(),
             fonts,
             library: LazyHash::new(Library::default()),
@@ -63,6 +64,7 @@ impl MdWorld {
 
     /// Content of a virtual file: template, file of the disk, file from the
     /// document folder, or else absolute path on disk (such as `/tmp/x.png`).
+    /// Typst code also goes through here: this is what limits the files it reads.
     fn read(&self, id: FileId) -> FileResult<Bytes> {
         let vpath = id.get().vpath();
         let raw = vpath.get_with_slash();
@@ -73,11 +75,23 @@ impl MdWorld {
                 Err(e) => Err(FileError::from_io(e, Path::new(raw))),
             };
         }
-        let local = vpath.realize(&self.root).ok();
-        let path = match (disk::real_path(raw), local) {
-            (Some(path), _) => path,
-            (None, Some(local)) if local.exists() || !Path::new(raw).exists() => local,
-            _ => raw.into(),
+        let asked = match disk::real_path(raw) {
+            Some(path) => path,
+            None => vpath
+                .realize(self.access.base())
+                .map_err(|_| FileError::AccessDenied)?,
+        };
+        let path = match self.access.resolve(&asked) {
+            Ok(path) => path,
+            Err(refusal) => match self.access.resolve(Path::new(raw)) {
+                Ok(path) => path,
+                Err(_) if refusal == Refusal::Missing => return Err(FileError::NotFound(asked)),
+                Err(_) => {
+                    let message = "file outside the folders that the document can read \
+                                   (see --allow)";
+                    return Err(FileError::Other(Some(message.into())));
+                }
+            },
         };
         match std::fs::read(&path) {
             Ok(data) => Ok(Bytes::new(data)),
@@ -245,7 +259,10 @@ fn compile_in(world: &MdWorld, show_warnings: bool) -> Result<PagedDocument> {
             if replaced || repeated {
                 continue;
             }
-            eprintln!("Typst warning: {}", world.format_diag(warning));
+            eprintln!(
+                "Typst warning: {}",
+                crate::printable(&world.format_diag(warning))
+            );
         }
     }
     output
@@ -253,18 +270,18 @@ fn compile_in(world: &MdWorld, show_warnings: bool) -> Result<PagedDocument> {
 }
 
 /// First compilation, to measure blocks: warnings are left to the final one.
-pub fn compile_quiet(source: &str, root: &Path, template: &Template) -> Result<PagedDocument> {
-    compile_in(&MdWorld::new(source.to_string(), root, template), false)
+pub fn compile_quiet(source: &str, access: &Access, template: &Template) -> Result<PagedDocument> {
+    compile_in(&MdWorld::new(source.to_string(), access, template), false)
 }
 
 /// Compiles Typst source to a paged document, printing warnings to stderr.
-pub fn compile_doc(source: &str, root: &Path, template: &Template) -> Result<PagedDocument> {
-    compile_in(&MdWorld::new(source.to_string(), root, template), true)
+pub fn compile_doc(source: &str, access: &Access, template: &Template) -> Result<PagedDocument> {
+    compile_in(&MdWorld::new(source.to_string(), access, template), true)
 }
 
 /// Compiles Typst source to PDF bytes.
-pub fn compile_pdf(source: &str, root: &Path, template: &Template) -> Result<Vec<u8>> {
-    let world = MdWorld::new(source.to_string(), root, template);
+pub fn compile_pdf(source: &str, access: &Access, template: &Template) -> Result<Vec<u8>> {
+    let world = MdWorld::new(source.to_string(), access, template);
     let doc = compile_in(&world, true)?;
     pdf(&doc, &PdfOptions::default())
         .map_err(|diags| anyhow::anyhow!("PDF generation failed:\n{}", fmt_diags(&world, &diags)))
@@ -272,19 +289,20 @@ pub fn compile_pdf(source: &str, root: &Path, template: &Template) -> Result<Vec
 
 #[cfg(test)]
 mod tests {
-    use super::{compile_doc, compile_pdf, Template};
+    use super::{compile_doc, compile_pdf, Access, Template};
 
     #[test]
     fn compile_doc_single_page() {
         let dir = tempfile::tempdir().unwrap();
-        let doc = compile_doc("= Bonjour", dir.path(), &Template::default()).unwrap();
+        let doc = compile_doc("= Bonjour", &Access::new(dir.path()), &Template::default()).unwrap();
         assert_eq!(doc.pages().len(), 1);
     }
 
     #[test]
     fn compile_error_is_located() {
         let dir = tempfile::tempdir().unwrap();
-        let err = compile_pdf("#let x = (", dir.path(), &Template::default()).unwrap_err();
+        let err =
+            compile_pdf("#let x = (", &Access::new(dir.path()), &Template::default()).unwrap_err();
         let msg = format!("{err:#}");
         assert!(
             msg.contains("input.typ"),
@@ -300,8 +318,12 @@ mod tests {
     #[test]
     fn compile_pdf_emits_pdf_bytes() {
         let dir = tempfile::tempdir().unwrap();
-        let bytes =
-            compile_pdf("= Bonjour\n\nMonde éàœ.", dir.path(), &Template::default()).unwrap();
+        let bytes = compile_pdf(
+            "= Bonjour\n\nMonde éàœ.",
+            &Access::new(dir.path()),
+            &Template::default(),
+        )
+        .unwrap();
         assert!(bytes.starts_with(b"%PDF-"), "not a PDF");
     }
 
@@ -312,7 +334,8 @@ mod tests {
         std::fs::write(&png, include_bytes!("../tests/fixtures/1x1.png")).unwrap();
         let path = crate::disk::virtual_path(&png.canonicalize().unwrap());
         let source = format!("#image(\"{path}\")");
-        let bytes = compile_pdf(&source, dir.path(), &Template::default()).expect("absolute image");
+        let bytes = compile_pdf(&source, &Access::new(dir.path()), &Template::default())
+            .expect("absolute image");
         assert!(bytes.starts_with(b"%PDF-"), "not a PDF");
     }
 }
