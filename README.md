@@ -147,6 +147,7 @@ page (`last-page.md`). No code is needed:
 | `page: { format, margins, background, background-landscape }` | Page: `a4`, `letter`, `legal`... `background` accepts a letterhead as a PDF or an image. |
 | `header`, `footer` | `left`, `center` and `right` areas, a `.typ` file, or `false`. |
 | `cover`, `last-page` | Cover and last page (see below). |
+| `choices` | Predefined choices offered to the documents (see below). |
 | `watermark` | Text across the pages, such as `DRAFT`. |
 | `labels` | Fixed texts (see [Language](#language)). |
 
@@ -175,7 +176,8 @@ header, footer, watermark, page background, cover and last page.
   tag names a standard field, becomes that field: `title`, `subtitle`, `author`,
   `organization`, `date` (also for a revision date), `created` or `confidential`.
   The confidentiality level and the subtitle of the model become default values
-  in `template.yaml`.
+  in `template.yaml`. A line is left out when the document gives none of its
+  fields.
 - **Drawings**: images and shapes attached to the header or footer go to the page
   background, at the same place.
 - **Editing**: settings are in `template.yaml`. The header, footer, cover and last
@@ -205,9 +207,40 @@ The last form puts text over a background. `align` combines `top`, `bottom`,
 
 Markdown texts, the header and the footer can hold fields: `$title$`, `$author$`,
 `$date$`, `$logo$`, `$page$`, `$pages$`, `$notice$` ("All rights reserved", translated),
-`$recipients$`, `$revisions$`, or any other key (`$client$` if the document sets `client`). A field that is not set
-gives a warning. Two fields have a fallback: `$created$` takes `date`, and
+`$recipients$`, `$revisions$`, or any other key (`$client$` if the document sets `client`).
+The usual fields (author, date, version...) can be missing; another one that is
+not set gives a warning, as it may be a typing error. Two fields have a fallback: `$created$` takes `date`, and
 `$version$` the version of the last entry of `revisions`.
+
+### Offer predefined choices
+
+A template can prepare choices for any setting: confidentiality levels,
+departments, kinds of document... Each choice has a name and the settings it
+brings, all written in `template.yaml`:
+
+```yaml
+level: A                     # default choice, optional
+choices:
+  level:
+    A: { level: Public }
+    B:
+      level: B - Internal    # text shown by $level$
+      confidential: "Property of $client$. Internal use only."
+    C:
+      level: C - Restricted
+      confidential: "Reserved for: $recipient-names$"
+      watermark: RESTRICTED
+footer: { left: $level$, right: $page$ }
+```
+
+A document picks one by its name, with `level: B`, and none with `level: false`.
+Its own settings take precedence over those of the choice. The texts can hold
+fields, and `$recipient-names$` lists the people of `recipients`.
+
+Nothing is mandatory: a template without `choices` works as before, and a value
+that is not in the list is used as a text, with a warning. Information needed by
+the chosen text but missing from the document gives a warning and stays visible
+in the PDF, as `[client]`.
 
 ### Going further with Typst
 

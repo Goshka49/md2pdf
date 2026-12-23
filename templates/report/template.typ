@@ -153,7 +153,7 @@
       if recipients.len() > 0 { recipients-table(color, labels, recipients) }
     } else if name == "revisions" {
       if revisions.len() > 0 { revisions-table(color, labels, setting("reference", none), revisions) }
-    } else if name == "author" { authors.join([, ]) } else if name == "organization" {
+    } else if name == "title" { title } else if name == "author" { authors.join([, ]) } else if name == "organization" {
       organization
     } else {
       // The version is the one of the last revision, and a new document is
@@ -162,7 +162,13 @@
         revisions.last().at("version", default: none)
       }
       let v = setting(name, fallback)
-      if type(v) in (str, content) { v } else if type(v) == array { v.map(x => [#x]).join([, ]) }
+      if type(v) in (str, content) {
+        // A text chosen in the template can hold these fields.
+        if name in ("created", "version") { v } else {
+          show regex("\\$(title|created|version)\\$"): field => value(field.text.trim("$"))
+          v
+        }
+      } else if type(v) == array { v.map(x => [#x]).join([, ]) }
     }
   }
   let with-fields(page-body) = {

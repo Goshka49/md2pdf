@@ -500,3 +500,18 @@ fn rules_keep_their_distance_from_the_text() {
     assert!(header.contains("bottom: 4pt"), "{header}");
     assert_eq!(pages(dir.path()).len(), 1);
 }
+
+#[test]
+fn lines_without_information_are_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let header = format!(
+        "<w:p><w:r><w:t>About </w:t></w:r>{}</w:p>",
+        control("Subtitle")
+    );
+    let model = word_with(dir.path(), BODY, "", &header);
+    import(dir.path(), &model);
+    assert!(!pages(dir.path()).concat().contains("About"));
+    let with_subtitle = pages_with(dir.path(), "subtitle: Ana\n").concat();
+    assert!(with_subtitle.contains("About"), "{with_subtitle}");
+    assert!(with_subtitle.contains("Ana"), "{with_subtitle}");
+}

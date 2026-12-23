@@ -923,6 +923,14 @@ impl Writer {
                 Block::Table(table) => self.table(table, &mut part),
                 _ => {}
             }
+            // A line about information that the document does not give is left out.
+            let text = plain(std::slice::from_ref(block));
+            let fields = crate::pages::fields(&text);
+            let always = |name: &&str| name == &"title" || crate::pages::COMPUTED.contains(name);
+            if !fields.is_empty() && !fields.iter().any(always) && !part.contains("image(") {
+                let names: Vec<String> = fields.iter().map(|name| quoted(name)).collect();
+                part = format!("#if-set(meta, {})[{}]\n", names.join(", "), part.trim_end());
+            }
             match parts.last_mut() {
                 // Empty lines are often used to place a text on the page.
                 Some((last, count)) if *last == part && part.ends_with("[~]\n") => *count += 1,

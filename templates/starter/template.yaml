@@ -29,6 +29,12 @@ footer:
   center: $title$ | $organization$
   right: $page$ / $pages$
 
+# Predefined choices, for any setting. A document picks one with `level: B`.
+# choices:
+#   level:
+#     A: { level: Public }
+#     B: { level: Internal, confidential: "Property of $organization$" }
+
 # Cover and last page. Either:
 #   cover: false                       none
 #   cover: cover.pdf                   full page from a PDF or an image

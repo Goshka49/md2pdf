@@ -60,6 +60,14 @@
   )
 }
 
+// Content shown when the document gives at least one of these fields.
+#let if-set(meta, ..names, body) = {
+  let set-in(key) = meta.at(key, default: none) not in (none, false, "", ())
+  if names.pos().any(name => (
+    set-in(name) or (name == "created" and set-in("date")) or (name == "version" and set-in("revisions"))
+  )) { body }
+}
+
 // The same lines several times.
 #let repeated(count, body) = for _ in range(count) { body }
 

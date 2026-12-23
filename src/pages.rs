@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 
+use crate::choices;
 use crate::convert::{convert, ConvertOptions};
 use crate::escape::escape_string;
 use crate::meta::{Metadata, Value};
@@ -18,7 +19,22 @@ use crate::meta::{Metadata, Value};
 const PAGES: [&str; 2] = ["cover", "last-page"];
 const BANDS: [&str; 2] = ["header", "footer"];
 /// `$name$` fields computed by the template.
-const COMPUTED: [&str; 5] = ["notice", "page", "pages", "recipients", "revisions"];
+pub const COMPUTED: [&str; 5] = ["notice", "page", "pages", "recipients", "revisions"];
+
+/// Usual fields: a document can do without them.
+const OPTIONAL: [&str; 11] = [
+    "author",
+    "confidential",
+    "contact",
+    "created",
+    "date",
+    "logo",
+    "organization",
+    "reference",
+    "subtitle",
+    "title",
+    "version",
+];
 
 /// Makes paths absolute, from the folder of the file that holds them, and
 /// expands `cover` and `last-page` to their full form.
@@ -57,6 +73,20 @@ pub fn resolve_paths(meta: &mut Metadata, dir: &Path) -> Result<()> {
                     }
                 }
             }
+            (choices::KEY, Value::Map(keys)) => {
+                for (_, options) in keys {
+                    let Value::Map(options) = options else {
+                        continue;
+                    };
+                    for (_, option) in options {
+                        if let Value::Map(map) = option {
+                            let mut option = Metadata(std::mem::take(map));
+                            resolve_paths(&mut option, dir).context(choices::KEY)?;
+                            *map = option.0;
+                        }
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -88,18 +118,17 @@ fn is_background(file: &str) -> bool {
 }
 
 /// Converts the content of the pages, header and footer to Typst. To be called
-/// once all settings are merged.
-pub fn render(meta: &mut Metadata, warnings: &mut Vec<String>) -> Result<()> {
+/// once all settings are merged. `optional` holds the fields, besides the usual
+/// ones, that can be missing.
+pub fn render(meta: &mut Metadata, optional: &[String], warnings: &mut Vec<String>) -> Result<()> {
     let known: Vec<String> = meta.0.iter().map(|(k, _)| k.clone()).collect();
     let set = |field: &str| known.iter().any(|k| k == field);
     let mut check = |text: &str, place: &str| {
         for field in fields(text) {
-            let deduced = match field {
-                "created" => set("date"),
-                "version" => set("revisions"),
-                _ => COMPUTED.contains(&field),
-            };
-            if !set(field) && !deduced {
+            let can_miss = COMPUTED.contains(&field)
+                || OPTIONAL.contains(&field)
+                || optional.iter().any(|name| name == field);
+            if !set(field) && !can_miss {
                 warnings.push(format!("{place}: field ${field}$ is not set"));
             }
         }
@@ -189,7 +218,7 @@ fn page_content(
 }
 
 /// Names of the `$name$` fields of a text.
-fn fields(text: &str) -> Vec<&str> {
+pub fn fields(text: &str) -> Vec<&str> {
     let parts: Vec<&str> = text.split('$').collect();
     let mut found = Vec::new();
     let mut i = 1;
@@ -228,7 +257,7 @@ mod tests {
             Value::Text("$titel$ $page$".to_string()),
         )]);
         let mut warnings = Vec::new();
-        render(&mut meta, &mut warnings).unwrap();
+        render(&mut meta, &[], &mut warnings).unwrap();
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("$titel$"));
     }

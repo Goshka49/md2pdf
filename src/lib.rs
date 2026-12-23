@@ -1,5 +1,6 @@
 //! md2pdf: Markdown to PDF conversion through Typst.
 
+pub mod choices;
 pub mod compile;
 pub mod convert;
 pub mod directives;
@@ -173,7 +174,8 @@ pub fn prepare(args: &Args) -> Result<Document> {
     meta.add_defaults(config);
     let (mut settings, template_dir) = template.settings()?;
     pages::resolve_paths(&mut settings, &template_dir).context(template::SETTINGS)?;
-    meta.add_defaults(settings);
+    let mut meta_warnings = Vec::new();
+    let optional = choices::apply(&mut meta, settings, &mut meta_warnings);
     if args.toc || args.no_toc {
         meta.set("toc", Value::Bool(args.toc));
     }
@@ -207,8 +209,7 @@ pub fn prepare(args: &Args) -> Result<Document> {
     if let (Some(title), None) = (&result.title, meta.get("title")) {
         meta.set("title", Value::Text(title.clone()));
     }
-    let mut meta_warnings = Vec::new();
-    pages::render(&mut meta, &mut meta_warnings)?;
+    pages::render(&mut meta, &optional, &mut meta_warnings)?;
     let meta = meta_to_typst(&meta, &opts, &mut meta_warnings);
     let build = |body: &str| assemble(&template, style.as_deref(), &lang, &meta, body);
 

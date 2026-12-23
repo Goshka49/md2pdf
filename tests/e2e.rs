@@ -777,3 +777,50 @@ fn title_is_shown_without_a_cover() {
     assert_eq!(styled[0].0, 30.0, "{styled:?}");
     assert!(styled[0].1.contains("#c5000b"), "{styled:?}");
 }
+
+#[test]
+fn choices_are_made_in_yaml_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let brand = dir.path().join("brand");
+    std::fs::create_dir(&brand).unwrap();
+    std::fs::write(
+        brand.join("template.yaml"),
+        "level: A\nfooter: { left: $level$, center: $legal$ }\nchoices:\n  level:\n    \
+         A: { level: Public }\n    \
+         B: { level: B - Internal, legal: \"$title$, property of $client$\" }\n",
+    )
+    .unwrap();
+    let brand = brand.to_str().unwrap();
+    let text = |header: &str| {
+        let md = format!("---\n{header}lang: en\n---\n# Plan\n\nText.\n");
+        let out = text_of(dir.path(), &md, &["-t", brand]);
+        let input = dir.path().join("doc.md");
+        let argv = ["md2pdf", input.to_str().unwrap(), "-t", brand];
+        (prepare(&Args::parse_from(argv)).unwrap().warnings, out)
+    };
+    let (warnings, out) = text("");
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(out.contains("Public"), "{out}");
+    let (warnings, out) = text("level: B\nclient: Acme\n");
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(out.contains("B - Internal"), "{out}");
+    assert!(out.contains("property of Acme"), "{out}");
+    let (warnings, out) = text("level: false\n");
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(!out.contains("Public"), "{out}");
+}
+
+#[test]
+fn nothing_is_required_from_a_document() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.md");
+    std::fs::write(&path, "Only a text.\n").unwrap();
+    let starter = dir.path().join("starter");
+    md2pdf::template::Template::create(&starter).unwrap();
+    for template in ["default", "report", starter.to_str().unwrap()] {
+        let argv = ["md2pdf", path.to_str().unwrap(), "-t", template];
+        let doc = prepare(&Args::parse_from(argv)).unwrap();
+        assert!(doc.warnings.is_empty(), "{template}: {:?}", doc.warnings);
+        compile_doc(&doc.source, &doc.base_dir, &doc.template).unwrap();
+    }
+}

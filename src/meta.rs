@@ -44,6 +44,11 @@ impl Metadata {
         }
     }
 
+    pub fn remove(&mut self, key: &str) -> Option<Value> {
+        let index = self.0.iter().position(|(k, _)| k == key)?;
+        Some(self.0.remove(index).1)
+    }
+
     /// Fills in missing keys from `defaults`, including inside groups (`page`,
     /// `footer`…).
     pub fn add_defaults(&mut self, defaults: Metadata) {
