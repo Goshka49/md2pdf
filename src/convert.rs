@@ -1140,7 +1140,7 @@ impl<'a, 'e> TypstWriter<'a> {
         self.out.push_str(&match self.table_caption.take() {
             None => format!("#block(breakable: {breakable})[#{table}]"),
             Some(caption) => format!(
-                "#[\n#show figure: set block(breakable: {breakable})\n#figure({table}, \
+                "#[\n#show figure: set block(breakable: {breakable})\n#figure(block({table}), \
                  kind: table, supplement: [Tableau], caption: [{caption}])\n]"
             ),
         });
