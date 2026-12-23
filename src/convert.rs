@@ -36,6 +36,7 @@ pub fn convert(markdown: &str, opts: &ConvertOptions) -> ConvertResult {
     md_opts.insert(Options::ENABLE_TABLES);
     md_opts.insert(Options::ENABLE_FOOTNOTES);
     md_opts.insert(Options::ENABLE_TASKLISTS);
+    md_opts.insert(Options::ENABLE_STRIKETHROUGH);
 
     let events: Vec<Event> = Parser::new_ext(markdown, md_opts).collect();
     let mut warnings: Vec<String> = Vec::new();
@@ -252,7 +253,7 @@ impl<'a, 'e> TypstWriter<'a> {
             }
             Event::Start(Tag::List(start)) => {
                 self.sep();
-                self.list(it, start.is_some(), 0);
+                self.list(it, start, 0);
                 self.pending_sep = true;
             }
             Event::Start(Tag::BlockQuote(_)) => {
@@ -312,28 +313,71 @@ impl<'a, 'e> TypstWriter<'a> {
         }
     }
 
-    /// Liste (à puces ou ordonnée). Consomme jusqu'à End(List) inclus.
-    fn list(&mut self, it: &mut Iter<'e>, ordered: bool, indent: usize) {
-        let mut first = true;
-        loop {
-            match it.next() {
-                Some(Event::Start(Tag::Item)) => {
-                    let need_nl = if first {
-                        !self.out.is_empty() && !self.out.ends_with('\n')
-                    } else {
-                        true
-                    };
-                    if need_nl {
-                        self.out.push('\n');
+    /// Liste (à puces ou numérotée). Consomme jusqu'à End(List) inclus.
+    /// Pour une numérotation de départ ≠ 1, émet `#enum(start: N)[ ... ][ ... ]`
+    /// (un bloc par item) : la syntaxe de liste Typst ne permet pas de choisir
+    /// le départ ; les autres listes restent rendues en flux.
+    fn list(&mut self, it: &mut Iter<'e>, start: Option<u64>, indent: usize) {
+        match start {
+            Some(n) if n != 1 => {
+                let mut items: Vec<String> = Vec::new();
+                loop {
+                    match it.next() {
+                        Some(Event::Start(Tag::Item)) => {
+                            // Rend l'item dans un tampon, puis le remet dans
+                            // `items` : permet de regrouper les items pour
+                            // `#enum` (un bloc de contenu par item).
+                            let mut buf = String::new();
+                            std::mem::swap(&mut buf, &mut self.out);
+                            self.out.push_str(&" ".repeat(indent));
+                            self.out.push_str("+ ");
+                            self.item(it, indent);
+                            let markup = std::mem::take(&mut self.out);
+                            self.out = buf;
+                            items.push(markup);
+                        }
+                        Some(Event::End(TagEnd::List(_))) | None => break,
+                        Some(_) => {}
                     }
-                    first = false;
-                    self.out.push_str(&" ".repeat(indent));
-                    self.out.push(if ordered { '+' } else { '-' });
-                    self.out.push(' ');
-                    self.item(it, indent);
                 }
-                Some(Event::End(TagEnd::List(_))) | None => break,
-                Some(_) => {}
+                let mut rendered = format!("#enum(start: {n})[");
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 {
+                        rendered.push_str("][");
+                    }
+                    let clean = item
+                        .trim_start_matches(' ')
+                        .strip_prefix("+ ")
+                        .unwrap_or(item.trim());
+                    rendered.push_str(clean.trim());
+                }
+                rendered.push(']');
+                self.out.push_str(&rendered);
+            }
+            _ => {
+                let ordered = start.is_some();
+                let mut first = true;
+                loop {
+                    match it.next() {
+                        Some(Event::Start(Tag::Item)) => {
+                            let need_nl = if first {
+                                !self.out.is_empty() && !self.out.ends_with('\n')
+                            } else {
+                                true
+                            };
+                            if need_nl {
+                                self.out.push('\n');
+                            }
+                            first = false;
+                            self.out.push_str(&" ".repeat(indent));
+                            self.out.push(if ordered { '+' } else { '-' });
+                            self.out.push(' ');
+                            self.item(it, indent);
+                        }
+                        Some(Event::End(TagEnd::List(_))) | None => break,
+                        Some(_) => {}
+                    }
+                }
             }
         }
     }
@@ -354,9 +398,8 @@ impl<'a, 'e> TypstWriter<'a> {
                     break;
                 }
                 Some(Event::Start(Tag::List(start))) => {
-                    let ordered = start.is_some();
                     it.next();
-                    self.list(it, ordered, indent + 2);
+                    self.list(it, start, indent + 2);
                 }
                 Some(Event::Start(Tag::Paragraph)) => {
                     it.next();
@@ -449,8 +492,10 @@ impl<'a, 'e> TypstWriter<'a> {
                 self.out.push('_');
             }
             Some(Event::Start(Tag::Strikethrough)) => {
+                self.out.push_str("#strike[");
                 self.inline(it);
                 it.next(); // End(Strikethrough)
+                self.out.push(']');
             }
             Some(Event::Start(Tag::Link { dest_url, .. })) => {
                 self.out.push_str("#link(\"");
@@ -574,16 +619,16 @@ impl<'a, 'e> TypstWriter<'a> {
 
     /// Table GFM → table Typst insécable. Consomme jusqu'à End(Table).
     fn table(&mut self, it: &mut Iter<'e>) {
-        let mut rows: Vec<Vec<String>> = Vec::new();
+        let mut rows: Vec<Vec<(String, usize)>> = Vec::new();
         loop {
             match it.next() {
                 Some(Event::Start(Tag::TableHead)) | Some(Event::Start(Tag::TableRow)) => {
-                    let mut cells = Vec::new();
+                    let mut cells: Vec<(String, usize)> = Vec::new();
                     loop {
                         match it.next() {
                             Some(Event::Start(Tag::TableCell)) => {
-                                let cell = self.cell(it);
-                                cells.push(cell);
+                                let (cell, width) = self.cell(it);
+                                cells.push((cell, width));
                             }
                             Some(Event::End(TagEnd::TableHead))
                             | Some(Event::End(TagEnd::TableRow)) => break,
@@ -606,11 +651,12 @@ impl<'a, 'e> TypstWriter<'a> {
                 Some(_) => {}
             }
         }
-        // Décision paysage : largeur max de cellule rendue.
+        // Décision paysage : largeur visible max (URL de lien et images
+        // exclus : un lien court avec une longue URL ne force pas le paysage).
         let max_cell = rows
             .iter()
             .flat_map(|r| r.iter())
-            .map(|c| c.chars().count())
+            .map(|(_, width)| *width)
             .max()
             .unwrap_or(0);
         if max_cell > self.opts.landscape_threshold {
@@ -622,27 +668,37 @@ impl<'a, 'e> TypstWriter<'a> {
     }
 
     /// Contenu d'une cellule (inline). Consomme End(TableCell).
-    fn cell(&mut self, it: &mut Iter<'e>) -> String {
-        let saved = std::mem::take(&mut self.out);
+    /// Retourne le markup Typst et sa largeur visible (en caractères).
+    fn cell(&mut self, it: &mut Iter<'e>) -> (String, usize) {
+        let mut events: Vec<Event<'e>> = Vec::new();
         loop {
-            let peeked = it.peek().cloned();
-            match peeked {
-                Some(Event::End(TagEnd::TableCell)) | None => {
+            match it.peek() {
+                None | Some(Event::End(TagEnd::TableCell)) | Some(Event::End(_)) => {
                     it.next();
                     break;
                 }
-                Some(Event::End(_)) => {
-                    it.next();
-                    break;
-                }
-                _ => self.inline_step(it),
+                Some(_ev) => events.push(it.next().expect("événement juste consommé")),
             }
         }
-        std::mem::replace(&mut self.out, saved)
+        let width = visible_len(&events);
+        let saved = std::mem::take(&mut self.out);
+        let mut sub: Iter<'e> = events.into_iter().peekable();
+        loop {
+            match sub.peek() {
+                None => break,
+                Some(Event::End(_)) => {
+                    sub.next();
+                    break;
+                }
+                Some(_) => self.inline_step(&mut sub),
+            }
+        }
+        let markup = std::mem::replace(&mut self.out, saved);
+        (markup, width)
     }
 
     /// Émet la table Typst (ou rien si vide).
-    fn emit_table(&mut self, rows: &[Vec<String>]) {
+    fn emit_table(&mut self, rows: &[Vec<(String, usize)>]) {
         if rows.is_empty() || rows[0].is_empty() {
             return;
         }
@@ -654,7 +710,7 @@ impl<'a, 'e> TypstWriter<'a> {
         self.out.push_str("#block(breakable: false)[#table(\n");
         self.out.push_str(&format!("  columns: {ncols},\n"));
         for (i, row) in rows.iter().enumerate() {
-            let rendered: Vec<String> = row.iter().map(|c| format!("[{c}]")).collect();
+            let rendered: Vec<String> = row.iter().map(|(cell, _)| format!("[{cell}]")).collect();
             if i == 0 {
                 self.out
                     .push_str(&format!("  table.header({}),\n", rendered.join(", ")));
@@ -665,6 +721,61 @@ impl<'a, 'e> TypstWriter<'a> {
         self.out.push_str(")]");
         self.pending_sep = true;
     }
+}
+
+/// Longueur visible (caractères) d'un fragment inline, sans les URL des liens
+/// ni le contenu des images (ce ne sont pas de la largeur de texte utile).
+fn visible_len(events: &[Event]) -> usize {
+    fn walk(events: &[Event], i: &mut usize, depth: usize) -> usize {
+        let mut n = 0;
+        while *i < events.len() {
+            match &events[*i] {
+                Event::Start(Tag::Strong)
+                | Event::Start(Tag::Emphasis)
+                | Event::Start(Tag::Strikethrough)
+                | Event::Start(Tag::Link { .. }) => {
+                    *i += 1;
+                    n += walk(events, i, depth + 1);
+                }
+                Event::Start(Tag::Image { .. }) => {
+                    // Image : ni l'URL ni l'alternative ne comptent.
+                    let mut d = 1usize;
+                    *i += 1;
+                    while *i < events.len() && d > 0 {
+                        match &events[*i] {
+                            Event::Start(Tag::Image { .. }) => d += 1,
+                            Event::End(TagEnd::Image) => d -= 1,
+                            _ => {}
+                        }
+                        *i += 1;
+                    }
+                }
+                Event::Text(t) => {
+                    n += t.chars().count();
+                    *i += 1;
+                }
+                Event::Code(c) => {
+                    n += c.chars().count();
+                    *i += 1;
+                }
+                Event::InlineMath(t) | Event::DisplayMath(t) => {
+                    n += t.chars().count();
+                    *i += 1;
+                }
+                Event::End(_) => {
+                    if depth > 0 {
+                        *i += 1;
+                        return n;
+                    }
+                    *i += 1;
+                }
+                _ => *i += 1,
+            }
+        }
+        n
+    }
+    let mut i = 0;
+    walk(events, &mut i, 0)
 }
 
 /// Délimiteur raw (backticks) plus long que toute séquence du contenu.
@@ -970,5 +1081,101 @@ mod tests {
         // `]` doit être échappé : il fermerait un bloc de contenu [#quote[...]]/lien.
         let r = conv("crochet ] fermé");
         assert_eq!(r.body, "crochet \\] fermé\n");
+    }
+
+    #[test]
+    fn strikethrough_renders_strike() {
+        let r = conv("un ~barré~ et **gras**");
+        assert!(r.body.contains("#strike[barré]"), "corps : {}", r.body);
+    }
+
+    #[test]
+    fn ordered_list_with_start_uses_enum() {
+        let r = conv("3. un\n4. deux\n");
+        assert!(r.body.contains("#enum(start: 3)"), "corps : {}", r.body);
+        assert!(
+            r.body.contains("un") && r.body.contains("deux"),
+            "corps : {}",
+            r.body
+        );
+        let r1 = conv("1. un\n2. deux\n");
+        assert!(!r1.body.contains("#enum"), "liste 1..2 : {}", r1.body);
+        assert!(r1.body.contains("+ "), "corps : {}", r1.body);
+    }
+
+    #[test]
+    fn table_with_long_url_stays_portrait() {
+        let md = "| Doc | Lien |\n|---|---|\n| voir | [exemple](https://example.com/a/very/long/path/to/a/resource/page.html) |\n";
+        let r = conv(md);
+        assert!(
+            !r.body.contains("#page(flipped: true)"),
+            "paysage inutile (URL longue, texte court) : {}",
+            r.body
+        );
+        assert!(r.body.contains("[exemple]"), "corps : {}", r.body);
+    }
+
+    #[test]
+    fn wide_table_still_landscape() {
+        let md = format!("| A |\n|---|\n| {} |\n", "x".repeat(120));
+        let r = conv(&md);
+        assert!(
+            r.body.contains("#page(flipped: true)"),
+            "corps : {}",
+            r.body
+        );
+    }
+
+    #[test]
+    fn wide_narrow_wide_switches_twice() {
+        let md = format!(
+            "```\n{}\n```\n\ntexte\n\n```\n{}\n```\n",
+            "y".repeat(100),
+            "z".repeat(100)
+        );
+        let r = conv(&md);
+        assert_eq!(
+            r.body.matches("#page(flipped: true)[").count(),
+            2,
+            "corps : {}",
+            r.body
+        );
+        assert!(r.body.trim_end().ends_with(']'), "corps : {}", r.body);
+    }
+
+    #[test]
+    fn trailing_wide_block_is_closed() {
+        let md = format!("texte\n\n```\n{}\n```\n", "q".repeat(120));
+        let r = conv(&md);
+        assert_eq!(
+            r.body.matches("#page(flipped: true)[").count(),
+            1,
+            "corps : {}",
+            r.body
+        );
+        assert!(r.body.trim_end().ends_with(']'), "corps : {}", r.body);
+    }
+
+    #[test]
+    fn table_cell_with_backticks_renders_raw_inline() {
+        let r = conv("| `code` | x |\n|---|---|\n| 1 | 2 |\n");
+        assert!(r.body.contains("`code`"), "corps : {}", r.body);
+        assert!(r.body.contains("columns: 2"), "corps : {}", r.body);
+    }
+
+    #[test]
+    fn absolute_image_path_is_referenced() {
+        let base = std::env::temp_dir().join("md2pdf-conv-abs-img");
+        fs::create_dir_all(&base).unwrap();
+        let abs = base.join("abs.png");
+        fs::write(&abs, b"dummy").unwrap();
+        let opts = ConvertOptions {
+            landscape_threshold: 90,
+            base_dir: PathBuf::from("/nonexistent"),
+        };
+        let r = convert(&format!("![alt]({})", abs.display()), &opts);
+        assert!(r.body.contains("#image("), "corps : {}", r.body);
+        assert!(!r.body.contains("image introuvable"), "corps : {}", r.body);
+        assert!(r.warnings.is_empty(), "warnings : {:?}", r.warnings);
     }
 }

@@ -48,7 +48,17 @@ impl MdWorld {
 
     /// Chemin réel du fichier virtuel, relatif à la racine du document.
     fn path_for(&self, id: FileId) -> Option<std::path::PathBuf> {
-        id.get().vpath().realize(&self.root).ok()
+        let vpath = id.get().vpath();
+        // Chemin absolu (ex. image /tmp/x.png) : le conserver tel quel,
+        // sinon le faire revenir sous la racine du projet.
+        let raw = vpath.get_with_slash();
+        if raw.starts_with('/') {
+            let abs = std::path::PathBuf::from(raw);
+            if abs.exists() {
+                return Some(abs);
+            }
+        }
+        vpath.realize(&self.root).ok()
     }
 }
 
@@ -219,6 +229,16 @@ mod tests {
     fn compile_pdf_emits_pdf_bytes() {
         let dir = tempfile::tempdir().unwrap();
         let bytes = compile_pdf("= Bonjour\n\nMonde éàœ.", dir.path()).unwrap();
+        assert!(bytes.starts_with(b"%PDF-"), "pas de magic PDF");
+    }
+
+    #[test]
+    fn absolute_image_path_compiles() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("abs.png");
+        std::fs::write(&png, include_bytes!("../tests/fixtures/1x1.png")).unwrap();
+        let source = format!("#image(\"{}\")", png.display());
+        let bytes = compile_pdf(&source, dir.path()).expect("image absolue");
         assert!(bytes.starts_with(b"%PDF-"), "pas de magic PDF");
     }
 }

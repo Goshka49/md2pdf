@@ -16,6 +16,7 @@ fn test_args(input: &Path, output: &Path, style: Option<&Path>) -> Args {
         output: Some(output.to_path_buf()),
         style: style.map(|p| p.to_path_buf()),
         landscape_threshold: 90,
+        dry_run: false,
     }
 }
 
@@ -249,5 +250,125 @@ fn custom_style_replaces_default_and_derives_landscape() {
             .any(|(w, h)| (w - landscape_w).abs() < 1.0 && h < w),
         "aucune page paysage dérivée de 210mm : {:?}",
         pages
+    );
+}
+
+#[test]
+fn quasi_empty_inputs_produce_single_page_pdf() {
+    for (name, md) in [
+        ("empty", ""),
+        ("blank", "\n\n   \n"),
+        ("heading", "# T\n"),
+        ("rule", "---\n"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join(format!("{name}.md"));
+        let output = dir.path().join(format!("{name}.pdf"));
+        std::fs::write(&input, md).unwrap();
+
+        run(test_args(&input, &output, None)).unwrap();
+        assert!(
+            std::fs::read(&output).unwrap().starts_with(b"%PDF-"),
+            "{name} : pas de PDF"
+        );
+
+        let opts = ConvertOptions {
+            landscape_threshold: 90,
+            base_dir: dir.path().to_path_buf(),
+        };
+        let result = convert(md, &opts);
+        let pages = page_sizes(&assemble(DEFAULT_STYLE, &result.body), dir.path());
+        assert_eq!(pages.len(), 1, "{name} : {} pages", pages.len());
+    }
+}
+
+#[test]
+fn accents_and_missing_image_still_produce_pdf() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("accents.md");
+    let output = dir.path().join("accents.pdf");
+    std::fs::write(&input, "Café naïve : éàœ — ![absente](rien.png)\n").unwrap();
+
+    run(test_args(&input, &output, None)).unwrap();
+    assert!(
+        std::fs::read(&output).unwrap().starts_with(b"%PDF-"),
+        "PDF invalide avec accents + image manquante"
+    );
+}
+
+#[test]
+fn wide_narrow_wide_switches_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("switch.md");
+    let output = dir.path().join("switch.pdf");
+    let md = format!(
+        "```\n{}\n```\n\ntexte\n\n```\n{}\n```\n",
+        "y".repeat(100),
+        "z".repeat(100)
+    );
+    std::fs::write(&input, &md).unwrap();
+
+    run(test_args(&input, &output, None)).unwrap();
+    assert!(std::fs::read(&output).unwrap().starts_with(b"%PDF-"));
+
+    let opts = ConvertOptions {
+        landscape_threshold: 90,
+        base_dir: dir.path().to_path_buf(),
+    };
+    let result = convert(&md, &opts);
+    let pages = page_sizes(&assemble(DEFAULT_STYLE, &result.body), dir.path());
+    assert_eq!(pages.len(), 3, "pages : {:?}", pages);
+    assert!(pages[0].0 > pages[0].1, "page 0 paysage : {:?}", pages[0]);
+    assert!(pages[1].0 < pages[1].1, "page 1 portrait : {:?}", pages[1]);
+    assert!(pages[2].0 > pages[2].1, "page 2 paysage : {:?}", pages[2]);
+}
+
+#[test]
+fn trailing_wide_block_leaves_last_page_landscape() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("trailing.md");
+    let output = dir.path().join("trailing.pdf");
+    let md = format!("texte\n\n```\n{}\n```\n", "q".repeat(100));
+    std::fs::write(&input, &md).unwrap();
+
+    run(test_args(&input, &output, None)).unwrap();
+    assert!(std::fs::read(&output).unwrap().starts_with(b"%PDF-"));
+
+    let opts = ConvertOptions {
+        landscape_threshold: 90,
+        base_dir: dir.path().to_path_buf(),
+    };
+    let result = convert(&md, &opts);
+    let pages = page_sizes(&assemble(DEFAULT_STYLE, &result.body), dir.path());
+    let last = pages.last().unwrap();
+    assert!(
+        last.0 > last.1,
+        "dernière page pas en paysage (bloc large final) : {:?}",
+        pages
+    );
+}
+
+#[test]
+fn ordered_list_with_start_produces_pdf() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("ordered.md");
+    let output = dir.path().join("ordered.pdf");
+    std::fs::write(&input, "3. un\n4. deux\n\n   - imbriqué\n").unwrap();
+
+    run(test_args(&input, &output, None)).unwrap();
+    assert!(
+        std::fs::read(&output).unwrap().starts_with(b"%PDF-"),
+        "PDF invalide avec liste ordonnée à partir de 3"
+    );
+
+    let opts = ConvertOptions {
+        landscape_threshold: 90,
+        base_dir: dir.path().to_path_buf(),
+    };
+    let result = convert("# T\n\n3. un\n4. deux\n", &opts);
+    assert!(
+        result.body.contains("#enum(start: 3)"),
+        "départ de liste non appliqué : {}",
+        result.body
     );
 }
