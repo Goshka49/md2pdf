@@ -124,6 +124,7 @@ for target in "${targets[@]}"; do
   case "$target" in *windows*) binary=md2pdf.exe ;; esac
   install -m 755 "$target_dir/$target/release/$binary" "$staging/$name/"
   install -m 644 README.md "$staging/$name/"
+  install -m 644 LICENSE "$staging/$name/"
   install -m 644 templates/report/fonts/LICENSE.txt "$staging/$name/LICENSE-IBM-Plex.txt"
   install -m 644 "$assets_notice" "$staging/$name/LICENSE-typst-assets.txt"
   find "$staging/$name" -exec touch -d "@$epoch" {} +

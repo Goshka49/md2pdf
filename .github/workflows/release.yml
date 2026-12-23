@@ -1,24 +1,24 @@
 name: Release
 
-# A tag v* publishes a release. A manual run only builds the archives and stores
-# them as an artifact of the run.
+# Every run builds the archives and stores them as an artifact of the run. Only a
+# tag v* publishes them as a release.
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: always
 
 jobs:
-  release:
+  build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -33,7 +33,7 @@ jobs:
             exit 1
           fi
 
-      - name: Install tools and Rust
+      - name: Install Rust
         run: bash scripts/setup-ci.sh
 
       - name: Tests
@@ -44,20 +44,44 @@ jobs:
       - name: Build the archives
         run: bash scripts/build-release.sh
 
-      - name: Publish the release
-        if: github.event_name == 'push'
-        env:
-          GITHUB_SERVER_URL: ${{ github.server_url }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          GITHUB_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-        run: bash scripts/publish-release.sh "$TAG" dist/md2pdf-* dist/SHA256SUMS
-
-      # Version 3 on purpose: version 4 and later refuse to run on this server.
+      # Overwriting lets the whole workflow run again.
       - name: Store the archives
-        if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v3
+        uses: actions/upload-artifact@v7
         with:
           name: md2pdf
           path: dist/
           if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  # A separate job, so that the build never has a token that can write.
+  publish:
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Get the archives
+        uses: actions/download-artifact@v8
+        with:
+          name: md2pdf
+          path: dist/
+
+      # The release stays a draft until all its files are there. This can run
+      # again: an existing release is kept and its files are replaced.
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ! gh release view "$TAG"; then
+            # A tag such as v1.0.0-rc.1 gives a pre-release.
+            prerelease=false
+            case "$TAG" in *-*) prerelease=true ;; esac
+            gh release create "$TAG" --verify-tag --draft --prerelease="$prerelease" \
+              --title "$TAG" --notes ""
+          fi
+          gh release upload "$TAG" dist/md2pdf-* dist/SHA256SUMS --clobber
+          gh release edit "$TAG" --draft=false

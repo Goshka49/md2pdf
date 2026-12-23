@@ -8,7 +8,7 @@
 // To go further, a template.typ can build on this one:
 //
 //   #import "/@templates/report/template.typ": report
-//   #let template(meta, body) = report(meta, body, color: rgb("#c5000b"))
+//   #let template(meta, body) = report(meta, body, color: rgb("#1f5fa8"))
 
 #let navy-blue = rgb("#1a365d")
 

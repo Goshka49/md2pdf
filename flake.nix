@@ -43,6 +43,7 @@
           meta = {
             description = "Markdown to PDF converter with an embedded Typst engine";
             homepage = "https://github.com/Goshka49/md2pdf";
+            license = lib.licenses.mit;
             mainProgram = "md2pdf";
             platforms = systems;
           };

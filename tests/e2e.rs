@@ -773,9 +773,9 @@ fn title_is_shown_without_a_cover() {
     let default = title("cover: false");
     assert_eq!(default[0].0, 19.0, "{default:?}");
     let styled =
-        title("cover: false\ntitle-style: { size: 30pt, color: \"#c5000b\", bold: false }");
+        title("cover: false\ntitle-style: { size: 30pt, color: \"#1f5fa8\", bold: false }");
     assert_eq!(styled[0].0, 30.0, "{styled:?}");
-    assert!(styled[0].1.contains("#c5000b"), "{styled:?}");
+    assert!(styled[0].1.contains("#1f5fa8"), "{styled:?}");
 }
 
 #[test]

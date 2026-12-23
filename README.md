@@ -54,13 +54,13 @@ On Linux and on Macs with an Apple chip, with flakes enabled:
 
 ```bash
 # try it without installing
-nix run git+https://github.com/Goshka49/md2pdf.git -- input.md
+nix run github:Goshka49/md2pdf -- input.md
 # install it
-nix profile install git+https://github.com/Goshka49/md2pdf.git
+nix profile install github:Goshka49/md2pdf
 ```
 
 In a NixOS or Home Manager flake, add the input
-`md2pdf.url = "git+https://github.com/Goshka49/md2pdf.git"` and the package
+`md2pdf.url = "github:Goshka49/md2pdf"` and the package
 `md2pdf.packages.${system}.default`. The first installation compiles the program.
 
 ### From source
@@ -324,7 +324,7 @@ A folder can hold a `template.typ` that defines `template(meta, body)`, where
 
 ```typst
 #import "/@templates/report/template.typ": report
-#let template(meta, body) = report(meta, body, color: rgb("#c5000b"))
+#let template(meta, body) = report(meta, body, color: rgb("#1f5fa8"))
 ```
 
 ## Style (`--style`)
@@ -415,3 +415,10 @@ build them by hand on Linux x86_64: `scripts/build-release.sh`.
 - `assets/style.typ`: default style, identical to `examples/style.typ`.
 - `templates/`: built-in templates. `report` uses the IBM Plex Sans font (OFL
   license, see `templates/report/fonts/LICENSE.txt`).
+
+## License
+
+md2pdf is released under the MIT license, see [`LICENSE`](LICENSE). The embedded
+IBM Plex Sans fonts are under the OFL, see
+[`templates/report/fonts/LICENSE.txt`](templates/report/fonts/LICENSE.txt). The
+release archives also carry the licenses of the embedded fonts.

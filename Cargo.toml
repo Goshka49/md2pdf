@@ -2,6 +2,9 @@
 name = "md2pdf"
 version = "0.1.0"
 edition = "2021"
+description = "Markdown to PDF converter with an embedded Typst engine"
+license = "MIT"
+repository = "https://github.com/Goshka49/md2pdf"
 
 [dependencies]
 anyhow = "1"
