@@ -29,6 +29,14 @@ pub fn default_output(input: &Path) -> PathBuf {
     input.with_extension("pdf")
 }
 
+/// Style Typst par défaut (contrat `--style` : remplacement complet).
+pub const DEFAULT_STYLE: &str = include_str!("../assets/style.typ");
+
+/// Assemble le préambule de style et le corps converti.
+pub fn assemble(style: &str, body: &str) -> String {
+    format!("{style}\n\n{body}\n")
+}
+
 /// Point d'entrée fonctionnel (séparé de `main` pour les tests).
 pub fn run(args: Args) -> Result<()> {
     if !args.input.exists() {
@@ -40,4 +48,28 @@ pub fn run(args: Args) -> Result<()> {
     std::fs::read_to_string(&args.input)
         .with_context(|| format!("impossible de lire {}", args.input.display()))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn assemble_style_and_body() {
+        assert_eq!(assemble("A", "B"), "A\n\nB\n");
+    }
+
+    #[test]
+    fn default_style_has_required_rules() {
+        assert!(DEFAULT_STYLE.contains("#set page("));
+        assert!(DEFAULT_STYLE.contains("#set text("));
+        assert!(DEFAULT_STYLE.contains("#show heading"));
+    }
+
+    #[test]
+    fn example_style_matches_default() {
+        let example = std::fs::read_to_string("examples/style.typ").unwrap();
+        let asset = std::fs::read_to_string("assets/style.typ").unwrap();
+        assert_eq!(example, asset);
+    }
 }
