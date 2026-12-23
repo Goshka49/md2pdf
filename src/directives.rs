@@ -1,20 +1,20 @@
-//! Repères de mise en page, écrits en commentaires HTML.
+//! Layout markers, written as HTML comments.
 //!
-//! `<!-- saut-de-page -->`, `<!-- paysage -->` … `<!-- /paysage -->` et
-//! `<!-- portrait -->` … `<!-- /portrait -->`. Un commentaire est invisible
-//! dans les autres outils (forge Git, éditeurs) : le document y reste propre.
+//! `<!-- page-break -->`, `<!-- landscape -->` … `<!-- /landscape -->` and
+//! `<!-- portrait -->` … `<!-- /portrait -->`. A comment is invisible in other
+//! tools (Git hosting, editors), so the document stays clean there.
 
-/// Orientation imposée à une partie du document.
+/// Orientation forced on part of the document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Zone {
-    Paysage,
+    Landscape,
     Portrait,
 }
 
 impl Zone {
     pub fn name(self) -> &'static str {
         match self {
-            Zone::Paysage => "paysage",
+            Zone::Landscape => "landscape",
             Zone::Portrait => "portrait",
         }
     }
@@ -27,7 +27,7 @@ pub enum Directive {
     PageBreak,
 }
 
-/// Reconnaît un repère. Tout autre commentaire retourne `None`.
+/// Recognizes a marker. Any other comment returns `None`.
 pub fn parse(html: &str) -> Option<Directive> {
     let name = html
         .trim()
@@ -36,9 +36,9 @@ pub fn parse(html: &str) -> Option<Directive> {
         .trim()
         .to_lowercase();
     match name.as_str() {
-        "saut-de-page" => Some(Directive::PageBreak),
-        "paysage" => Some(Directive::Open(Zone::Paysage)),
-        "/paysage" => Some(Directive::Close(Zone::Paysage)),
+        "page-break" => Some(Directive::PageBreak),
+        "landscape" => Some(Directive::Open(Zone::Landscape)),
+        "/landscape" => Some(Directive::Close(Zone::Landscape)),
         "portrait" => Some(Directive::Open(Zone::Portrait)),
         "/portrait" => Some(Directive::Close(Zone::Portrait)),
         _ => None,
@@ -52,19 +52,19 @@ mod tests {
     #[test]
     fn markers_are_recognized() {
         assert_eq!(
-            parse("<!-- paysage -->\n"),
-            Some(Directive::Open(Zone::Paysage))
+            parse("<!-- landscape -->\n"),
+            Some(Directive::Open(Zone::Landscape))
         );
         assert_eq!(
             parse("<!--/Portrait-->"),
             Some(Directive::Close(Zone::Portrait))
         );
-        assert_eq!(parse("<!-- saut-de-page -->"), Some(Directive::PageBreak));
+        assert_eq!(parse("<!-- page-break -->"), Some(Directive::PageBreak));
     }
 
     #[test]
     fn other_comments_are_not_markers() {
-        assert_eq!(parse("<!-- à revoir : paysage -->"), None);
+        assert_eq!(parse("<!-- to review: landscape -->"), None);
         assert_eq!(parse("<div>"), None);
     }
 }

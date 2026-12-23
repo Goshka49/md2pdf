@@ -1,4 +1,4 @@
-//! Compilation d'un source Typst en PDF via les crates typst / typst-pdf / typst-kit.
+//! Compiles Typst source to PDF with the typst, typst-pdf and typst-kit crates.
 
 use std::borrow::Cow;
 use std::path::Path;
@@ -16,10 +16,9 @@ use typst_pdf::{pdf, PdfOptions};
 
 use crate::template::{embedded_fonts, Template};
 
-/// Monde Typst minimal : un seul fichier source principal (`main.typ`) plus
-/// le système de fichiers local pour les images/inclus, et les polices
-/// embarquées + système. Les diagnostics sont localisés en relisant les fichiers
-/// (principal ou inclus) à la volée.
+/// Minimal Typst world: one main source file (`main.typ`), the local file
+/// system for images and includes, and embedded and system fonts. Files are
+/// read again on demand to locate diagnostics.
 struct MdWorld {
     source: String,
     root: std::path::PathBuf,
@@ -31,7 +30,7 @@ struct MdWorld {
 impl MdWorld {
     fn new(source: String, root: &Path, template: &Template) -> Self {
         let mut fonts = FontStore::new();
-        // Les polices du template passent avant celles du système.
+        // Template fonts come before system fonts.
         if let Some(dir) = template.font_dir() {
             fonts.extend(scan(&dir));
         }
@@ -52,7 +51,7 @@ impl MdWorld {
         }
     }
 
-    /// Identifiant du fichier source principal.
+    /// Identifier of the main source file.
     fn main_id() -> FileId {
         RootedPath::new(
             VirtualRoot::Project,
@@ -61,8 +60,8 @@ impl MdWorld {
         .intern()
     }
 
-    /// Contenu d'un fichier virtuel : template, fichier du dossier du
-    /// document, ou à défaut chemin absolu du disque (ex. `/tmp/x.png`).
+    /// Content of a virtual file: template, file from the document folder, or
+    /// else absolute path on disk (such as `/tmp/x.png`).
     fn read(&self, id: FileId) -> FileResult<Bytes> {
         let vpath = id.get().vpath();
         let raw = vpath.get_with_slash();
@@ -108,7 +107,7 @@ impl World for MdWorld {
         if id == self.main() {
             return Ok(Source::new(id, self.source.clone()));
         }
-        // Fichiers inclus/importés (#include, #import).
+        // Included or imported files (#include, #import).
         Ok(Source::new(id, self.read_text(id)?))
     }
 
@@ -125,7 +124,7 @@ impl World for MdWorld {
     }
 }
 
-/// Compte la ligne et la colonne (1-indexées) d'un décalage octet.
+/// 1-based line and column of a byte offset.
 fn line_col(text: &str, offset: usize) -> (usize, usize) {
     let mut line = 1;
     let mut col = 1;
@@ -143,13 +142,13 @@ fn line_col(text: &str, offset: usize) -> (usize, usize) {
     (line, col)
 }
 
-/// Formate un diagnostic Typst en `fichier:ligne:colonne : message` (français).
+/// Formats a Typst diagnostic as `file:line:column: message`.
 impl MdWorld {
     fn format_diag(&self, diag: &SourceDiagnostic) -> String {
         let (id, offset) = match diag.span.get() {
             DiagSpanKind::Range { id, range } => (id, range.start),
             DiagSpanKind::Number { id, .. } => (id, 0),
-            DiagSpanKind::Detached => return format!("erreur Typst : {}", diag.message),
+            DiagSpanKind::Detached => return format!("Typst error: {}", diag.message),
         };
         let (name, text) = if id == self.main() {
             ("input.typ".to_string(), self.source.clone())
@@ -157,15 +156,15 @@ impl MdWorld {
             let name = id.get().vpath().get_with_slash().to_string();
             match self.read_text(id) {
                 Ok(text) => (name, text),
-                Err(_) => return format!("erreur Typst : {}", diag.message),
+                Err(_) => return format!("Typst error: {}", diag.message),
             }
         };
         let (line, col) = line_col(&text, offset);
-        format!("{name}:{line}:{col} : {}", diag.message)
+        format!("{name}:{line}:{col}: {}", diag.message)
     }
 }
 
-/// Join les diagnostics en un message multiligne (français).
+/// Joins diagnostics into a multi-line message.
 fn fmt_diags(world: &MdWorld, diags: &typst::diag::EcoVec<SourceDiagnostic>) -> String {
     diags
         .iter()
@@ -178,39 +177,29 @@ fn compile_in(world: &MdWorld, show_warnings: bool) -> Result<PagedDocument> {
     let Warned { output, warnings } = compile::<PagedDocument>(world);
     if show_warnings {
         for warning in &warnings {
-            eprintln!("avertissement Typst : {}", world.format_diag(warning));
+            eprintln!("Typst warning: {}", world.format_diag(warning));
         }
     }
-    output.map_err(|diags| {
-        anyhow::anyhow!(
-            "échec de la compilation Typst :\n{}",
-            fmt_diags(world, &diags)
-        )
-    })
+    output
+        .map_err(|diags| anyhow::anyhow!("Typst compilation failed:\n{}", fmt_diags(world, &diags)))
 }
 
-/// Première compilation, pour mesurer les blocs : les avertissements sont
-/// laissés à la compilation finale.
+/// First compilation, to measure blocks: warnings are left to the final one.
 pub fn compile_quiet(source: &str, root: &Path, template: &Template) -> Result<PagedDocument> {
     compile_in(&MdWorld::new(source.to_string(), root, template), false)
 }
 
-/// Compile un source Typst en document paginé, en signalant les avertissements
-/// sur stderr (messages français et localisés).
+/// Compiles Typst source to a paged document, printing warnings to stderr.
 pub fn compile_doc(source: &str, root: &Path, template: &Template) -> Result<PagedDocument> {
     compile_in(&MdWorld::new(source.to_string(), root, template), true)
 }
 
-/// Compile un source Typst et produit le PDF (octets).
+/// Compiles Typst source to PDF bytes.
 pub fn compile_pdf(source: &str, root: &Path, template: &Template) -> Result<Vec<u8>> {
     let world = MdWorld::new(source.to_string(), root, template);
     let doc = compile_in(&world, true)?;
-    pdf(&doc, &PdfOptions::default()).map_err(|diags| {
-        anyhow::anyhow!(
-            "échec de la génération PDF :\n{}",
-            fmt_diags(&world, &diags)
-        )
-    })
+    pdf(&doc, &PdfOptions::default())
+        .map_err(|diags| anyhow::anyhow!("PDF generation failed:\n{}", fmt_diags(&world, &diags)))
 }
 
 #[cfg(test)]
@@ -225,13 +214,13 @@ mod tests {
     }
 
     #[test]
-    fn compile_error_is_localized_and_french() {
+    fn compile_error_is_located() {
         let dir = tempfile::tempdir().unwrap();
         let err = compile_pdf("#let x = (", dir.path(), &Template::default()).unwrap_err();
         let msg = format!("{err:#}");
         assert!(
             msg.contains("input.typ"),
-            "diagnostic non localisé au fichier : {msg}"
+            "diagnostic without a location: {msg}"
         );
         assert!(
             !msg.contains("SourceDiagnostic"),

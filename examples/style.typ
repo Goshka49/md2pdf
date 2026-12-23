@@ -1,12 +1,12 @@
-// md2pdf — style par défaut.
+// md2pdf default style.
 //
-// CONTRAT --style : le fichier passé via --style REMPLACE INTÉGRALEMENT ce
-// préambule. Copiez ce fichier, modifiez-le, passez-le via --style.
+// The file given with --style ENTIRELY REPLACES this one. Copy this file, edit
+// it, then pass it with --style.
 //
-// Le passage en paysage est automatique : md2pdf mesure chaque bloc avec la
-// police, les marges et le format de page définis ici.
+// Landscape pages are automatic: md2pdf measures each block with the font,
+// margins and page size defined here.
 
-// --- Page : A4 portrait, marges 2 cm, numérotation en pied de page ---
+// --- Page: A4 portrait, 2 cm margins, page number in the footer ---
 #set page(
   width: 210mm,
   height: 297mm,
@@ -14,10 +14,10 @@
   numbering: "1 / 1",
 )
 
-// --- Texte : français, 11 pt ---
-#set text(lang: "fr", size: 11pt)
+// --- Text: 11 pt (the language is the one of the document) ---
+#set text(size: 11pt)
 
-// --- Titres : bleu nuit, filet sous les titres de niveau 1 ---
+// --- Headings: navy blue, rule under level 1 headings ---
 #show heading: set text(fill: rgb("#1a365d"))
 #show heading.where(level: 1): it => {
   block(above: 1.6em, below: 0.9em, width: 100%)[
@@ -27,7 +27,7 @@
   ]
 }
 
-// --- Code : DejaVu Sans Mono sur fond gris clair ---
+// --- Code: DejaVu Sans Mono on light gray ---
 #show raw.where(block: true): it => block(
   fill: luma(247),
   inset: 8pt,
@@ -43,15 +43,15 @@
   text(font: "DejaVu Sans Mono", it),
 )
 
-// --- Liens : bleu souligné ---
+// --- Links: underlined blue ---
 #show link: set text(fill: rgb("#2563eb"))
 #show link: underline
 
-// --- Tables : traits fins, en-tête en gras ---
+// --- Tables: thin lines, bold header ---
 #set table(stroke: 0.5pt + luma(160), inset: 6pt)
 #show table.cell.where(y: 0): set text(weight: "bold")
 
-// --- Citations : bloc gris avec filet gauche ---
+// --- Quotes: gray block ---
 #show quote: it => block(
   fill: luma(248),
   inset: 8pt,

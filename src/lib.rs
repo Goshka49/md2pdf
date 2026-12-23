@@ -1,4 +1,4 @@
-//! md2pdf : conversion Markdown → PDF via Typst.
+//! md2pdf: Markdown to PDF conversion through Typst.
 
 pub mod compile;
 pub mod convert;
@@ -11,6 +11,7 @@ pub mod template;
 
 use compile::{compile_doc, compile_pdf};
 use convert::{convert, convert_with, ConvertOptions};
+use escape::escape_string;
 use meta::{Metadata, Value};
 use template::Template;
 
@@ -18,76 +19,71 @@ use anyhow::{bail, Context, Result};
 use clap::Parser;
 use std::path::{Path, PathBuf};
 
-/// Arguments de la ligne de commande.
+/// Command line arguments.
 #[derive(Debug, Parser)]
-#[command(name = "md2pdf", about = "Convertit un fichier Markdown en PDF")]
+#[command(name = "md2pdf", about = "Convert a Markdown file to PDF", version)]
 pub struct Args {
-    /// Fichier Markdown d'entrée.
-    #[arg(required_unless_present = "nouveau_template")]
+    /// Input Markdown file.
+    #[arg(required_unless_present = "new_template")]
     pub input: Option<PathBuf>,
-    /// Fichier PDF de sortie (défaut : même nom que l'entrée, extension .pdf).
+    /// Output PDF file (default: input name with a .pdf extension).
     #[arg(short, long)]
     pub output: Option<PathBuf>,
-    /// Crée un dossier de template à personnaliser, puis s'arrête.
-    #[arg(long, value_name = "DOSSIER", conflicts_with = "input")]
-    pub nouveau_template: Option<PathBuf>,
-    /// Template : dossier contenant un `template.yaml`, ou nom d'un template
-    /// installé ou fourni (default, rapport).
+    /// Create a template folder to customize, then exit.
+    #[arg(long, value_name = "FOLDER", conflicts_with = "input")]
+    pub new_template: Option<PathBuf>,
+    /// Template: folder holding a `template.yaml`, or name of an installed or
+    /// built-in template (default, report).
     #[arg(short, long)]
     pub template: Option<String>,
-    /// Fichier de style Typst : remplace le style par défaut, ou complète le
-    /// template choisi avec --template.
+    /// Typst style file: replaces the default style, or adjusts the template
+    /// chosen with --template.
     #[arg(short, long)]
     pub style: Option<PathBuf>,
-    /// Ajoute un sommaire.
+    /// Document language, such as `fr` or `pt-BR` (default: detected).
+    #[arg(short, long)]
+    pub lang: Option<String>,
+    /// Add a table of contents.
     #[arg(long, overrides_with = "no_toc")]
     pub toc: bool,
-    /// Retire le sommaire.
+    /// Remove the table of contents.
     #[arg(long)]
     pub no_toc: bool,
-    /// Valide le document sans écrire le PDF.
+    /// Check the document without writing the PDF.
     #[arg(long)]
     pub dry_run: bool,
 }
 
-/// Message français pour une erreur d'argument clap (clap est anglais par
-/// défaut).
-pub fn clap_error_fr(err: clap::Error) -> String {
-    use clap::error::ErrorKind;
-    match err.kind() {
-        ErrorKind::UnknownArgument => "option ou argument inconnu".to_string(),
-        ErrorKind::InvalidValue => "valeur invalide (voir `--help`)".to_string(),
-        ErrorKind::MissingRequiredArgument => "argument requis manquant".to_string(),
-        ErrorKind::TooManyValues => "trop d'arguments".to_string(),
-        _ => "erreur de ligne de commande".to_string(),
-    }
-}
-
-/// Calcule le chemin de sortie par défaut : même dossier, extension .pdf.
+/// Default output path: same folder, .pdf extension.
 pub fn default_output(input: &Path) -> PathBuf {
     input.with_extension("pdf")
 }
 
-/// Style Typst par défaut (contrat `--style` : remplacement complet).
+/// Default Typst style, entirely replaced by `--style`.
 pub const DEFAULT_STYLE: &str = include_str!("../assets/style.typ");
 
-/// Réglages communs à tous les documents : les guillemets restent droits, comme
-/// dans le Markdown, et un très long mot de code (empreinte, jeton) peut être
-/// coupé au lieu de sortir de la page. Un tableau centré (avec légende) garde ses
-/// cellules alignées à gauche.
+/// Settings shared by all documents: quotes stay straight, as in the Markdown,
+/// and a very long word of code (hash, token) can be split instead of leaving
+/// the page. A centered table (with a caption) keeps its cells aligned.
 const PRELUDE: &str = r#"#set smartquote(enabled: false)
 #show table: set align(start)
 #show raw: it => {
-  show regex("[^\s\u{200b}]{50,}"): mot => mot.text.clusters().join("\u{200b}")
+  show regex("[^\s\u{200b}]{50,}"): word => word.text.clusters().join("\u{200b}")
   it
 }
 "#;
 
-/// Assemble le source Typst complet.
+/// Assembles the full Typst source.
 ///
-/// `style` remplace le style par défaut. Avec un autre template, qui apporte sa
-/// propre mise en page, il s'applique après lui pour l'ajuster.
-pub fn assemble(template: &Template, style: Option<&str>, meta: &str, body: &str) -> String {
+/// `style` replaces the default style. With another template, which brings its
+/// own layout, it is applied afterwards to adjust it.
+pub fn assemble(
+    template: &Template,
+    style: Option<&str>,
+    lang: &str,
+    meta: &str,
+    body: &str,
+) -> String {
     let apply = format!(
         "#import \"{}\": template\n#show: template.with({meta})",
         template.entry()
@@ -97,13 +93,22 @@ pub fn assemble(template: &Template, style: Option<&str>, meta: &str, body: &str
     } else {
         format!("{apply}\n\n{}", style.unwrap_or(""))
     };
-    format!("{PRELUDE}{head}\n\n{body}\n")
+    // `pt-BR`: language, then region.
+    let set_lang = match lang.split_once('-') {
+        Some((lang, region)) => format!(
+            "#set text(lang: \"{}\", region: \"{}\")\n",
+            escape_string(lang),
+            escape_string(region)
+        ),
+        None => format!("#set text(lang: \"{}\")\n", escape_string(lang)),
+    };
+    format!("{PRELUDE}{set_lang}{head}\n\n{body}\n")
 }
 
-/// Nom du fichier de réglages communs à un dossier de documents.
+/// Name of the settings file shared by a folder of documents.
 pub const CONFIG_FILE: &str = "md2pdf.yaml";
 
-/// Document prêt à compiler.
+/// Document ready to compile.
 pub struct Document {
     pub source: String,
     pub base_dir: PathBuf,
@@ -111,8 +116,8 @@ pub struct Document {
     pub warnings: Vec<String>,
 }
 
-/// Réglages communs : le `md2pdf.yaml` le plus proche, dans le dossier du
-/// document ou un dossier parent.
+/// Shared settings: the nearest `md2pdf.yaml`, in the document folder or a
+/// parent folder.
 fn load_config(base_dir: &Path) -> Result<(Metadata, PathBuf)> {
     let Some(path) = base_dir
         .ancestors()
@@ -122,32 +127,32 @@ fn load_config(base_dir: &Path) -> Result<(Metadata, PathBuf)> {
         return Ok((Metadata::default(), base_dir.to_path_buf()));
     };
     let text = std::fs::read_to_string(&path)
-        .with_context(|| format!("impossible de lire {}", path.display()))?;
+        .with_context(|| format!("cannot read {}", path.display()))?;
     let config = meta::parse_file(&text).with_context(|| path.display().to_string())?;
     let dir = path.parent().unwrap_or(base_dir).to_path_buf();
     Ok((config, dir))
 }
 
-/// Lit le Markdown, ses réglages et son template, mesure ses blocs et produit
-/// le source Typst.
+/// Reads the Markdown, its settings and its template, measures its blocks and
+/// produces the Typst source.
 pub fn prepare(args: &Args) -> Result<Document> {
-    let input = args.input.as_deref().context("fichier d'entrée manquant")?;
+    let input = args.input.as_deref().context("missing input file")?;
     if !input.exists() {
-        bail!("le fichier d'entrée n'existe pas : {}", input.display());
+        bail!("input file does not exist: {}", input.display());
     }
     let text = std::fs::read_to_string(input)
-        .with_context(|| format!("impossible de lire {}", input.display()))?;
+        .with_context(|| format!("cannot read {}", input.display()))?;
     let (mut meta, markdown) = meta::split(&text)?;
     let base_dir = input
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."))
         .canonicalize()
-        .with_context(|| format!("dossier inaccessible : {}", input.display()))?;
+        .with_context(|| format!("cannot access folder: {}", input.display()))?;
     let (mut config, config_dir) = load_config(&base_dir)?;
 
-    // Priorité : ligne de commande, document, puis réglages communs. Un chemin
-    // est relatif à l'endroit où il est écrit.
+    // Precedence: command line, document, shared settings, template. A path is
+    // relative to the place where it is written.
     let template = match (
         &args.template,
         meta.text("template"),
@@ -167,18 +172,27 @@ pub fn prepare(args: &Args) -> Result<Document> {
     if args.toc || args.no_toc {
         meta.set("toc", Value::Bool(args.toc));
     }
+    // The language drives hyphenation and every text generated in the PDF.
+    if let Some(lang) = &args.lang {
+        meta.set("lang", Value::Text(lang.clone()));
+    }
+    let lang = match meta.text("lang") {
+        Some(lang) => lang.trim().to_string(),
+        None => detect_language(markdown).to_string(),
+    };
+    meta.set("lang", Value::Text(lang.clone()));
     let style = match &args.style {
         Some(path) => Some(
             std::fs::read_to_string(path)
-                .with_context(|| format!("impossible de lire le style {}", path.display()))?,
+                .with_context(|| format!("cannot read style {}", path.display()))?,
         ),
         None => None,
     };
 
     let title = meta.text("title").map(str::to_string);
     let opts = ConvertOptions {
-        auto_landscape: meta.get("paysage") != Some(&Value::Bool(false)),
-        // Sans métadonnées, le template par défaut laisse le titre à sa place.
+        auto_landscape: meta.get("auto-landscape") != Some(&Value::Bool(false)),
+        // Without metadata, the default template leaves the title in place.
         extract_title: title.is_some() || !template.is_default(),
         title,
         base_dir: base_dir.clone(),
@@ -191,7 +205,7 @@ pub fn prepare(args: &Args) -> Result<Document> {
     let mut meta_warnings = Vec::new();
     pages::render(&mut meta, &mut meta_warnings)?;
     let meta = meta_to_typst(&meta, &opts, &mut meta_warnings);
-    let build = |body: &str| assemble(&template, style.as_deref(), &meta, body);
+    let build = |body: &str| assemble(&template, style.as_deref(), &lang, &meta, body);
 
     if !result.probes.is_empty() {
         let probed = format!("{}{}", result.body, layout::probe_markup(&result.probes));
@@ -208,7 +222,50 @@ pub fn prepare(args: &Args) -> Result<Document> {
     })
 }
 
-/// Les textes de plusieurs lignes des métadonnées sont du Markdown.
+/// Languages that can be detected. A short list makes detection reliable on
+/// short documents; any other language is set with `lang`.
+const LANGUAGES: &[(whatlang::Lang, &str)] = {
+    use whatlang::Lang::*;
+    &[
+        (Eng, "en"),
+        (Fra, "fr"),
+        (Deu, "de"),
+        (Spa, "es"),
+        (Ita, "it"),
+        (Por, "pt"),
+        (Nld, "nl"),
+        (Pol, "pl"),
+        (Ces, "cs"),
+        (Swe, "sv"),
+        (Dan, "da"),
+        (Nob, "nb"),
+        (Fin, "fi"),
+        (Hun, "hu"),
+        (Ron, "ro"),
+        (Tur, "tr"),
+        (Ell, "el"),
+        (Rus, "ru"),
+        (Ukr, "uk"),
+        (Ara, "ar"),
+        (Heb, "he"),
+        (Cmn, "zh"),
+        (Jpn, "ja"),
+        (Kor, "ko"),
+        (Vie, "vi"),
+    ]
+};
+
+/// Language of the text, as a two-letter code. English when unsure.
+fn detect_language(markdown: &str) -> &'static str {
+    let allowed = LANGUAGES.iter().map(|(lang, _)| *lang).collect();
+    whatlang::Detector::with_allowlist(allowed)
+        .detect(&convert::plain_text(markdown))
+        .filter(|info| info.is_reliable())
+        .and_then(|info| LANGUAGES.iter().find(|(lang, _)| *lang == info.lang()))
+        .map_or("en", |(_, code)| code)
+}
+
+/// Multi-line metadata texts are Markdown.
 fn meta_to_typst(meta: &Metadata, opts: &ConvertOptions, warnings: &mut Vec<String>) -> String {
     let opts = ConvertOptions {
         base_dir: opts.base_dir.clone(),
@@ -221,12 +278,12 @@ fn meta_to_typst(meta: &Metadata, opts: &ConvertOptions, warnings: &mut Vec<Stri
     })
 }
 
-/// Point d'entrée fonctionnel (séparé de `main` pour les tests).
+/// Entry point, separate from `main` for tests.
 pub fn run(args: Args) -> Result<()> {
-    if let Some(dir) = &args.nouveau_template {
+    if let Some(dir) = &args.new_template {
         Template::create(dir)?;
         println!(
-            "template créé dans {} : modifier template.yaml, garde.md et fin.md",
+            "template created in {}: edit template.yaml, cover.md and last-page.md",
             dir.display()
         );
         return Ok(());
@@ -234,7 +291,7 @@ pub fn run(args: Args) -> Result<()> {
     let document = prepare(&args)?;
     let input = args.input.as_deref().unwrap_or_else(|| Path::new(""));
     for warning in &document.warnings {
-        eprintln!("avertissement : {warning}");
+        eprintln!("warning: {warning}");
     }
     let Document {
         source,
@@ -243,20 +300,20 @@ pub fn run(args: Args) -> Result<()> {
         ..
     } = &document;
     if args.dry_run {
-        // Valide sans écrire : compilation seule, pas de PDF.
+        // Compile only, without writing a PDF.
         let doc = compile_doc(source, base_dir, template)
-            .with_context(|| format!("échec de la validation de {}", input.display()))?;
+            .with_context(|| format!("could not validate {}", input.display()))?;
         println!(
-            "dry-run : document valide ({} page(s)), aucun fichier écrit",
+            "dry run: valid document ({} page(s)), no file written",
             doc.pages().len()
         );
         return Ok(());
     }
     let output = args.output.clone().unwrap_or_else(|| default_output(input));
     let bytes = compile_pdf(source, base_dir, template)
-        .with_context(|| format!("échec de la génération du PDF depuis {}", input.display()))?;
+        .with_context(|| format!("could not generate the PDF from {}", input.display()))?;
     std::fs::write(&output, &bytes)
-        .with_context(|| format!("impossible d'écrire {}", output.display()))?;
+        .with_context(|| format!("cannot write {}", output.display()))?;
     Ok(())
 }
 
@@ -266,12 +323,12 @@ mod tests {
 
     #[test]
     fn style_replaces_the_default_one_but_follows_a_template() {
-        let default = assemble(&Template::default(), Some("STYLE"), "(:)", "CORPS");
+        let default = assemble(&Template::default(), Some("STYLE"), "en", "(:)", "BODY");
         assert!(default.find("STYLE") < default.find("#import"));
-        let rapport = Template::find("rapport", Path::new(".")).unwrap();
-        let layered = assemble(&rapport, Some("STYLE"), "(:)", "CORPS");
+        let report = Template::find("report", Path::new(".")).unwrap();
+        let layered = assemble(&report, Some("STYLE"), "en", "(:)", "BODY");
         assert!(layered.find("#import") < layered.find("STYLE"));
-        assert!(layered.ends_with("CORPS\n"));
+        assert!(layered.ends_with("BODY\n"));
     }
 
     #[test]
@@ -289,9 +346,18 @@ mod tests {
     }
 
     #[test]
-    fn clap_error_fr_maps_unknown_argument() {
-        let err = clap::Error::raw(clap::error::ErrorKind::UnknownArgument, "boom");
-        assert!(clap_error_fr(err).contains("inconnu"));
+    fn language_is_detected_from_the_prose() {
+        let fr = "# Audit\n\nCe document présente les résultats de la vérification annuelle.\n";
+        assert_eq!(detect_language(fr), "fr");
+        let en = "This document describes the results of the yearly review.\n";
+        assert_eq!(detect_language(en), "en");
+        assert_eq!(detect_language(""), "en");
+    }
+
+    #[test]
+    fn language_and_region_reach_typst() {
+        let source = assemble(&Template::default(), None, "pt-BR", "(:)", "");
+        assert!(source.contains("lang: \"pt\", region: \"BR\""));
     }
 
     #[test]
@@ -306,6 +372,6 @@ mod tests {
             ..Args::parse_from([std::ffi::OsStr::new("md2pdf"), input.as_os_str()])
         };
         run(args).unwrap();
-        assert!(!out.exists(), "dry-run a écrit un PDF");
+        assert!(!out.exists(), "dry run wrote a PDF");
     }
 }

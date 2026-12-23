@@ -1,4 +1,4 @@
-//! Tests de bout en bout : run() produit un PDF réel, avec bascule paysage.
+//! End-to-end tests: run() produces a real PDF, with landscape pages.
 
 use std::path::Path;
 
@@ -6,7 +6,7 @@ use clap::Parser;
 use md2pdf::compile::compile_doc;
 use md2pdf::{prepare, run, Args};
 
-/// 1 mm en points.
+/// 1 mm in points.
 const MM: f64 = 2.834645669291339;
 
 fn test_args(input: &Path, output: &Path, style: Option<&Path>) -> Args {
@@ -17,7 +17,7 @@ fn test_args(input: &Path, output: &Path, style: Option<&Path>) -> Args {
     }
 }
 
-/// Pages (largeur, hauteur) d'un document, avec des arguments supplémentaires.
+/// Pages (width, height) of a document, with extra arguments.
 fn render(dir: &Path, md: &str, extra: &[&str]) -> Vec<(f64, f64)> {
     let input = dir.join("doc.md");
     std::fs::write(&input, md).unwrap();
@@ -29,9 +29,9 @@ fn render(dir: &Path, md: &str, extra: &[&str]) -> Vec<(f64, f64)> {
     pages_of(&args)
 }
 
-/// Pages (largeur, hauteur) d'un document existant.
+/// Pages (width, height) of an existing document.
 fn page_sizes(input: &Path, style: Option<&Path>) -> Vec<(f64, f64)> {
-    pages_of(&test_args(input, Path::new("inutile.pdf"), style))
+    pages_of(&test_args(input, Path::new("unused.pdf"), style))
 }
 
 fn pages_of(args: &Args) -> Vec<(f64, f64)> {
@@ -45,15 +45,14 @@ fn pages_of(args: &Args) -> Vec<(f64, f64)> {
 }
 
 fn markdown_mixed() -> String {
-    let mut md =
-        String::from("# Rapport\n\nUn paragraphe d'introduction. **Gras** et accents : éàœ.\n\n");
-    md.push_str("| Colonne A | Colonne B |\n|---|---|\n");
+    let mut md = String::from("# Report\n\nAn introduction. **Bold** and accents: éàœ.\n\n");
+    md.push_str("| Column A | Column B |\n|---|---|\n");
     md.push_str("| 1 | 2 |\n");
-    // Cellule très large : force le passage en paysage.
+    // Very wide cell: forces landscape.
     md.push_str("| ");
     md.push_str(&"x".repeat(120));
-    md.push_str(" | fin |\n\n");
-    md.push_str("Paragraphe final, enfin.\n");
+    md.push_str(" | end |\n\n");
+    md.push_str("Final paragraph.\n");
     md
 }
 
@@ -67,37 +66,25 @@ fn mixed_document_produces_portrait_landscape_portrait() {
     run(test_args(&input, &output, None)).unwrap();
 
     let bytes = std::fs::read(&output).unwrap();
-    assert!(bytes.starts_with(b"%PDF-"), "pas de magic PDF");
-    assert!(
-        bytes.len() > 5000,
-        "PDF anormalement petit : {} octets",
-        bytes.len()
-    );
+    assert!(bytes.starts_with(b"%PDF-"), "no PDF header");
+    assert!(bytes.len() > 5000, "PDF too small: {} bytes", bytes.len());
 
-    // Même assemblage, introspecté pour vérifier la géométrie des pages.
+    // Same source, inspected to check the page geometry.
     let pages = page_sizes(&input, None);
 
-    assert!(
-        pages.len() >= 3,
-        "attendu >= 3 pages, obtenu {}",
-        pages.len()
-    );
+    assert!(pages.len() >= 3, "expected >= 3 pages, got {}", pages.len());
     assert!(
         pages[0].0 < pages[0].1,
-        "page 0 pas en portrait : {:?}",
+        "page 0 is not portrait: {:?}",
         pages[0]
     );
     assert!(
         pages[1].0 > pages[1].1,
-        "page 1 pas en paysage : {:?}",
+        "page 1 is not landscape: {:?}",
         pages[1]
     );
     let last = pages.last().unwrap();
-    assert!(
-        last.0 < last.1,
-        "dernière page pas en portrait : {:?}",
-        last
-    );
+    assert!(last.0 < last.1, "last page is not portrait: {:?}", last);
 }
 
 #[test]
@@ -112,7 +99,7 @@ fn empty_markdown_produces_valid_pdf() {
     let bytes = std::fs::read(&output).unwrap();
     assert!(bytes.starts_with(b"%PDF-"));
     let pages = page_sizes(&input, None);
-    assert!(!pages.is_empty(), "PDF vide sans pages");
+    assert!(!pages.is_empty(), "PDF without pages");
 }
 
 #[test]
@@ -120,24 +107,24 @@ fn missing_image_warns_but_succeeds() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("missing_img.md");
     let output = dir.path().join("missing_img.pdf");
-    std::fs::write(&input, "# Titre\n\n![image absente](nope.png)\n").unwrap();
+    std::fs::write(&input, "# Title\n\n![missing](nope.png)\n").unwrap();
 
     let result = prepare(&test_args(&input, &output, None)).unwrap();
     assert!(
         result.warnings.iter().any(|w| w.contains("nope.png")),
-        "pas de warning sur l'image manquante : {:?}",
+        "no warning about the missing image: {:?}",
         result.warnings
     );
     assert!(
-        result.source.contains("image introuvable"),
-        "placeholder absent du corps"
+        result.source.contains("missing image"),
+        "no placeholder in the body"
     );
 
     run(test_args(&input, &output, None)).unwrap();
     let bytes = std::fs::read(&output).unwrap();
     assert!(
         bytes.starts_with(b"%PDF-"),
-        "PDF invalide malgré l'image manquante"
+        "invalid PDF with a missing image"
     );
 }
 
@@ -147,7 +134,7 @@ fn footnote_and_quote_with_wide_blocks_produce_pdf() {
     let input = dir.path().join("wide_blocks.md");
     let output = dir.path().join("wide_blocks.pdf");
     let md = format!(
-        "# T\n\nUne note.[^n] et une citation.\n\n> citation avec bloc\n>\n>     ```\n>     {}\n>     ```\n>\n> fin.\n>\n\n[^n]: note avec bloc\n\n        ```\n        {}\n        ```\n",
+        "# T\n\nA note.[^n] and a quote.\n\n> quote with a block\n>\n>     ```\n>     {}\n>     ```\n>\n> end.\n>\n\n[^n]: note with a block\n\n        ```\n        {}\n        ```\n",
         "z".repeat(100),
         "y".repeat(100)
     );
@@ -155,7 +142,7 @@ fn footnote_and_quote_with_wide_blocks_produce_pdf() {
 
     run(test_args(&input, &output, None)).unwrap();
     let bytes = std::fs::read(&output).unwrap();
-    assert!(bytes.starts_with(b"%PDF-"), "PDF invalide");
+    assert!(bytes.starts_with(b"%PDF-"), "invalid PDF");
 }
 
 #[test]
@@ -171,11 +158,11 @@ fn custom_style_with_include_works() {
         "#include \"partial.typ\"\n#set page(width: 148mm, height: 210mm)\n",
     )
     .unwrap();
-    std::fs::write(&input, "# T\n\nCorps.\n").unwrap();
+    std::fs::write(&input, "# T\n\nBody.\n").unwrap();
 
     run(test_args(&input, &output, Some(&style_path))).unwrap();
     let bytes = std::fs::read(&output).unwrap();
-    assert!(bytes.starts_with(b"%PDF-"), "PDF invalide avec #include");
+    assert!(bytes.starts_with(b"%PDF-"), "invalid PDF with #include");
 }
 
 #[test]
@@ -187,23 +174,19 @@ fn sample_document_renders_with_landscape_pages() {
     run(test_args(&input, &output, None)).unwrap();
 
     let bytes = std::fs::read(&output).unwrap();
-    assert!(bytes.starts_with(b"%PDF-"), "pas de magic PDF");
+    assert!(bytes.starts_with(b"%PDF-"), "no PDF header");
 
     let pages = page_sizes(&input, None);
 
-    assert!(
-        pages.len() >= 3,
-        "attendu >= 3 pages, obtenu {}",
-        pages.len()
-    );
+    assert!(pages.len() >= 3, "expected >= 3 pages, got {}", pages.len());
     assert!(
         pages.iter().any(|(w, h)| w > h),
-        "aucune page paysage dans le sample : {:?}",
+        "no landscape page in the sample: {:?}",
         pages
     );
     assert!(
         pages.iter().any(|(w, h)| w < h),
-        "aucune page portrait dans le sample : {:?}",
+        "no portrait page in the sample: {:?}",
         pages
     );
 }
@@ -216,7 +199,7 @@ fn custom_style_replaces_default_and_derives_landscape() {
     let style_path = dir.path().join("style.typ");
     std::fs::write(
         &style_path,
-        "// Style minimal : A5 paysage par défaut, sans page de garde.\n#set page(width: 148mm, height: 210mm)\n",
+        "// Minimal style: A5.\n#set page(width: 148mm, height: 210mm)\n",
     )
     .unwrap();
     std::fs::write(&input, markdown_mixed()).unwrap();
@@ -231,14 +214,14 @@ fn custom_style_replaces_default_and_derives_landscape() {
     let landscape_w = 210.0 * MM;
     assert!(
         (pages[0].0 - portrait_w).abs() < 1.0,
-        "page 0 largeur {} != 148mm",
+        "page 0 width {} != 148mm",
         pages[0].0
     );
     assert!(
         pages
             .iter()
             .any(|(w, h)| (w - landscape_w).abs() < 1.0 && h < w),
-        "aucune page paysage dérivée de 210mm : {:?}",
+        "no landscape page 210mm wide: {:?}",
         pages
     );
 }
@@ -259,11 +242,11 @@ fn quasi_empty_inputs_produce_single_page_pdf() {
         run(test_args(&input, &output, None)).unwrap();
         assert!(
             std::fs::read(&output).unwrap().starts_with(b"%PDF-"),
-            "{name} : pas de PDF"
+            "{name}: no PDF"
         );
 
         let pages = page_sizes(&input, None);
-        assert_eq!(pages.len(), 1, "{name} : {} pages", pages.len());
+        assert_eq!(pages.len(), 1, "{name}: {} pages", pages.len());
     }
 }
 
@@ -272,12 +255,12 @@ fn accents_and_missing_image_still_produce_pdf() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("accents.md");
     let output = dir.path().join("accents.pdf");
-    std::fs::write(&input, "Café naïve : éàœ — ![absente](rien.png)\n").unwrap();
+    std::fs::write(&input, "Café naïve : éàœ ![missing](none.png)\n").unwrap();
 
     run(test_args(&input, &output, None)).unwrap();
     assert!(
         std::fs::read(&output).unwrap().starts_with(b"%PDF-"),
-        "PDF invalide avec accents + image manquante"
+        "invalid PDF with accents and a missing image"
     );
 }
 
@@ -287,7 +270,7 @@ fn wide_narrow_wide_switches_twice() {
     let input = dir.path().join("switch.md");
     let output = dir.path().join("switch.pdf");
     let md = format!(
-        "```\n{}\n```\n\ntexte\n\n```\n{}\n```\n",
+        "```\n{}\n```\n\ntext\n\n```\n{}\n```\n",
         "y".repeat(100),
         "z".repeat(100)
     );
@@ -297,10 +280,10 @@ fn wide_narrow_wide_switches_twice() {
     assert!(std::fs::read(&output).unwrap().starts_with(b"%PDF-"));
 
     let pages = page_sizes(&input, None);
-    assert_eq!(pages.len(), 3, "pages : {:?}", pages);
-    assert!(pages[0].0 > pages[0].1, "page 0 paysage : {:?}", pages[0]);
-    assert!(pages[1].0 < pages[1].1, "page 1 portrait : {:?}", pages[1]);
-    assert!(pages[2].0 > pages[2].1, "page 2 paysage : {:?}", pages[2]);
+    assert_eq!(pages.len(), 3, "pages: {:?}", pages);
+    assert!(pages[0].0 > pages[0].1, "page 0 landscape: {:?}", pages[0]);
+    assert!(pages[1].0 < pages[1].1, "page 1 portrait: {:?}", pages[1]);
+    assert!(pages[2].0 > pages[2].1, "page 2 landscape: {:?}", pages[2]);
 }
 
 #[test]
@@ -308,7 +291,7 @@ fn trailing_wide_block_leaves_last_page_landscape() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("trailing.md");
     let output = dir.path().join("trailing.pdf");
-    let md = format!("texte\n\n```\n{}\n```\n", "q".repeat(100));
+    let md = format!("text\n\n```\n{}\n```\n", "q".repeat(100));
     std::fs::write(&input, &md).unwrap();
 
     run(test_args(&input, &output, None)).unwrap();
@@ -316,11 +299,7 @@ fn trailing_wide_block_leaves_last_page_landscape() {
 
     let pages = page_sizes(&input, None);
     let last = pages.last().unwrap();
-    assert!(
-        last.0 > last.1,
-        "dernière page pas en paysage (bloc large final) : {:?}",
-        pages
-    );
+    assert!(last.0 > last.1, "last page is not landscape: {:?}", pages);
 }
 
 #[test]
@@ -328,47 +307,47 @@ fn ordered_list_with_start_produces_pdf() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("ordered.md");
     let output = dir.path().join("ordered.pdf");
-    std::fs::write(&input, "3. un\n4. deux\n\n   - imbriqué\n").unwrap();
+    std::fs::write(&input, "3. one\n4. two\n\n   - nested\n").unwrap();
 
     run(test_args(&input, &output, None)).unwrap();
     assert!(
         std::fs::read(&output).unwrap().starts_with(b"%PDF-"),
-        "PDF invalide avec liste ordonnée à partir de 3"
+        "invalid PDF with a list starting at 3"
     );
 
     let result = prepare(&test_args(&input, &output, None)).unwrap();
     assert!(
         result.source.contains("#enum(start: 3)"),
-        "départ de liste non appliqué : {}",
+        "list start not applied: {}",
         result.source
     );
 }
 
 const REPORT: &str = "---
-title: Rapport
+title: Report
 confidential: |
-    Diffusion **restreinte**
+    **Restricted** circulation
 
-    Second paragraphe.
+    Second paragraph.
 author: A
-destinataires:
-  - nom: B
-evolutions:
+recipients:
+  - name: B
+revisions:
   - version: 1.10
 ---
 
-## Partie
+## Part
 
-Texte.
+Text.
 ";
 
 #[test]
 fn report_has_cover_contents_and_history_pages() {
     let dir = tempfile::tempdir().unwrap();
-    // Garde, sommaire, corps, évolutions.
-    assert_eq!(render(dir.path(), REPORT, &["-t", "rapport"]).len(), 4);
+    // Cover, contents, body, revisions.
+    assert_eq!(render(dir.path(), REPORT, &["-t", "report"]).len(), 4);
     assert_eq!(
-        render(dir.path(), REPORT, &["-t", "rapport", "--no-toc"]).len(),
+        render(dir.path(), REPORT, &["-t", "report", "--no-toc"]).len(),
         3
     );
 }
@@ -376,23 +355,23 @@ fn report_has_cover_contents_and_history_pages() {
 #[test]
 fn report_without_metadata_has_no_cover() {
     let dir = tempfile::tempdir().unwrap();
-    let pages = render(dir.path(), "# T\n", &["-t", "rapport", "--no-toc"]);
+    let pages = render(dir.path(), "# T\n", &["-t", "report", "--no-toc"]);
     assert_eq!(pages.len(), 1);
 }
 
 #[test]
 fn metadata_can_select_a_template_folder_based_on_report() {
     let dir = tempfile::tempdir().unwrap();
-    let folder = dir.path().join("charte");
+    let folder = dir.path().join("brand");
     std::fs::create_dir(&folder).unwrap();
     std::fs::write(folder.join("logo.png"), include_bytes!("fixtures/1x1.png")).unwrap();
     std::fs::write(
         folder.join("template.typ"),
-        "#import \"/@templates/rapport/template.typ\": rapport\n\
-         #let template(meta, body) = rapport(meta, body, logo: image(\"logo.png\"))\n",
+        "#import \"/@templates/report/template.typ\": report\n\
+         #let template(meta, body) = report(meta, body, logo: image(\"logo.png\"))\n",
     )
     .unwrap();
-    let md = "---\ntitle: T\ntemplate: ./charte\ntoc: false\n---\ntexte\n";
+    let md = "---\ntitle: T\ntemplate: ./brand\ntoc: false\n---\ntext\n";
     assert_eq!(render(dir.path(), md, &[]).len(), 2);
 }
 
@@ -402,11 +381,11 @@ fn image_outside_the_document_folder_is_found() {
     let docs = dir.path().join("docs");
     std::fs::create_dir(&docs).unwrap();
     std::fs::write(
-        dir.path().join("mon image.png"),
+        dir.path().join("my image.png"),
         include_bytes!("fixtures/1x1.png"),
     )
     .unwrap();
-    render(&docs, "![](../mon%20image.png)\n", &[]);
+    render(&docs, "![](../my%20image.png)\n", &[]);
 }
 
 #[test]
@@ -416,8 +395,8 @@ fn style_adjusts_a_template() {
     std::fs::write(&style, "#set page(paper: \"a5\")\n").unwrap();
     let pages = render(
         dir.path(),
-        "texte\n",
-        &["-t", "rapport", "--no-toc", "-s", style.to_str().unwrap()],
+        "text\n",
+        &["-t", "report", "--no-toc", "-s", style.to_str().unwrap()],
     );
     assert!((pages[0].0 - 148.0 * MM).abs() < 1.0, "{pages:?}");
 }
@@ -432,9 +411,9 @@ fn table(columns: usize, cell: &str, rows: usize) -> String {
 #[test]
 fn table_orientation_follows_the_real_page_width() {
     let dir = tempfile::tempdir().unwrap();
-    let md = table(5, "identifiant", 2);
+    let md = table(5, "identifier", 2);
     assert!(!render(dir.path(), &md, &[]).iter().any(LANDSCAPE));
-    // Le même tableau ne tient plus sur une page A6.
+    // The same table no longer fits on an A6 page.
     let style = dir.path().join("a6.typ");
     std::fs::write(&style, "#set page(paper: \"a6\")\n").unwrap();
     let a6 = render(dir.path(), &md, &["-s", style.to_str().unwrap()]);
@@ -444,7 +423,7 @@ fn table_orientation_follows_the_real_page_width() {
 #[test]
 fn long_sentences_do_not_force_landscape() {
     let dir = tempfile::tempdir().unwrap();
-    let md = table(2, &"des mots courts ".repeat(20), 2);
+    let md = table(2, &"some short words ".repeat(20), 2);
     assert!(!render(dir.path(), &md, &[]).iter().any(LANDSCAPE));
 }
 
@@ -452,7 +431,7 @@ fn long_sentences_do_not_force_landscape() {
 fn code_turns_only_when_its_lines_would_wrap() {
     let dir = tempfile::tempdir().unwrap();
     let code = |n: usize| format!("```\n{}\n```\n", "x".repeat(n));
-    for template in ["default", "rapport"] {
+    for template in ["default", "report"] {
         let args = ["-t", template, "--no-toc"];
         assert!(!render(dir.path(), &code(80), &args).iter().any(LANDSCAPE));
         assert!(render(dir.path(), &code(120), &args).iter().any(LANDSCAPE));
@@ -468,7 +447,7 @@ fn long_table_continues_on_the_next_pages() {
 #[test]
 fn page_break_inside_a_landscape_zone() {
     let dir = tempfile::tempdir().unwrap();
-    let md = "<!-- paysage -->\na\n<!-- saut-de-page -->\nb\n<!-- /paysage -->\n\nc\n";
+    let md = "<!-- landscape -->\na\n<!-- page-break -->\nb\n<!-- /landscape -->\n\nc\n";
     let pages = render(dir.path(), md, &[]);
     assert_eq!(
         pages.iter().map(LANDSCAPE).collect::<Vec<_>>(),
@@ -486,14 +465,14 @@ fn shared_settings_are_read_from_a_parent_folder() {
     .unwrap();
     std::fs::write(
         dir.path().join("md2pdf.yaml"),
-        "template: rapport\nlogo: logo.png\ntoc: false\n",
+        "template: report\nlogo: logo.png\ntoc: false\n",
     )
     .unwrap();
     let docs = dir.path().join("a/b");
     std::fs::create_dir_all(&docs).unwrap();
-    // Garde (titre pris dans le document) et corps.
-    assert_eq!(render(&docs, "# T\n\ntexte\n", &[]).len(), 2);
-    // Le document passe avant les réglages communs.
+    // Cover (title taken from the document) and body.
+    assert_eq!(render(&docs, "# T\n\ntext\n", &[]).len(), 2);
+    // The document takes precedence over shared settings.
     let md = "---\ntoc: true\n---\n# T\n\n## A\n";
     assert_eq!(render(&docs, md, &[]).len(), 3);
 }
@@ -501,19 +480,20 @@ fn shared_settings_are_read_from_a_parent_folder() {
 #[test]
 fn new_template_is_usable_as_is() {
     let dir = tempfile::tempdir().unwrap();
-    let folder = dir.path().join("charte");
+    let folder = dir.path().join("brand");
     run(Args::parse_from([
         "md2pdf",
-        "--nouveau-template",
+        "--new-template",
         folder.to_str().unwrap(),
     ]))
     .unwrap();
-    let md = "---\ntemplate: ./charte\nauthor: A\ndate: B\nreference: C\nlogo: l.png\n---\n# T\n\n## A\n";
+    let md =
+        "---\ntemplate: ./brand\nauthor: A\ndate: B\nreference: C\nlogo: l.png\n---\n# T\n\n## A\n";
     std::fs::write(dir.path().join("l.png"), include_bytes!("fixtures/1x1.png")).unwrap();
-    // Garde, sommaire, corps, dernière page.
+    // Cover, contents, body, last page.
     assert_eq!(render(dir.path(), md, &[]).len(), 4);
-    // Un dossier existant n'est jamais écrasé.
-    let again = Args::parse_from(["md2pdf", "--nouveau-template", folder.to_str().unwrap()]);
+    // An existing folder is never overwritten.
+    let again = Args::parse_from(["md2pdf", "--new-template", folder.to_str().unwrap()]);
     assert!(run(again).is_err());
 }
 
@@ -521,41 +501,41 @@ fn new_template_is_usable_as_is() {
 fn cover_and_last_page_accept_every_kind_of_file() {
     let dir = tempfile::tempdir().unwrap();
     let path = |name: &str| dir.path().join(name);
-    std::fs::write(path("fond.png"), include_bytes!("fixtures/1x1.png")).unwrap();
-    std::fs::write(path("source.md"), "couverture\n").unwrap();
-    run(test_args(&path("source.md"), &path("couverture.pdf"), None)).unwrap();
+    std::fs::write(path("background.png"), include_bytes!("fixtures/1x1.png")).unwrap();
+    std::fs::write(path("source.md"), "cover\n").unwrap();
+    run(test_args(&path("source.md"), &path("cover.pdf"), None)).unwrap();
     std::fs::write(path("page.md"), "# $title$\n\n$page$ / $pages$\n").unwrap();
-    std::fs::write(path("page.typ"), "#let page(meta) = [Fin de #meta.title]\n").unwrap();
+    std::fs::write(path("page.typ"), "#let page(meta) = [End of #meta.title]\n").unwrap();
     for page in [
-        "fond.png",
-        "couverture.pdf",
+        "background.png",
+        "cover.pdf",
         "page.md",
         "page.typ",
-        "{ fond: couverture.pdf, contenu: page.md, alignement: bas gauche }",
+        "{ background: cover.pdf, content: page.md, align: bottom left }",
     ] {
-        let md = format!("---\ntoc: false\ngarde: {page}\nfin: {page}\n---\n# T\n\ntexte\n");
-        let pages = render(dir.path(), &md, &["-t", "rapport"]);
+        let md = format!("---\ntoc: false\ncover: {page}\nlast-page: {page}\n---\n# T\n\ntext\n");
+        let pages = render(dir.path(), &md, &["-t", "report"]);
         assert_eq!(pages.len(), 3, "{page}");
     }
-    let md = "---\ntoc: false\ngarde: false\n---\n# T\n\ntexte\n";
-    assert_eq!(render(dir.path(), md, &["-t", "rapport"]).len(), 1);
+    let md = "---\ntoc: false\ncover: false\n---\n# T\n\ntext\n";
+    assert_eq!(render(dir.path(), md, &["-t", "report"]).len(), 1);
 }
 
 #[test]
 fn page_settings_can_be_overridden_by_the_document() {
     let dir = tempfile::tempdir().unwrap();
-    let folder = dir.path().join("charte");
+    let folder = dir.path().join("brand");
     std::fs::create_dir(&folder).unwrap();
     std::fs::write(
         folder.join("template.yaml"),
-        "garde: false\ntoc: false\ntaille: 12pt\nfiligrane: X\nnumerotation: true\n\
-         page:\n  format: a5\n  marges: { haut: 1cm }\npied: $page$\n",
+        "cover: false\ntoc: false\nfont-size: 12pt\nwatermark: X\nnumbering: true\n\
+         page:\n  format: a5\n  margins: { top: 1cm }\nfooter: $page$\n",
     )
     .unwrap();
-    let md = "---\ntemplate: ./charte\n---\ntexte\n";
+    let md = "---\ntemplate: ./brand\n---\ntext\n";
     assert!((render(dir.path(), md, &[])[0].0 - 148.0 * MM).abs() < 1.0);
-    let md = "---\ntemplate: ./charte\npage: { format: a4 }\npied: false\n---\ntexte\n";
-    assert!((render(dir.path(), md, &[])[0].0 - 210.0 * MM).abs() < 1.0);
+    let md = "---\ntemplate: ./brand\npage: { format: letter }\nfooter: false\n---\ntext\n";
+    assert!((render(dir.path(), md, &[])[0].0 - 612.0).abs() < 1.0);
 }
 
 #[test]
@@ -564,12 +544,118 @@ fn captions_number_figures_and_tables() {
     std::fs::write(dir.path().join("i.png"), include_bytes!("fixtures/1x1.png")).unwrap();
     std::fs::write(
         dir.path().join("doc.md"),
-        "Tableau : Les *lots*\n\n| a |\n|---|\n| 1 |\n\n![](i.png \"Vue\")\n",
+        "Table: The *lots*\n\n| a |\n|---|\n| 1 |\n\n![](i.png \"View\")\n",
     )
     .unwrap();
     let args = test_args(&dir.path().join("doc.md"), Path::new("x.pdf"), None);
     let source = prepare(&args).unwrap().source;
-    assert!(source.contains("caption: [Les _lots_]"), "{source}");
-    assert!(source.contains("caption: [Vue]"), "{source}");
+    assert!(source.contains("caption: [The _lots_]"), "{source}");
+    assert!(source.contains("caption: [View]"), "{source}");
     pages_of(&args);
+}
+
+/// Whole text of the rendered document.
+fn text_of(dir: &Path, md: &str, extra: &[&str]) -> String {
+    fn walk(frame: &typst::layout::Frame, out: &mut String) {
+        for (_, item) in frame.items() {
+            match item {
+                typst::layout::FrameItem::Group(group) => walk(&group.frame, out),
+                typst::layout::FrameItem::Text(text) => {
+                    out.push_str(&text.text);
+                    out.push(' ');
+                }
+                _ => {}
+            }
+        }
+    }
+    let input = dir.join("doc.md");
+    std::fs::write(&input, md).unwrap();
+    let mut argv = vec!["md2pdf", input.to_str().unwrap()];
+    argv.extend(extra);
+    let doc = prepare(&Args::parse_from(argv)).unwrap();
+    let compiled = compile_doc(&doc.source, &doc.base_dir, &doc.template).unwrap();
+    let mut out = String::new();
+    for page in compiled.pages() {
+        walk(&page.frame, &mut out);
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn generated_texts_follow_the_document_language() {
+    let dir = tempfile::tempdir().unwrap();
+    let doc = |header: &str, text: &str| {
+        format!(
+            "---\n{header}recipients: [{{ name: A }}]\nrevisions: [{{ version: 1 }}]\n---\n\
+             # T\n\n{text}\n\nTable: X\n\n| a |\n|---|\n| 1 |\n"
+        )
+    };
+    let en = "This document describes the results of the yearly security review.";
+    let fr = "Ce document présente les résultats de la vérification annuelle de sécurité.";
+    let de = "Dieses Dokument beschreibt die Ergebnisse der jährlichen Überprüfung.";
+    let report = ["-t", "report", "--toc"];
+    for (header, text, extra, expected) in [
+        (
+            "",
+            en,
+            None,
+            ["Contents", "Recipients", "Revision history", "Table 1"],
+        ),
+        (
+            "",
+            fr,
+            None,
+            [
+                "Table des matières",
+                "Destinataires",
+                "Évolution",
+                "Tableau 1",
+            ],
+        ),
+        (
+            "",
+            de,
+            None,
+            [
+                "Inhaltsverzeichnis",
+                "Empfänger",
+                "Änderungsverlauf",
+                "Tabelle 1",
+            ],
+        ),
+        // The setting wins over detection, and the command line over both.
+        (
+            "lang: es\n",
+            en,
+            None,
+            ["Índice", "Destinatarios", "Historial", "Tabla 1"],
+        ),
+        (
+            "lang: es\n",
+            en,
+            Some("pt-BR"),
+            ["Sumário", "Destinatários", "Histórico", "Tabela 1"],
+        ),
+    ] {
+        let mut args = report.to_vec();
+        if let Some(lang) = extra {
+            args.extend(["--lang", lang]);
+        }
+        let out = text_of(dir.path(), &doc(header, text), &args);
+        for word in expected {
+            assert!(out.contains(word), "{word} missing from: {out}");
+        }
+    }
+}
+
+#[test]
+fn labels_are_available_and_can_be_overridden() {
+    let dir = tempfile::tempdir().unwrap();
+    let md = "---\nlang: fr\nfooter: $notice$\n---\n# T\n";
+    let out = text_of(dir.path(), md, &["-t", "report"]);
+    assert!(out.contains("Tous droits réservés"), "{out}");
+    let md =
+        "---\nlang: pl\nlabels: { recipients: Odbiorcy }\nrecipients: [{ name: A }]\n---\n# T\n";
+    let out = text_of(dir.path(), md, &["-t", "report"]);
+    assert!(out.contains("Odbiorcy") && out.contains("Company"), "{out}");
 }

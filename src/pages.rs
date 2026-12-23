@@ -1,8 +1,8 @@
-//! Éléments extérieurs au texte : page de garde, dernière page, en-tête et pied.
+//! Everything around the text: cover, last page, header and footer.
 //!
-//! Une page (`garde` ou `fin`) est `false`, un fichier, ou un groupe
-//! `{ fond, contenu, alignement, marges }`. Un fichier PDF ou image devient le
-//! fond de la page, un fichier `.md` ou `.typ` son contenu.
+//! A page (`cover` or `last-page`) is `false`, a file, or a group
+//! `{ background, content, align, margins }`. A PDF or image file becomes the
+//! background of the page, a `.md` or `.typ` file its content.
 
 use std::path::{Path, PathBuf};
 
@@ -12,20 +12,20 @@ use crate::convert::{convert, ConvertOptions};
 use crate::escape::escape_string;
 use crate::meta::{Metadata, Value};
 
-const PAGES: [&str; 2] = ["garde", "fin"];
-const BANDS: [&str; 2] = ["entete", "pied"];
-/// Champs `$nom$` calculés par le template.
-const COMPUTED: [&str; 4] = ["page", "pages", "destinataires", "evolutions"];
+const PAGES: [&str; 2] = ["cover", "last-page"];
+const BANDS: [&str; 2] = ["header", "footer"];
+/// `$name$` fields computed by the template.
+const COMPUTED: [&str; 5] = ["notice", "page", "pages", "recipients", "revisions"];
 
-/// Rend absolus les chemins, relatifs au dossier du fichier qui les contient,
-/// et ramène `garde` et `fin` à leur forme complète.
+/// Makes paths absolute, from the folder of the file that holds them, and
+/// expands `cover` and `last-page` to their full form.
 pub fn resolve_paths(meta: &mut Metadata, dir: &Path) -> Result<()> {
     for (key, value) in &mut meta.0 {
         match (key.as_str(), value) {
             ("logo", Value::Text(path)) => absolute(path, dir).context("logo")?,
             ("page", Value::Map(map)) => {
                 for (k, v) in map {
-                    if let (true, Value::Text(path)) = (k.starts_with("fond"), v) {
+                    if let (true, Value::Text(path)) = (k.starts_with("background"), v) {
                         absolute(path, dir).context("page")?;
                     }
                 }
@@ -33,19 +33,19 @@ pub fn resolve_paths(meta: &mut Metadata, dir: &Path) -> Result<()> {
             (page, value) if PAGES.contains(&page) => {
                 if let Value::Text(file) = value {
                     let part = if is_background(file) {
-                        // Une image seule est la page entière.
+                        // An image alone is the whole page.
                         vec![
-                            ("fond".to_string(), Value::Text(file.clone())),
-                            ("contenu".to_string(), Value::Bool(false)),
+                            ("background".to_string(), Value::Text(file.clone())),
+                            ("content".to_string(), Value::Bool(false)),
                         ]
                     } else {
-                        vec![("contenu".to_string(), Value::Text(file.clone()))]
+                        vec![("content".to_string(), Value::Text(file.clone()))]
                     };
                     *value = Value::Map(part);
                 }
                 if let Value::Map(map) = value {
                     for (k, v) in map {
-                        if let ("fond" | "contenu", Value::Text(path)) = (k.as_str(), v) {
+                        if let ("background" | "content", Value::Text(path)) = (k.as_str(), v) {
                             absolute(path, dir).with_context(|| page.to_string())?;
                         }
                     }
@@ -60,7 +60,7 @@ pub fn resolve_paths(meta: &mut Metadata, dir: &Path) -> Result<()> {
 fn absolute(path: &mut String, dir: &Path) -> Result<()> {
     let full = dir.join(&*path);
     if !full.is_file() {
-        bail!("fichier introuvable : {}", full.display());
+        bail!("file not found: {}", full.display());
     }
     *path = full.canonicalize()?.to_string_lossy().into_owned();
     Ok(())
@@ -76,14 +76,14 @@ fn is_background(file: &str) -> bool {
     )
 }
 
-/// Convertit en Typst le contenu des pages, de l'en-tête et du pied. À appeler
-/// une fois tous les réglages réunis.
+/// Converts the content of the pages, header and footer to Typst. To be called
+/// once all settings are merged.
 pub fn render(meta: &mut Metadata, warnings: &mut Vec<String>) -> Result<()> {
     let known: Vec<String> = meta.0.iter().map(|(k, _)| k.clone()).collect();
     let mut check = |text: &str, place: &str| {
         for field in fields(text) {
             if !known.iter().any(|k| k == field) && !COMPUTED.contains(&field) {
-                warnings.push(format!("{place} : le champ ${field}$ n'est pas renseigné"));
+                warnings.push(format!("{place}: field ${field}$ is not set"));
             }
         }
     };
@@ -92,13 +92,13 @@ pub fn render(meta: &mut Metadata, warnings: &mut Vec<String>) -> Result<()> {
         if PAGES.contains(&key.as_str()) {
             let Value::Map(map) = value else { continue };
             for (k, v) in map {
-                if let ("contenu", Value::Text(path)) = (k.as_str(), &*v) {
+                if let ("content", Value::Text(path)) = (k.as_str(), &*v) {
                     *v = Value::Typst(page_content(path, key, &mut check, &mut notes)?);
                 }
             }
         } else if BANDS.contains(&key.as_str()) {
             if let Value::Text(text) = value {
-                *value = Value::Map(vec![("centre".to_string(), Value::Text(text.clone()))]);
+                *value = Value::Map(vec![("center".to_string(), Value::Text(text.clone()))]);
             }
             let Value::Map(map) = value else { continue };
             for (_, v) in map {
@@ -123,14 +123,14 @@ fn page_content(
 ) -> Result<String> {
     let file = PathBuf::from(path);
     match file.extension().and_then(|e| e.to_str()) {
-        // Le fichier définit `#let page(meta) = …`.
+        // The file defines `#let page(meta) = …`.
         Some("typ") => Ok(format!(
             "{{ import \"{}\": page; page }}",
             escape_string(path)
         )),
         Some("md") => {
-            let text = std::fs::read_to_string(&file)
-                .with_context(|| format!("impossible de lire {path}"))?;
+            let text =
+                std::fs::read_to_string(&file).with_context(|| format!("cannot read {path}"))?;
             check(&text, place);
             let result = convert(
                 &text,
@@ -143,11 +143,11 @@ fn page_content(
             notes.extend(result.warnings);
             Ok(format!("[\n{}\n]", result.body.trim_end()))
         }
-        _ => bail!("{place} : le contenu doit être un fichier .md ou .typ ({path})"),
+        _ => bail!("{place}: content must be a .md or .typ file ({path})"),
     }
 }
 
-/// Noms des champs `$nom$` d'un texte.
+/// Names of the `$name$` fields of a text.
 fn fields(text: &str) -> Vec<&str> {
     let parts: Vec<&str> = text.split('$').collect();
     let mut found = Vec::new();
@@ -177,13 +177,13 @@ mod tests {
             fields("$title$ : $page$/$pages$"),
             ["title", "page", "pages"]
         );
-        assert!(fields("de 5 $ à 10 $").is_empty());
+        assert!(fields("from $ 5 to $ 10").is_empty());
     }
 
     #[test]
     fn unknown_fields_are_reported() {
         let mut meta = Metadata(vec![(
-            "pied".to_string(),
+            "footer".to_string(),
             Value::Text("$titel$ $page$".to_string()),
         )]);
         let mut warnings = Vec::new();
@@ -195,10 +195,10 @@ mod tests {
     #[test]
     fn missing_page_file_is_an_error() {
         let mut meta = Metadata(vec![(
-            "garde".to_string(),
-            Value::Text("absente.pdf".to_string()),
+            "cover".to_string(),
+            Value::Text("missing.pdf".to_string()),
         )]);
         let err = resolve_paths(&mut meta, Path::new("/tmp")).unwrap_err();
-        assert!(format!("{err:#}").contains("absente.pdf"));
+        assert!(format!("{err:#}").contains("missing.pdf"));
     }
 }

@@ -1,16 +1,15 @@
-//! Échappement du markup Typst.
+//! Escaping of Typst markup.
 
-/// Échappe un texte destiné au contexte markup Typst.
+/// Escapes text for a Typst markup context.
 ///
-/// `#`, `*`, `_`, `` ` ``, `$`, `\\`, `<`, `>`, `@`, `~`, `[`, `]` sont
-/// échappés partout ; `+`, `-`, `=`, `/` et `1.` seulement en début de ligne
-/// (après espaces), où ils ouvriraient une liste, un titre ou un
-/// commentaire. Les crochets ferment/ouvrent des blocs de contenu
-/// (`#quote[...]`, `#link(...)[...]`).
+/// `#`, `*`, `_`, `` ` ``, `$`, `\`, `<`, `>`, `@`, `~`, `[`, `]` are escaped
+/// everywhere; `+`, `-`, `=`, `/` and `1.` only at the start of a line, where
+/// they would open a list, a heading or a comment. Brackets would open or close
+/// content blocks (`#quote[...]`).
 ///
-/// Les raccourcis typographiques de Typst sont aussi neutralisés : `//`
-/// (commentaire), `--` et `---` (tirets), `...` (points de suspension), `-?`
-/// (césure) et `-1` (signe moins). Le texte ressort tel qu'il a été écrit.
+/// Typst shorthands are neutralized too: `//` (comment), `--` and `---`
+/// (dashes), `...` (ellipsis), `-?` (soft hyphen) and `-1` (minus sign). Text
+/// comes out as written.
 pub fn escape_text(s: &str) -> String {
     const ALWAYS: &[char] = &['#', '*', '_', '`', '$', '\\', '<', '>', '@', '~', '[', ']'];
     const LINE_START: &[char] = &['+', '-', '=', '/'];
@@ -37,7 +36,7 @@ pub fn escape_text(s: &str) -> String {
     out
 }
 
-/// Échappe un texte destiné à une chaîne littérale Typst `"..."`.
+/// Escapes text for a Typst string literal `"..."`.
 pub fn escape_string(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
@@ -102,7 +101,7 @@ mod tests {
 
     #[test]
     fn escape_text_escapes_brackets() {
-        // `]` fermerait un bloc de contenu typst (#quote[...], #link(...)[...]).
+        // `]` would close a Typst content block (#quote[...], #link(...)[...]).
         assert_eq!(
             escape_text("crochet ] et [ ouvrant"),
             "crochet \\] et \\[ ouvrant"

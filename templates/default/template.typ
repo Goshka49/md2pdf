@@ -1,5 +1,5 @@
-// Template par défaut : bloc de titre et sommaire facultatifs. La mise en page
-// vient du style (assets/style.typ, ou celui passé avec --style).
+// Default template: optional title block and table of contents. The layout comes
+// from the style (assets/style.typ, or the one passed with --style).
 
 #let template(meta, body) = {
   let title = meta.at("title", default: none)
@@ -22,7 +22,8 @@
   }
 
   if meta.at("toc", default: false) == true {
-    outline(title: [Sommaire], indent: auto)
+    // Typst translates the title to the document language.
+    outline(title: auto, indent: auto)
     pagebreak(weak: true)
   }
 

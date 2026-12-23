@@ -1,0 +1,42 @@
+# md2pdf template. Every key is optional.
+# Paths are relative to this folder. A document can override any setting in its
+# own header.
+
+organization: My company
+color: "#1a365d"
+# logo: logo.png
+# font: Calibri            # installed font, or placed in a fonts/ subfolder
+# font-size: 11pt
+# justify: true
+# headings: { color: "#1a365d", underline: false }
+# numbering: true          # headings numbered 1, 1.1, 1.1.1
+# watermark: DRAFT
+# lang: en                 # detected from the text when not set
+sidebar: true              # colored band on the left
+
+page:
+  format: a4               # a4, a5, letter, legal...
+  # margins: { top: 2.5cm, bottom: 2.5cm, left: 2.5cm, right: 2.5cm }
+  # background: letterhead.pdf         # PDF or image, under every page
+  # background-landscape: letterhead-landscape.pdf
+
+# Three areas: left, center, right. Available fields: $title$, $author$, $date$,
+# $reference$, $organization$, $logo$, $notice$, $page$, $pages$, and any key added
+# here or in the document. Use `false` to remove the header or footer.
+header:
+  left: $logo$
+footer:
+  center: $title$ | $organization$
+  right: $page$ / $pages$
+
+# Cover and last page. Either:
+#   cover: false                       none
+#   cover: cover.pdf                   full page from a PDF or an image
+#   cover: cover.md                    Markdown text, with the same fields
+#   cover: { background: cover.pdf, content: cover.md, align: bottom left }
+cover:
+  content: cover.md
+  align: center
+last-page:
+  content: last-page.md
+  align: center

@@ -1,5 +1,5 @@
-//! Régression : cas signalés par la revue finale (blocs dans les items de liste,
-//! footnotes/citations avec blocs larges, références multiples, #include).
+//! Regressions: blocks in list items, footnotes and quotes with wide blocks,
+//! repeated references.
 
 use md2pdf::convert::{convert, ConvertOptions, ConvertResult};
 
@@ -14,7 +14,7 @@ fn conv(md: &str) -> ConvertResult {
     convert(md, &opts())
 }
 
-/// Convertit dans un thread pour détecter un éventuel blocage (boucle infinie).
+/// Converts in a thread, to detect an infinite loop.
 fn convert_with_timeout(md: &str) -> Result<ConvertResult, &'static str> {
     let (tx, rx) = std::sync::mpsc::channel();
     let md = md.to_string();
@@ -22,52 +22,55 @@ fn convert_with_timeout(md: &str) -> Result<ConvertResult, &'static str> {
         let _ = tx.send(conv(&md));
     });
     rx.recv_timeout(std::time::Duration::from_secs(5))
-        .map_err(|_| "conversion bloquée (boucle infinie probable)")
+        .map_err(|_| "conversion is stuck (likely an infinite loop)")
 }
 
 #[test]
 fn item_with_code_block_does_not_hang() {
     let md = "- item\n\n    ```rust\n    let x = 1;\n    ```\n";
-    let result = convert_with_timeout(md).expect("conversion bloquée : item avec bloc de code");
-    assert!(result.body.contains("```rust"), "code absent du corps");
+    let result = convert_with_timeout(md).expect("stuck: item with a code block");
+    assert!(
+        result.body.contains("```rust"),
+        "code missing from the body"
+    );
 }
 
 #[test]
 fn item_with_heading_quote_and_table_does_not_hang() {
     let md = "\
-- un titre
+- a heading
 
-    # Sous-titre
+    # Subheading
 
-- une citation
+- a quote
 
-    > du texte cité
+    > quoted text
 
-- un tableau
+- a table
 
     | a | b |
     | --- | --- |
     | 1 | 2 |
 ";
-    let result = convert_with_timeout(md).expect("conversion bloquée : item avec bloc");
-    assert!(result.body.contains("Sous-titre"));
-    assert!(result.body.contains("du texte cité"));
+    let result = convert_with_timeout(md).expect("stuck: item with a block");
+    assert!(result.body.contains("Subheading"));
+    assert!(result.body.contains("quoted text"));
     assert!(result.body.contains("columns: 2"));
 }
 
 #[test]
 fn item_two_paragraphs_are_separated() {
-    let result = conv("- premier\n\n  deuxième\n");
+    let result = conv("- first\n\n  second\n");
     assert!(
-        !result.body.contains("premierdeuxième"),
-        "paragraphes collés : {}",
+        !result.body.contains("firstsecond"),
+        "merged paragraphs: {}",
         result.body
     );
-    assert!(result.body.contains("premier"));
-    assert!(result.body.contains("deuxième"));
+    assert!(result.body.contains("first"));
+    assert!(result.body.contains("second"));
     assert!(
         result.body.contains("\n\n") || result.body.contains("#super"),
-        "absence de séparation entre paragraphes : {}",
+        "paragraphs not separated: {}",
         result.body
     );
 }
@@ -81,24 +84,24 @@ fn footnote_with_wide_block_does_not_leave_open_landscape() {
     let result = conv(&md);
     assert!(
         !result.body.contains("#page(flipped: true)["),
-        "section paysage non fermée dans la footnote : {}",
+        "landscape section left open in the footnote: {}",
         result.body
     );
 }
 
 #[test]
 fn footnote_reference_twice_defines_once() {
-    let md = "# T\n\nUn[^1] et deux[^1].\n\n[^1]: La note.\n";
+    let md = "# T\n\nOne[^1] and two[^1].\n\n[^1]: The note.\n";
     let result = conv(md);
     assert_eq!(
         result.body.matches("#footnote[").count(),
         1,
-        "note dupliquée : {}",
+        "duplicated note: {}",
         result.body
     );
     assert!(
         result.body.contains("#super["),
-        "renvoi de note absent : {}",
+        "missing note reference: {}",
         result.body
     );
 }
@@ -106,13 +109,13 @@ fn footnote_reference_twice_defines_once() {
 #[test]
 fn quote_with_wide_block_does_not_open_landscape() {
     let md = format!(
-        "# T\n\n> citation\n>\n>     ```\n>     {}\n>     ```\n",
+        "# T\n\n> quote\n>\n>     ```\n>     {}\n>     ```\n",
         "z".repeat(100)
     );
     let result = conv(&md);
     assert!(
         !result.body.contains("#page(flipped: true)["),
-        "#page dans #quote : {}",
+        "#page inside #quote: {}",
         result.body
     );
 }

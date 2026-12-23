@@ -1,4 +1,4 @@
-//! Métadonnées YAML placées en tête du document.
+//! YAML metadata at the top of the document.
 
 use anyhow::{anyhow, bail, Context, Result};
 use yaml_rust2::parser::{Event, EventReceiver, Parser};
@@ -6,10 +6,10 @@ use yaml_rust2::scanner::TScalarStyle;
 
 use crate::escape::escape_string;
 
-/// Valeur de métadonnée.
+/// Metadata value.
 ///
-/// Les nombres et les dates gardent leur écriture d'origine : la version
-/// `1.10` ne doit pas devenir `1.1`.
+/// Numbers and dates keep their original spelling: version `1.10` must not
+/// become `1.1`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
     Null,
@@ -17,11 +17,11 @@ pub enum Value {
     Text(String),
     List(Vec<Value>),
     Map(Vec<(String, Value)>),
-    /// Code Typst déjà produit par md2pdf.
+    /// Typst code already produced by md2pdf.
     Typst(String),
 }
 
-/// Métadonnées du document, dans l'ordre du fichier.
+/// Document metadata, in file order.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Metadata(pub Vec<(String, Value)>);
 
@@ -44,14 +44,14 @@ impl Metadata {
         }
     }
 
-    /// Complète avec les valeurs de `defaults` pour les clés absentes, y compris
-    /// à l'intérieur des groupes (`page`, `pied`…).
+    /// Fills in missing keys from `defaults`, including inside groups (`page`,
+    /// `footer`…).
     pub fn add_defaults(&mut self, defaults: Metadata) {
         merge(&mut self.0, defaults.0);
     }
 
-    /// Dictionnaire Typst équivalent. Un texte de plusieurs lignes est du
-    /// Markdown : `render` le convertit en contenu Typst.
+    /// Equivalent Typst dictionary. Multi-line text is Markdown: `render`
+    /// converts it to Typst content.
     pub fn to_typst(&self, render: &mut dyn FnMut(&str) -> String) -> String {
         map_to_typst(&self.0, render)
     }
@@ -103,10 +103,10 @@ fn value_to_typst(value: &Value, render: &mut dyn FnMut(&str) -> String) -> Stri
     }
 }
 
-/// Sépare les métadonnées du corps Markdown.
+/// Separates the metadata from the Markdown body.
 ///
-/// L'en-tête doit commencer à la première ligne. Un `---` suivi d'une ligne
-/// vide reste un séparateur Markdown.
+/// The header must start on the first line. A `---` followed by a blank line
+/// remains a Markdown rule.
 pub fn split(document: &str) -> Result<(Metadata, &str)> {
     let document = document.strip_prefix('\u{feff}').unwrap_or(document);
     let mut lines = document.split_inclusive('\n');
@@ -120,9 +120,9 @@ pub fn split(document: &str) -> Result<(Metadata, &str)> {
             break;
         }
         if matches!(line.trim_end(), "---" | "...") {
-            // +1 : la ligne `---` d'ouverture ne fait pas partie du YAML analysé.
+            // +1: the opening `---` line is not part of the parsed YAML.
             return match parse(&document[start..end], 1)
-                .context("métadonnées en tête du document")?
+                .context("metadata at the top of the document")?
             {
                 Some(meta) => Ok((meta, &document[end + line.len()..])),
                 None => Ok((Metadata::default(), document)),
@@ -133,16 +133,16 @@ pub fn split(document: &str) -> Result<(Metadata, &str)> {
     Ok((Metadata::default(), document))
 }
 
-/// Analyse un fichier de réglages communs (`md2pdf.yaml`).
+/// Parses a shared settings file (`md2pdf.yaml`).
 pub fn parse_file(yaml: &str) -> Result<Metadata> {
-    parse(yaml, 0)?.context("un dictionnaire YAML (`clé: valeur`) est attendu")
+    parse(yaml, 0)?.context("a YAML dictionary (`key: value`) is expected")
 }
 
-/// Analyse le YAML. `None` s'il ne s'agit pas d'un dictionnaire.
-/// `line_offset` est ajouté aux numéros de ligne des erreurs.
+/// Parses YAML. `None` if it is not a dictionary. `line_offset` is added to the
+/// line numbers of errors.
 fn parse(yaml: &str, line_offset: usize) -> Result<Option<Metadata>> {
-    // Les espaces et tabulations de fin de ligne n'ont pas de sens ici, mais
-    // une tabulation suffit à faire échouer l'analyse.
+    // Trailing spaces and tabs mean nothing here, but a single tab is enough to
+    // make the parser fail.
     let clean: String = yaml
         .lines()
         .map(|l| format!("{}\n", l.trim_end()))
@@ -152,13 +152,13 @@ fn parse(yaml: &str, line_offset: usize) -> Result<Option<Metadata>> {
         .load(&mut builder, false)
         .map_err(|e| {
             anyhow!(
-                "YAML invalide, ligne {} : {}",
+                "invalid YAML, line {}: {}",
                 e.marker().line() + line_offset,
                 e.info()
             )
         })?;
     if builder.has_alias {
-        bail!("YAML : les alias (`*nom`) ne sont pas pris en charge");
+        bail!("YAML aliases (`*name`) are not supported");
     }
     Ok(match builder.root {
         Some(Value::Map(map)) => Some(Metadata(map)),
@@ -265,6 +265,6 @@ mod tests {
     #[test]
     fn invalid_yaml_reports_the_line_of_the_document() {
         let err = split("---\ntitle: a\nb: c: d\n---\n").unwrap_err();
-        assert!(format!("{err:#}").contains("ligne 3"), "{err:#}");
+        assert!(format!("{err:#}").contains("line 3"), "{err:#}");
     }
 }

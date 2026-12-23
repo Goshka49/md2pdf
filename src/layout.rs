@@ -1,58 +1,58 @@
-//! Mesure des blocs dans la vraie mise en page.
+//! Measures blocks in the real layout.
 //!
-//! La largeur d'un tableau ou d'un bloc de code dépend du style (police,
-//! marges, format de page). Le document est donc compilé une première fois
-//! avec une sonde par bloc, puis converti à nouveau selon les mesures lues.
+//! The width of a table or code block depends on the style (font, margins, page
+//! size). The document is therefore compiled once with one probe per block,
+//! then converted again using the measurements.
 
 use typst::foundations::{Label, Value};
 use typst::introspection::{Introspector, MetadataElem};
 use typst::utils::PicoStr;
 use typst_layout::PagedDocument;
 
-/// Place qu'occupe un bloc.
+/// Room taken by a block.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BlockLayout {
-    /// Trop large pour une page portrait.
+    /// Too wide for a portrait page.
     pub wide: bool,
-    /// Trop haut, en portrait, pour être gardé d'un seul tenant.
+    /// Too tall, in portrait, to be kept in one piece.
     pub tall: bool,
-    /// Trop haut, en paysage, pour être gardé d'un seul tenant.
+    /// Too tall, in landscape, to be kept in one piece.
     pub tall_landscape: bool,
 }
 
-const LABEL: &str = "md2pdf-mesures";
+const LABEL: &str = "md2pdf-layout";
 
-/// Fonctions Typst des sondes. Au-delà de la moitié d'une page, un tableau
-/// peut être coupé : le garder entier laisserait un grand blanc.
+/// Typst functions of the probes. Beyond half a page, a table may be split:
+/// keeping it whole would leave a large gap.
 const HELPERS: &str = r#"
-  let marge(cote) = {
+  let margin-of(side) = {
     let m = page.margin
     if type(m) == dictionary {
-      let autre = if cote == "left" { "inside" } else { "outside" }
-      m = m.at(cote, default: m.at(autre, default: m.at("rest", default: auto)))
+      let other = if side == "left" { "inside" } else { "outside" }
+      m = m.at(side, default: m.at(other, default: m.at("rest", default: auto)))
     }
     if m == auto { return 2.5 / 21 * calc.min(page.width, page.height) }
-    let total = if cote in ("left", "right") { page.width } else { page.height }
+    let total = if side in ("left", "right") { page.width } else { page.height }
     let m = m + 0%
     m.length.to-absolute() + m.ratio * total
   }
-  let cotes = marge("left") + marge("right")
-  let bouts = marge("top") + marge("bottom")
-  let (l, h) = (page.width - cotes, page.height - bouts)
-  let (lp, hp) = (page.height - cotes, page.width - bouts)
-  let haut(contenu, l, h) = measure(contenu, width: l).height > h / 2
-  // Un bloc de code est trop large si ses lignes sont repliées.
-  let code(contenu) = {
-    let replie = measure(contenu, width: l).height
-    (replie > measure(contenu, width: 100 * l).height + 0.1pt, false, false)
+  let sides = margin-of("left") + margin-of("right")
+  let ends = margin-of("top") + margin-of("bottom")
+  let (w, h) = (page.width - sides, page.height - ends)
+  let (lw, lh) = (page.height - sides, page.width - ends)
+  let tall(content, w, h) = measure(content, width: w).height > h / 2
+  // A code block is too wide if its lines wrap.
+  let code-probe(content) = {
+    let wrapped = measure(content, width: w).height
+    (wrapped > measure(content, width: 100 * w).height + 0.1pt, false, false)
   }
-  // Un tableau est trop large si ses mots les plus longs ne tiennent pas.
-  let tableau(mots, contenu) = {
-    (measure(mots).width > l, haut(contenu, l, h), haut(contenu, lp, hp))
+  // A table is too wide if its longest words do not fit.
+  let table-probe(words, content) = {
+    (measure(words).width > w, tall(content, w, h), tall(content, lw, lh))
   }
 "#;
 
-/// Markup à ajouter en fin de document pour mesurer les blocs.
+/// Markup appended to the document to measure its blocks.
 pub fn probe_markup(probes: &[String]) -> String {
     format!(
         "\n\n#context {{{HELPERS}  [#metadata((\n{}))<{LABEL}>]\n}}\n",
@@ -60,7 +60,7 @@ pub fn probe_markup(probes: &[String]) -> String {
     )
 }
 
-/// Relit les mesures d'un document compilé avec ses sondes.
+/// Reads the measurements of a document compiled with its probes.
 pub fn read(doc: &PagedDocument) -> Vec<BlockLayout> {
     let Some(label) = Label::new(PicoStr::intern(LABEL)) else {
         return Vec::new();

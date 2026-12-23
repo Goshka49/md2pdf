@@ -1,50 +1,49 @@
-# Rapport d'installation
+# Installation report
 
-Document de démonstration de la conversion **Markdown → PDF** avec `md2pdf`.
+Demonstration of the **Markdown to PDF** conversion with `md2pdf`.
 
-## Contexte
+## Context
 
-Ce montage montre les fonctionnalités principales : titres, listes, citation,
-tableaux, blocs de code, notes de bas de page et séparateurs.
+This document shows the main features: headings, lists, quotes, tables, code
+blocks, footnotes and rules.
 
-- Listes à puces avec **gras** et *italique*.
-- Liste ordonnée :
-  1. Premier élément
-  2. Second élément
+- Bullet lists with **bold** and *italic*.
+- Numbered list:
+  1. First item
+  2. Second item
 
-> Une citation de démonstration, avec du *italique* et du **gras**.
+> A sample quote, with *italic* and **bold** text.
 
-## Tableau large
+## Wide table
 
-Le tableau ci-dessous a trop de colonnes pour une page portrait : il déclenche
-le passage en **paysage** automatique, puis le retour au portrait.
+The table below has too many columns for a portrait page: it moves to
+**landscape** automatically, then the document returns to portrait.
 
-| Identifiant | Responsable | Vulnérabilité | Classification | Remédiation | Disponibilité | Confidentialité | Commentaires |
+| Identifier | Responsible | Vulnerability | Classification | Remediation | Availability | Confidentiality | Observations |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| SRV-001 | Exploitation | Critique | Interne | Planifiée | Élevée | Moyenne | Aucun |
+| SRV-001 | Operations | Critical | Internal | Scheduled | High | Medium | None |
 
-Une cellule contenant une longue phrase revient simplement à la ligne.
+A cell holding a long sentence simply wraps.
 
 ## Code
 
-Le bloc ci-dessous contient une ligne très longue pour démontrer le même
-comportement en paysage pour les blocs de code.
+The block below holds a very long line, to show the same behavior for code.
 
 ```bash
-# Ligne volontairement très longue : elle dépasse la largeur de la page et
-# place le bloc de code en paysage.
-printf '%s\n' "une ligne de sortie encore plus longue pour montrer le comportement du bloc de code en paysage"
+# Very long line on purpose: it is wider than the page, so the code block moves
+# to a landscape page.
+printf '%s\n' "an even longer output line, to show how the code block behaves on a landscape page of the document"
 ```
 
-## Note de bas de page
+## Footnote
 
-Un paragraphe avec une note de bas de page.[^demo]
+A paragraph with a footnote.[^demo]
 
-[^demo]: La note de bas de page de démonstration.
+[^demo]: The sample footnote.
 
 ---
 
 ## Conclusion
 
-Le document se termine ici. La pagination est gérée par Typst : aucun
-paragraphe n'est coupé au milieu, et les blocs larges passent en paysage.
+The document ends here. Typst handles pagination: short tables are kept whole,
+and wide blocks move to landscape.

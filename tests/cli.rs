@@ -18,32 +18,25 @@ fn default_output_appends_pdf_when_no_extension() {
 }
 
 #[test]
-fn unknown_option_is_french_and_exit_2() {
+fn unknown_option_exits_with_2() {
     let out = Command::new(env!("CARGO_BIN_EXE_md2pdf"))
         .arg("--nope")
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("inconnu"), "stderr : {stderr}");
-    assert!(
-        !stderr.contains("unexpected argument"),
-        "message anglais resté : {stderr}"
-    );
+    assert!(stderr.contains("unexpected argument"), "stderr: {stderr}");
 }
 
 #[test]
-fn missing_input_is_french_and_exit_1() {
+fn missing_input_exits_with_1() {
     let out = Command::new(env!("CARGO_BIN_EXE_md2pdf"))
-        .arg("fichier-inexistant.md")
+        .arg("no-such-file.md")
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("n'existe pas"),
-        "message non francisé : {stderr}"
-    );
+    assert!(stderr.contains("does not exist"), "stderr: {stderr}");
 }
 
 #[test]
@@ -51,7 +44,7 @@ fn dry_run_does_not_write_pdf() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("in.md");
     let out = dir.path().join("out.pdf");
-    std::fs::write(&input, "# T\n\ntexte\n").unwrap();
+    std::fs::write(&input, "# T\n\ntext\n").unwrap();
 
     let status = Command::new(env!("CARGO_BIN_EXE_md2pdf"))
         .arg(&input)
@@ -60,6 +53,6 @@ fn dry_run_does_not_write_pdf() {
         .arg("--dry-run")
         .status()
         .unwrap();
-    assert!(status.success(), "dry-run en échec");
-    assert!(!out.exists(), "dry-run a écrit un PDF");
+    assert!(status.success(), "dry run failed");
+    assert!(!out.exists(), "dry run wrote a PDF");
 }

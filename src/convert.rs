@@ -1,4 +1,4 @@
-//! Conversion Markdown → markup Typst.
+//! Markdown to Typst markup conversion.
 
 use crate::directives::{self, Directive, Zone};
 use crate::escape::{escape_string, escape_text};
@@ -11,20 +11,20 @@ use std::path::{Component, Path, PathBuf};
 
 type Iter<'e> = std::iter::Peekable<std::vec::IntoIter<Event<'e>>>;
 
-/// Options de conversion.
+/// Conversion options.
 #[derive(Clone)]
 pub struct ConvertOptions {
-    /// Bascule automatique des blocs larges (`<!-- paysage -->` fonctionne
-    /// dans tous les cas).
+    /// Automatically turn wide blocks to landscape (`<!-- landscape -->` always
+    /// works).
     pub auto_landscape: bool,
-    /// Le titre du document est affiché par le template : un titre de niveau 1
-    /// placé en tête du Markdown n'est pas répété dans le corps.
+    /// The template displays the document title: a level 1 heading opening the
+    /// Markdown is not repeated in the body.
     pub extract_title: bool,
-    /// Titre donné par les métadonnées, s'il existe.
+    /// Title given by the metadata, if any.
     pub title: Option<String>,
-    /// Dossier du fichier Markdown d'entrée (résolution des images).
+    /// Folder of the input Markdown file, used to resolve images.
     pub base_dir: PathBuf,
-    /// Écrit des chemins d'image absolus (fichier hors du dossier du document).
+    /// Write absolute image paths (for a file outside the document folder).
     pub absolute_images: bool,
 }
 
@@ -40,23 +40,24 @@ impl Default for ConvertOptions {
     }
 }
 
-/// Résultat de la conversion : markup Typst + avertissements.
+/// Conversion result: Typst markup and warnings.
 pub struct ConvertResult {
     pub body: String,
     pub warnings: Vec<String>,
-    /// Titre extrait du Markdown (voir `extract_title`).
+    /// Title extracted from the Markdown (see `extract_title`).
     pub title: Option<String>,
-    /// Sonde Typst de chaque bloc à mesurer, dans l'ordre du document.
+    /// Typst probe of each block to measure, in document order.
     pub probes: Vec<String>,
 }
 
-/// Convertit du Markdown en markup Typst, sans mesure : tout est en portrait.
+/// Converts Markdown to Typst markup without measurements: everything is
+/// portrait.
 pub fn convert(markdown: &str, opts: &ConvertOptions) -> ConvertResult {
     convert_with(markdown, opts, &[])
 }
 
-/// Convertit du Markdown en plaçant chaque bloc selon sa mesure. `layouts`
-/// suit l'ordre des sondes (`probes`) d'une première conversion.
+/// Converts Markdown, placing each block according to its measurement.
+/// `layouts` follows the order of the `probes` of a first conversion.
 pub fn convert_with(
     markdown: &str,
     opts: &ConvertOptions,
@@ -78,8 +79,8 @@ pub fn convert_with(
     let mut warnings: Vec<String> = Vec::new();
     if markdown.lines().any(|l| l.starts_with(":::")) {
         warnings.push(
-            "les blocs « ::: » ne sont pas pris en charge : utiliser <!-- paysage --> … \
-             <!-- /paysage --> ou <!-- saut-de-page -->"
+            "`:::` blocks are not supported: use <!-- landscape --> … \
+             <!-- /landscape --> or <!-- page-break -->"
                 .to_string(),
         );
     }
@@ -96,11 +97,11 @@ pub fn convert_with(
     result
 }
 
-/// Retire du corps le titre du document et remonte les autres titres : la
-/// première partie est au niveau 1, que le document commence à `#` ou à `##`.
+/// Removes the document title from the body and promotes the other headings:
+/// the first section is at level 1, whether the document starts at `#` or `##`.
 ///
-/// Un titre de niveau 1 en tête de document est le titre s'il est le seul de
-/// ce niveau, ou s'il répète celui des métadonnées.
+/// A level 1 heading opening the document is its title if it is the only one at
+/// that level, or if it repeats the title from the metadata.
 fn extract_title(events: &mut Vec<Event>, known: Option<&str>) -> Option<String> {
     let is_h1 = |e: &Event| matches!(e, Event::Start(Tag::Heading { level, .. }) if *level == HeadingLevel::H1);
     let mut found = None;
@@ -138,19 +139,37 @@ fn extract_title(events: &mut Vec<Event>, known: Option<&str>) -> Option<String>
     found
 }
 
-/// Titres visés par des liens internes (`[texte](#titre)`).
+/// Prose of a document, without code or markup.
+pub fn plain_text(markdown: &str) -> String {
+    let mut text = String::new();
+    let mut in_code = false;
+    for ev in Parser::new_ext(markdown, Options::ENABLE_TABLES) {
+        match ev {
+            Event::Start(Tag::CodeBlock(_)) => in_code = true,
+            Event::End(TagEnd::CodeBlock) => in_code = false,
+            Event::Text(t) if !in_code => {
+                text.push_str(&t);
+                text.push(' ');
+            }
+            _ => {}
+        }
+    }
+    text
+}
+
+/// Headings targeted by internal links (`[text](#heading)`).
 #[derive(Default)]
 struct Anchors {
-    /// Étiquette Typst de chaque titre visé, par rang du titre.
+    /// Typst label of each targeted heading, by heading rank.
     labels: HashMap<usize, String>,
-    /// Ancre écrite dans le document -> étiquette Typst.
+    /// Anchor written in the document -> Typst label.
     targets: HashMap<String, String>,
 }
 
 impl Anchors {
     fn collect(events: &[Event]) -> Self {
         let mut wanted: HashSet<String> = HashSet::new();
-        // Pour chaque titre : ses ancres possibles, de la plus à la moins sûre.
+        // Possible anchors of each heading, most reliable first.
         let mut headings: Vec<Vec<String>> = Vec::new();
         let mut current: Option<String> = None;
         let mut seen: HashMap<String, usize> = HashMap::new();
@@ -170,7 +189,8 @@ impl Anchors {
                 Event::End(TagEnd::Heading(_)) => {
                     let slug = slug(&current.take().unwrap_or_default());
                     let mut names: Vec<String> = Vec::new();
-                    // GitHub garde le numéro en tête de titre, Pandoc le retire.
+                    // GitHub keeps a leading number in the anchor, Pandoc drops
+                    // it.
                     let short = slug.trim_start_matches(|c: char| !c.is_alphabetic());
                     for base in [slug.as_str(), short] {
                         if base.is_empty() || names.iter().any(|n| n == base) {
@@ -198,7 +218,7 @@ impl Anchors {
                 let label = anchors
                     .labels
                     .entry(rank)
-                    .or_insert_with(|| format!("titre-{}", rank + 1))
+                    .or_insert_with(|| format!("heading-{}", rank + 1))
                     .clone();
                 anchors.targets.insert(name, label);
             }
@@ -207,7 +227,7 @@ impl Anchors {
     }
 }
 
-/// Identifiant d'un titre, tel que le calculent GitHub et Pandoc.
+/// Heading identifier, as computed by GitHub and Pandoc.
 fn slug(text: &str) -> String {
     text.trim()
         .to_lowercase()
@@ -220,15 +240,15 @@ fn slug(text: &str) -> String {
         .collect()
 }
 
-/// Décode les séquences `%20` d'une URL.
+/// Decodes the `%20` sequences of a URL.
 fn decode(url: &str) -> String {
     percent_encoding::percent_decode_str(url)
         .decode_utf8_lossy()
         .into_owned()
 }
 
-/// Extrait les définitions de footnotes du flux d'événements et les convertit.
-/// Retourne (footnote -> markup, événements restants sans les définitions).
+/// Extracts the footnote definitions from the event stream and converts them.
+/// Returns (footnote -> markup, remaining events).
 fn split_footnotes<'e>(
     events: Vec<Event<'e>>,
     opts: &ConvertOptions,
@@ -272,11 +292,10 @@ fn split_footnotes<'e>(
     (footnotes, rest)
 }
 
-/// Rend un fragment d'événements blocs en markup Typst (sans \n final).
+/// Renders block events as Typst markup, without a trailing newline.
 ///
-/// Les définitions de footnote sont rendues sans section paysage (un `#page`
-/// serait illégal dans le conteneur `#footnote[...]`) et toujours terminées
-/// proprement (`finish`).
+/// Footnotes never get a landscape section: `#page` is not allowed inside
+/// `#footnote[...]`.
 fn render_snippet<'e>(
     events: Vec<Event<'e>>,
     opts: &ConvertOptions,
@@ -286,7 +305,7 @@ fn render_snippet<'e>(
     let mut w = TypstWriter::new(opts, anchors);
     w.warnings = std::mem::take(warnings);
     w.nested = 1;
-    w.nested_landscape_warned = true; // paysage impossible ici : rien à signaler
+    w.nested_landscape_warned = true; // not possible here: nothing to report
     let mut it = events.into_iter().peekable();
     w.blocks(&mut it);
     let result = w.finish();
@@ -294,9 +313,9 @@ fn render_snippet<'e>(
     result.body.trim_end().to_string()
 }
 
-/// Une image ne passe en paysage que si elle y gagne vraiment : au moins deux
-/// fois plus large que haute, et trop détaillée pour être réduite en portrait.
-/// Les captures d'écran ordinaires restent dans le fil du texte.
+/// An image only turns to landscape when it really benefits: at least twice as
+/// wide as it is tall, and too detailed to be shrunk. Ordinary screenshots stay
+/// in the text flow.
 fn needs_landscape(width: usize, height: usize) -> bool {
     width >= 1400 && width >= 2 * height
 }
@@ -305,29 +324,28 @@ struct TypstWriter<'a> {
     opts: &'a ConvertOptions,
     out: String,
     footnotes: HashMap<String, String>,
-    /// Numéro attribué à chaque footnote à sa première émission (dans l'ordre
-    /// des références), pour les renvois ultérieurs.
+    /// Number given to each footnote when first emitted, for later references.
     footnote_index: HashMap<String, usize>,
     warnings: Vec<String>,
     pending_sep: bool,
     html_warned: bool,
     landscape_open: bool,
-    /// Profondeur des citations et listes courantes : Typst y refuse les
-    /// changements de page.
+    /// Depth of the current quotes and lists: Typst does not allow page changes
+    /// inside them.
     nested: usize,
     nested_landscape_warned: bool,
-    /// Orientation imposée par un repère `<!-- paysage -->`.
+    /// Orientation set by a `<!-- landscape -->` marker.
     zone: Option<Zone>,
     layouts: &'a [BlockLayout],
     probes: Vec<String>,
-    /// Début des titres qui viennent d'être écrits : ils suivent le bloc large
-    /// auquel ils se rapportent sur sa page paysage.
+    /// Start of the headings just written: they follow the wide block they
+    /// introduce onto its landscape page.
     headings_at: Option<usize>,
     heading_rank: usize,
     anchors: &'a Anchors,
-    /// Légende du tableau qui suit.
+    /// Caption of the next table.
     table_caption: Option<String>,
-    /// Dans un lien : les adresses ne doivent pas être rendues cliquables.
+    /// Inside a link, URLs must not become links themselves.
     in_link: bool,
 }
 
@@ -358,9 +376,7 @@ impl<'a, 'e> TypstWriter<'a> {
     fn finish(mut self) -> ConvertResult {
         if let Some(zone) = self.zone {
             let name = zone.name();
-            self.warn(format!(
-                "<!-- {name} --> n'est pas fermé par <!-- /{name} -->"
-            ));
+            self.warn(format!("<!-- {name} --> is not closed by <!-- /{name} -->"));
             self.close_zone();
         }
         if self.landscape_open {
@@ -389,11 +405,11 @@ impl<'a, 'e> TypstWriter<'a> {
         if !self.html_warned {
             self.html_warned = true;
             self.warnings
-                .push("HTML rencontré : rendu en texte brut (non supporté)".to_string());
+                .push("unsupported HTML is rendered as plain text".to_string());
         }
     }
 
-    /// Sépare deux blocs (double saut de ligne) si nécessaire.
+    /// Separates two blocks with a blank line if needed.
     fn sep(&mut self) {
         if self.pending_sep && !self.out.is_empty() {
             self.out.push_str("\n\n");
@@ -401,9 +417,8 @@ impl<'a, 'e> TypstWriter<'a> {
         self.pending_sep = false;
     }
 
-    /// Ouvre une section paysage (une seule pour des blocs larges adjacents).
-    /// Interdit dans une citation ou une liste : le bloc y reste en portrait,
-    /// avec un avertissement.
+    /// Opens a landscape section, shared by adjacent wide blocks. Not possible
+    /// in a quote or a list: the block stays in portrait, with a warning.
     fn open_landscape(&mut self) {
         if self.landscape_open || self.zone.is_some() {
             return;
@@ -411,9 +426,8 @@ impl<'a, 'e> TypstWriter<'a> {
         if self.nested > 0 {
             if !self.nested_landscape_warned {
                 self.nested_landscape_warned = true;
-                self.warnings.push(
-                    "bloc large dans une citation ou une liste : rendu en portrait".to_string(),
-                );
+                self.warnings
+                    .push("wide block inside a quote or a list: kept in portrait".to_string());
             }
             return;
         }
@@ -428,7 +442,7 @@ impl<'a, 'e> TypstWriter<'a> {
         self.landscape_open = true;
     }
 
-    /// Place le prochain bloc en paysage ou en portrait selon sa largeur.
+    /// Places the next block in landscape or portrait depending on its width.
     fn orient(&mut self, wide: bool) {
         if wide && self.opts.auto_landscape {
             self.open_landscape();
@@ -438,22 +452,22 @@ impl<'a, 'e> TypstWriter<'a> {
         self.headings_at = None;
     }
 
-    /// Enregistre la sonde d'un bloc et retourne sa mesure, si elle est connue.
+    /// Records the probe of a block and returns its measurement, if known.
     fn measure(&mut self, probe: String) -> BlockLayout {
         let layout = self.layouts.get(self.probes.len()).copied();
         self.probes.push(probe);
         layout.unwrap_or_default()
     }
 
-    /// Repère de mise en page.
+    /// Layout marker.
     fn directive(&mut self, directive: Directive) {
         if self.nested > 0 {
-            self.warn("repère de mise en page ignoré dans une citation ou une liste".to_string());
+            self.warn("layout marker ignored inside a quote or a list".to_string());
             return;
         }
         match directive {
-            Directive::PageBreak if self.zone == Some(Zone::Paysage) => {
-                // Dans une section paysage, Typst n'accepte que `colbreak`.
+            Directive::PageBreak if self.zone == Some(Zone::Landscape) => {
+                // Inside a landscape section, Typst only accepts `colbreak`.
                 self.sep();
                 self.out.push_str("#colbreak(weak: true)");
                 self.pending_sep = true;
@@ -462,7 +476,7 @@ impl<'a, 'e> TypstWriter<'a> {
             Directive::Open(zone) => {
                 self.close_zone();
                 self.zone = Some(zone);
-                if zone == Zone::Paysage {
+                if zone == Zone::Landscape {
                     self.sep();
                     self.out.push_str("#page(flipped: true)[\n");
                 }
@@ -470,13 +484,13 @@ impl<'a, 'e> TypstWriter<'a> {
             Directive::Close(zone) if self.zone == Some(zone) => self.close_zone(),
             Directive::Close(zone) => {
                 let name = zone.name();
-                self.warn(format!("<!-- /{name} --> sans <!-- {name} --> : ignoré"));
+                self.warn(format!("<!-- /{name} --> without <!-- {name} -->: ignored"));
             }
         }
     }
 
     fn close_zone(&mut self) {
-        if self.zone.take() == Some(Zone::Paysage) {
+        if self.zone.take() == Some(Zone::Landscape) {
             if !self.out.ends_with('\n') {
                 self.out.push('\n');
             }
@@ -491,7 +505,7 @@ impl<'a, 'e> TypstWriter<'a> {
         self.pending_sep = true;
     }
 
-    /// Ferme la section paysage courante (Typst restaure le portrait).
+    /// Closes the current landscape section (Typst goes back to portrait).
     fn close_landscape(&mut self) {
         if self.landscape_open {
             if !self.out.is_empty() && !self.out.ends_with('\n') {
@@ -503,17 +517,17 @@ impl<'a, 'e> TypstWriter<'a> {
         }
     }
 
-    /// Boucle blocs de premier niveau (et dans les citations).
+    /// Loops over top-level blocks.
     fn blocks(&mut self, it: &mut Iter<'e>) {
         while let Some(ev) = it.next() {
             self.block(ev, it);
         }
     }
 
-    /// Traite un événement de niveau bloc.
+    /// Handles a block-level event.
     fn block(&mut self, ev: Event<'e>, it: &mut Iter<'e>) {
-        // Les blocs non larges referment une éventuelle section paysage.
-        // (code et table décident eux-mêmes selon leur largeur)
+        // Blocks that are not wide close any open landscape section. Code,
+        // tables and paragraphs decide for themselves.
         match &ev {
             Event::Start(Tag::CodeBlock(_))
             | Event::Start(Tag::Table(_))
@@ -597,7 +611,8 @@ impl<'a, 'e> TypstWriter<'a> {
             }
             Event::Html(h) => self.html_block(&h),
             Event::Text(t) => {
-                // Texte hors bloc (défensif) : rendu comme paragraphe simple.
+                // Text outside any block (defensive): rendered as a plain
+                // paragraph.
                 self.sep();
                 self.text(&t);
                 self.pending_sep = true;
@@ -609,8 +624,8 @@ impl<'a, 'e> TypstWriter<'a> {
         }
     }
 
-    /// Paragraphe. Les images seules dans leur paragraphe sont centrées, et
-    /// placées en paysage si elles sont larges.
+    /// Paragraph. Images alone in their paragraph are centered, and turned to
+    /// landscape if very wide.
     fn paragraph(&mut self, events: Vec<Event<'e>>) {
         let Some(images) = standalone_images(&events) else {
             self.orient(false);
@@ -631,7 +646,7 @@ impl<'a, 'e> TypstWriter<'a> {
                     .and_then(|(_, path)| imagesize::size(path).ok())
                     .is_some_and(|s| needs_landscape(s.width, s.height));
             if wide {
-                // Une page par image : elle en occupe toute la hauteur libre.
+                // One page per image: it fills the remaining height.
                 self.close_landscape();
             }
             self.orient(wide);
@@ -648,10 +663,10 @@ impl<'a, 'e> TypstWriter<'a> {
                 self.out
                     .push_str(&format!("#block(width: 100%, height: 1fr, {markup})"));
                 if !caption.is_empty() {
-                    // Le bloc souple ne peut pas être dans une figure : la
-                    // figure ne porte ici que la légende.
+                    // The flexible block cannot live inside a figure: the
+                    // figure only holds the caption.
                     self.out.push_str(&format!(
-                        "\n#figure([], kind: image, supplement: [Figure], caption: [{}])",
+                        "\n#figure([], kind: image, caption: [{}])",
                         escape_text(&caption)
                     ));
                 }
@@ -659,17 +674,17 @@ impl<'a, 'e> TypstWriter<'a> {
                 let markup = match image.width.as_deref() {
                     None => image_call(&image, ""),
                     Some(w) if w.ends_with('%') => image_call(&image, &format!("width: {w}")),
-                    // Une largeur fixe ne doit pas dépasser celle de la page.
+                    // A fixed width must not exceed the page width.
                     Some(w) => {
-                        let width = format!("width: calc.min({w}, zone.width)");
-                        format!("layout(zone => {})", image_call(&image, &width))
+                        let width = format!("width: calc.min({w}, area.width)");
+                        format!("layout(area => {})", image_call(&image, &width))
                     }
                 };
                 self.out.push_str(&if caption.is_empty() {
                     format!("#align(center, {markup})")
                 } else {
                     format!(
-                        "#figure({markup}, kind: image, supplement: [Figure], caption: [{}])",
+                        "#figure({markup}, kind: image, caption: [{}])",
                         escape_text(&caption)
                     )
                 });
@@ -678,7 +693,7 @@ impl<'a, 'e> TypstWriter<'a> {
         }
     }
 
-    /// Bloc HTML : repère, images, commentaire (ignoré) ou texte brut.
+    /// HTML block: marker, images, comment (ignored) or plain text.
     fn html_block(&mut self, html: &str) {
         if let Some(directive) = directives::parse(html) {
             self.directive(directive);
@@ -703,7 +718,7 @@ impl<'a, 'e> TypstWriter<'a> {
         self.pending_sep = true;
     }
 
-    /// Texte courant : échappé, adresses web rendues cliquables.
+    /// Running text: escaped, with clickable web addresses.
     fn text(&mut self, text: &str) {
         let mut rest = text;
         while let Some((before, url, after)) = split_url(rest).filter(|_| !self.in_link) {
@@ -719,8 +734,8 @@ impl<'a, 'e> TypstWriter<'a> {
     }
 
     fn push_text(&mut self, text: &str) {
-        // Après un appel `#f[...]`, Typst lirait `(`, `.nom` ou `;` comme la
-        // suite du code : un point-virgule marque la fin de l'appel.
+        // After a `#f[...]` call, Typst would read `(`, `.name` or `;` as more
+        // code: a semicolon ends the call.
         let after_call = self.out.ends_with(']') && !self.out.ends_with("\\]");
         if after_call && text.starts_with(['(', '.', ';']) {
             let mut next = text.chars().skip(1);
@@ -731,8 +746,8 @@ impl<'a, 'e> TypstWriter<'a> {
         self.out.push_str(&escape_text(text));
     }
 
-    /// Gras ou italique. Les délimiteurs courts (`*`, `_`) ne marchent ni au
-    /// milieu d'un mot ni imbriqués : la forme longue prend alors le relais.
+    /// Bold or italic. The short delimiters (`*`, `_`) work neither inside a
+    /// word nor nested: the long form is used there.
     fn styled(&mut self, it: &mut Iter<'e>, mark: char, func: &str) {
         let before = self.out.chars().last().is_some_and(char::is_alphanumeric);
         let saved = std::mem::take(&mut self.out);
@@ -750,7 +765,7 @@ impl<'a, 'e> TypstWriter<'a> {
         }
     }
 
-    /// Rend un item dans un tampon séparé.
+    /// Renders an item into a separate buffer.
     fn item_markup(&mut self, it: &mut Iter<'e>) -> String {
         let saved = std::mem::take(&mut self.out);
         let saved_sep = std::mem::take(&mut self.pending_sep);
@@ -761,10 +776,9 @@ impl<'a, 'e> TypstWriter<'a> {
         std::mem::replace(&mut self.out, saved).trim().to_string()
     }
 
-    /// Liste (à puces ou numérotée). Consomme jusqu'à End(List) inclus.
-    /// Pour une numérotation de départ ≠ 1, émet `#enum(start: N)[ ... ][ ... ]`
-    /// (un bloc par item) : la syntaxe de liste Typst ne permet pas de choisir
-    /// le départ ; les autres listes restent rendues en flux.
+    /// Bullet or numbered list. Consumes up to End(List). A list that does not
+    /// start at 1 becomes `#enum(start: N)[...][...]`, since the Typst list
+    /// syntax cannot set the first number.
     fn list(&mut self, it: &mut Iter<'e>, start: Option<u64>) {
         let mut items: Vec<String> = Vec::new();
         loop {
@@ -785,7 +799,7 @@ impl<'a, 'e> TypstWriter<'a> {
                 self.out.push('\n');
             }
             self.out.push(marker);
-            // La suite de l'item est indentée pour lui rester rattachée.
+            // Following lines are indented to stay attached to the item.
             for (j, line) in item.split('\n').enumerate() {
                 if j > 0 {
                     self.out.push('\n');
@@ -798,12 +812,10 @@ impl<'a, 'e> TypstWriter<'a> {
         }
     }
 
-    /// Contenu d'un item de liste. Consomme jusqu'à End(Item) inclus.
+    /// Content of a list item. Consumes up to End(Item).
     ///
-    /// Les événements de bloc (titre, code, citation, table, HTML, règle) sont
-    /// dispatcheés vers `block()` ; les paragraphes sont séparés ; tout autre
-    /// événement est consommé par `inline()`. Aucun chemin ne rend le flux
-    /// immobile (boucle infinie).
+    /// Block events go to `block()` and everything else to `inline()`. Every
+    /// path moves the stream forward, so this cannot loop forever.
     fn item(&mut self, it: &mut Iter<'e>) {
         loop {
             let peeked = it.peek().cloned();
@@ -822,7 +834,7 @@ impl<'a, 'e> TypstWriter<'a> {
                     self.pending_sep = true;
                 }
                 Some(Event::Start(Tag::Paragraph)) => {
-                    let ev = it.next().expect("événement déjà vu");
+                    let ev = it.next().expect("event already peeked");
                     self.block(ev, it);
                 }
                 Some(Event::Start(Tag::Heading { .. }))
@@ -831,7 +843,7 @@ impl<'a, 'e> TypstWriter<'a> {
                 | Some(Event::Start(Tag::Table(_)))
                 | Some(Event::Start(Tag::HtmlBlock))
                 | Some(Event::Rule) => {
-                    let ev = it.next().expect("événement déjà vu");
+                    let ev = it.next().expect("event already peeked");
                     self.block(ev, it);
                 }
                 Some(Event::TaskListMarker(checked)) => {
@@ -844,12 +856,12 @@ impl<'a, 'e> TypstWriter<'a> {
                     self.footnote_at(&name);
                 }
                 Some(Event::End(_)) => {
-                    // Fin inattendue : on avance plutôt que de boucler.
+                    // Unexpected end: move on rather than loop.
                     it.next();
                     break;
                 }
                 _ => {
-                    // Événement inline : consomme jusqu'au prochain End/bloc.
+                    // Inline event: consume up to the next End or block.
                     self.sep();
                     self.inline(it);
                     self.pending_sep = true;
@@ -858,7 +870,7 @@ impl<'a, 'e> TypstWriter<'a> {
         }
     }
 
-    /// Rend les événements inline jusqu'au prochain End ou bloc imbriqué.
+    /// Renders inline events up to the next End or nested block.
     fn inline(&mut self, it: &mut Iter<'e>) {
         while let Some(p) = it.peek() {
             match p {
@@ -877,7 +889,7 @@ impl<'a, 'e> TypstWriter<'a> {
         }
     }
 
-    /// Consomme et rend un élément inline.
+    /// Consumes and renders one inline element.
     fn inline_step(&mut self, it: &mut Iter<'e>) {
         match it.next() {
             Some(Event::Text(t)) => self.text(&t),
@@ -890,9 +902,7 @@ impl<'a, 'e> TypstWriter<'a> {
                     return;
                 }
                 if directives::parse(&h).is_some() {
-                    self.warn(format!(
-                        "repère {h} ignoré : il doit être seul sur sa ligne"
-                    ));
+                    self.warn(format!("marker {h} ignored: it must be alone on its line"));
                     return;
                 }
                 if let Some(image) = parse_img(&h) {
@@ -923,8 +933,9 @@ impl<'a, 'e> TypstWriter<'a> {
                     Some(anchor) => {
                         let label = self.anchors.targets.get(&decode(anchor));
                         if label.is_none() {
-                            self.warnings
-                                .push(format!("lien interne sans titre correspondant : #{anchor}"));
+                            self.warnings.push(format!(
+                                "internal link without a matching heading: #{anchor}"
+                            ));
                         }
                         label.map(|l| format!("<{l}>"))
                     }
@@ -965,7 +976,7 @@ impl<'a, 'e> TypstWriter<'a> {
         }
     }
 
-    /// Raw inline avec délimiteur adapté au contenu.
+    /// Inline raw text, with a delimiter suited to its content.
     fn raw_inline(&mut self, code: &str) {
         let delim = fence_for(code, 1);
         let pad = code.starts_with('`') || code.ends_with('`');
@@ -980,7 +991,7 @@ impl<'a, 'e> TypstWriter<'a> {
         self.out.push_str(&delim);
     }
 
-    /// Bloc de code raw avec langue éventuelle.
+    /// Raw code block, with an optional language.
     fn code_block(&mut self, it: &mut Iter<'e>, kind: &CodeBlockKind) {
         let mut code = String::new();
         loop {
@@ -998,8 +1009,8 @@ impl<'a, 'e> TypstWriter<'a> {
         let fence = fence_for(&code, 3);
         let newline = if code.ends_with('\n') { "" } else { "\n" };
         let markup = format!("{fence}{lang}\n{code}{newline}{fence}");
-        // Sonde : mêmes longueurs de lignes, mais avec des espaces partout pour
-        // que toute ligne trop longue soit repliée.
+        // Probe: same line lengths, but with spaces everywhere so that any line
+        // that is too long wraps.
         let pattern: Vec<String> = code
             .lines()
             .map(|line| {
@@ -1010,7 +1021,7 @@ impl<'a, 'e> TypstWriter<'a> {
             })
             .collect();
         let layout = self.measure(format!(
-            "code(raw(block: true, \"{}\"))",
+            "code-probe(raw(block: true, \"{}\"))",
             pattern.join("\\n")
         ));
         self.orient(layout.wide);
@@ -1019,7 +1030,7 @@ impl<'a, 'e> TypstWriter<'a> {
         self.pending_sep = true;
     }
 
-    /// Image au fil du texte.
+    /// Image inside running text.
     fn inline_image(&mut self, mut image: Image) {
         let Some((source, _)) = self.image_path(&image.dest) else {
             self.missing_image(&image.dest);
@@ -1031,16 +1042,16 @@ impl<'a, 'e> TypstWriter<'a> {
         self.out.push_str(&format!("#box({markup});"));
     }
 
-    /// Image du document : chemin pour Typst et chemin sur le disque.
+    /// Document image: path for Typst and path on disk.
     fn image_path(&self, dest: &str) -> Option<(String, PathBuf)> {
         for candidate in [dest.to_string(), decode(dest)] {
-            // `join` garde tel quel un chemin absolu.
+            // `join` keeps an absolute path as is.
             let path = self.opts.base_dir.join(&candidate);
             if !path.is_file() {
                 continue;
             }
-            // Typst refuse de remonter au-dessus du dossier du document :
-            // `../img.png` lui est donné sous forme absolue.
+            // Typst refuses to climb above the document folder: `../img.png` is
+            // passed as an absolute path.
             let climbs = Path::new(&candidate)
                 .components()
                 .any(|c| c == Component::ParentDir);
@@ -1057,18 +1068,18 @@ impl<'a, 'e> TypstWriter<'a> {
 
     fn missing_image(&mut self, dest: &str) {
         self.out
-            .push_str("#block(stroke: 0.5pt, inset: 8pt)[⚠ image introuvable : ");
+            .push_str("#block(stroke: 0.5pt, inset: 8pt)[⚠ missing image: ");
         self.out.push_str(&escape_text(dest));
         self.out.push(']');
-        self.warn(format!("image introuvable : {dest}"));
+        self.warn(format!("missing image: {dest}"));
     }
 
-    /// Footnote inline à l'endroit de la référence. Le corps n'est émis qu'à
-    /// la première référence ; les suivantes rendent le numéro en exposant
-    /// (Typst numérote les notes par ordre de première référence).
+    /// Footnote at its reference. The body is only written at the first
+    /// reference; later ones show its number (Typst numbers footnotes by first
+    /// reference).
     fn footnote_at(&mut self, name: &str) {
         let Some(def) = self.footnotes.get(name).cloned() else {
-            self.warn(format!("référence de footnote sans définition : {name}"));
+            self.warn(format!("footnote reference without a definition: {name}"));
             return;
         };
         match self.footnote_index.get(name) {
@@ -1087,7 +1098,7 @@ impl<'a, 'e> TypstWriter<'a> {
         }
     }
 
-    /// Table GFM → table Typst. Consomme jusqu'à End(Table).
+    /// GFM table to Typst table. Consumes up to End(Table).
     fn table(&mut self, it: &mut Iter<'e>, alignments: &[Alignment]) {
         let mut rows: Vec<Vec<Cell>> = Vec::new();
         loop {
@@ -1107,9 +1118,9 @@ impl<'a, 'e> TypstWriter<'a> {
         if ncols == 0 {
             return;
         }
-        // Les cellules reviennent à la ligne entre les mots : la largeur
-        // minimale est celle d'un tableau réduit au mot le plus long de chaque
-        // colonne, dans l'en-tête (en gras) et dans le corps.
+        // Cells wrap between words, so the minimum width is that of a table
+        // reduced to the longest word of each column, in the header (bold) and
+        // in the body.
         let longest = |rows: &[Vec<Cell>]| -> String {
             (0..ncols)
                 .map(|c| {
@@ -1127,10 +1138,10 @@ impl<'a, 'e> TypstWriter<'a> {
             longest(&rows[1..])
         );
         let table = table_call(&rows, ncols, alignments);
-        let layout = self.measure(format!("tableau({words}, {table})"));
+        let layout = self.measure(format!("table-probe({words}, {table})"));
         self.orient(layout.wide);
 
-        let landscape = self.landscape_open || self.zone == Some(Zone::Paysage);
+        let landscape = self.landscape_open || self.zone == Some(Zone::Landscape);
         let breakable = if landscape {
             layout.tall_landscape
         } else {
@@ -1141,13 +1152,13 @@ impl<'a, 'e> TypstWriter<'a> {
             None => format!("#block(breakable: {breakable})[#{table}]"),
             Some(caption) => format!(
                 "#[\n#show figure: set block(breakable: {breakable})\n#figure(block({table}), \
-                 kind: table, supplement: [Tableau], caption: [{caption}])\n]"
+                 kind: table, caption: [{caption}])\n]"
             ),
         });
         self.pending_sep = true;
     }
 
-    /// Contenu d'une cellule (inline). Consomme End(TableCell).
+    /// Content of a cell. Consumes End(TableCell).
     fn cell(&mut self, it: &mut Iter<'e>) -> Cell {
         let mut events: Vec<Event<'e>> = Vec::new();
         for ev in it.by_ref() {
@@ -1171,13 +1182,13 @@ impl<'a, 'e> TypstWriter<'a> {
     }
 }
 
-/// Cellule de tableau.
+/// Table cell.
 struct Cell {
     markup: String,
     longest_word: String,
 }
 
-/// Appel `table(...)` complet.
+/// Full `table(...)` call.
 fn table_call(rows: &[Vec<Cell>], ncols: usize, alignments: &[Alignment]) -> String {
     let mut out = format!("table(\n  columns: {ncols},\n");
     if alignments.iter().any(|a| *a != Alignment::None) {
@@ -1205,13 +1216,13 @@ fn table_call(rows: &[Vec<Cell>], ncols: usize, alignments: &[Alignment]) -> Str
     out
 }
 
-/// Image et ses attributs.
+/// Image and its attributes.
 struct Image {
     dest: String,
     alt: String,
-    /// Légende : le titre Markdown, `![](x.png "Légende")`.
+    /// Caption: the Markdown title, `![](x.png "Caption")`.
     caption: String,
-    /// Largeur Typst demandée par `<img width="…">`.
+    /// Typst width requested by `<img width="…">`.
     width: Option<String>,
 }
 
@@ -1226,7 +1237,7 @@ fn image_call(image: &Image, size: &str) -> String {
     format!("image({args})")
 }
 
-/// Images d'un paragraphe qui ne contient rien d'autre.
+/// Images of a paragraph that holds nothing else.
 fn standalone_images(events: &[Event]) -> Option<Vec<Image>> {
     let mut images: Vec<Image> = Vec::new();
     let mut inside = false;
@@ -1255,13 +1266,13 @@ fn standalone_images(events: &[Event]) -> Option<Vec<Image>> {
     (!images.is_empty()).then_some(images)
 }
 
-/// Légende d'un tableau : un paragraphe `Tableau : …` placé juste avant.
+/// Table caption: a `Table: …` paragraph right before the table.
 fn table_caption<'e>(events: &[Event<'e>]) -> Option<Vec<Event<'e>>> {
     let Some(Event::Text(first)) = events.first() else {
         return None;
     };
     let rest = first
-        .strip_prefix("Tableau")?
+        .strip_prefix("Table")?
         .trim_start()
         .strip_prefix(':')?;
     let mut caption = vec![Event::Text(rest.trim_start().to_string().into())];
@@ -1269,8 +1280,8 @@ fn table_caption<'e>(events: &[Event<'e>]) -> Option<Vec<Event<'e>>> {
     Some(caption)
 }
 
-/// Balise `<img src="…" alt="…" width="…">` : la façon standard de donner une
-/// taille à une image, comprise par les forges Git et les éditeurs.
+/// `<img src="…" alt="…" width="…">` tag: the standard way to size an image,
+/// understood by Git hosting and editors.
 fn parse_img(html: &str) -> Option<Image> {
     let html = html.trim();
     let is_img =
@@ -1323,7 +1334,7 @@ fn is_br(html: &str) -> bool {
     )
 }
 
-/// Retire les commentaires HTML.
+/// Removes HTML comments.
 fn strip_comments(html: &str) -> String {
     let mut out = String::new();
     let mut rest = html;
@@ -1338,7 +1349,7 @@ fn strip_comments(html: &str) -> String {
     out
 }
 
-/// Cherche une adresse web : (texte avant, adresse, texte après).
+/// Finds a web address: (text before, address, text after).
 fn split_url(text: &str) -> Option<(&str, &str, &str)> {
     let start = [text.find("https://"), text.find("http://")]
         .into_iter()
@@ -1349,7 +1360,7 @@ fn split_url(text: &str) -> Option<(&str, &str, &str)> {
         .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '«' | '»'))
         .unwrap_or(tail.len());
     let mut url = tail[..end].trim_end_matches(['.', ',', ';', ':', '!', '?', '\'']);
-    // Une parenthèse fermante sans ouvrante appartient à la phrase.
+    // An unmatched closing parenthesis belongs to the sentence.
     while url.ends_with(')') && url.matches(')').count() > url.matches('(').count() {
         url = url[..url.len() - 1].trim_end_matches(['.', ',', ';', ':', '!', '?']);
     }
@@ -1359,8 +1370,8 @@ fn split_url(text: &str) -> Option<(&str, &str, &str)> {
     Some((&text[..start], url, &tail[url.len()..]))
 }
 
-/// Texte visible d'un fragment inline, sans les adresses des liens ni les
-/// images (ce n'est pas de la largeur de texte utile).
+/// Visible text of an inline fragment, without link addresses or images, which
+/// take no text width.
 fn visible_text(events: &[Event]) -> String {
     let mut text = String::new();
     let mut images = 0usize;
@@ -1377,7 +1388,7 @@ fn visible_text(events: &[Event]) -> String {
     text
 }
 
-/// Délimiteur raw (backticks) plus long que toute séquence du contenu.
+/// Raw delimiter (backticks) longer than any run in the content.
 fn fence_for(content: &str, min: usize) -> String {
     let mut max_run = 0;
     let mut run = 0;
@@ -1389,11 +1400,11 @@ fn fence_for(content: &str, min: usize) -> String {
             run = 0;
         }
     }
-    let n = (max_run + 1).max(min).max(1); // au moins `min` backticks
+    let n = (max_run + 1).max(min).max(1); // at least `min` backticks
     "`".repeat(n)
 }
 
-/// Garde uniquement une langue simple [A-Za-z0-9-]+ du info-string.
+/// Keeps only a plain language name, [A-Za-z0-9-]+, from the info string.
 fn sanitize_lang(info: &str) -> String {
     let first = info.split_whitespace().next().unwrap_or("");
     first
@@ -1429,7 +1440,7 @@ mod tests {
         )
     }
 
-    /// Conversion où chaque bloc mesuré est trop large, ou non.
+    /// Conversion where each measured block is too wide, or not.
     fn conv_wide(md: &str, wide: &[bool]) -> ConvertResult {
         let layouts: Vec<BlockLayout> = wide
             .iter()
@@ -1480,9 +1491,8 @@ mod tests {
 
     #[test]
     fn hostile_text_is_escaped() {
-        // Caractères NON appariés : ils restent du texte littéral en
-        // CommonMark (pas du markup markdown) et doivent ressortir
-        // échappés en Typst.
+        // Unpaired characters are literal text in CommonMark, and must come
+        // out escaped in Typst.
         let r = conv("Symboles : # a*b 2_3 < et > @ ~ $ \\ `seul");
         assert_eq!(
             r.body,
@@ -1569,7 +1579,7 @@ mod tests {
         let r = conv("![alt](inconnu.png)");
         assert_eq!(
             r.body,
-            "#block(stroke: 0.5pt, inset: 8pt)[⚠ image introuvable : inconnu.png]\n"
+            "#block(stroke: 0.5pt, inset: 8pt)[⚠ missing image: inconnu.png]\n"
         );
         assert_eq!(r.warnings.len(), 1);
         assert!(r.warnings[0].contains("inconnu.png"));
@@ -1595,8 +1605,7 @@ mod tests {
     #[test]
     fn html_is_rendered_as_text_with_single_warning() {
         let r = conv("<div>x</div>\n\na <b>gras</b>");
-        // Le `/` en milieu de texte n'est pas échappé (règle : début de
-        // ligne uniquement).
+        // A `/` inside text is not escaped (only at the start of a line).
         assert!(r.body.contains("\\<div\\>x\\</div\\>"));
         assert!(r.body.contains("\\<b\\>gras\\</b\\>"));
         assert_eq!(r.warnings.len(), 1);
@@ -1612,8 +1621,8 @@ mod tests {
 
     #[test]
     fn table_cell_with_markup_chars() {
-        // `\|` et `\*` sont du markdown échappé : littéraux, puis
-        // ré-échappés pour Typst.
+        // `\|` and `\*` are escaped Markdown: literal, then escaped again
+        // for Typst.
         let r = conv("| a\\|b \\*x\\* | ok |\n|---|---|\n| y | z |");
         assert_eq!(
             r.body,
@@ -1676,7 +1685,7 @@ mod tests {
 
     #[test]
     fn hostile_text_survives_block_and_inline() {
-        // `]` doit être échappé : il fermerait un bloc de contenu [#quote[...]]/lien.
+        // `]` must be escaped: it would close a content block or a link.
         let r = conv("crochet ] fermé");
         assert_eq!(r.body, "crochet \\] fermé\n");
     }
@@ -1684,21 +1693,21 @@ mod tests {
     #[test]
     fn strikethrough_renders_strike() {
         let r = conv("un ~barré~ et **gras**");
-        assert!(r.body.contains("#strike[barré]"), "corps : {}", r.body);
+        assert!(r.body.contains("#strike[barré]"), "body: {}", r.body);
     }
 
     #[test]
     fn ordered_list_with_start_uses_enum() {
         let r = conv("3. un\n4. deux\n");
-        assert!(r.body.contains("#enum(start: 3)"), "corps : {}", r.body);
+        assert!(r.body.contains("#enum(start: 3)"), "body: {}", r.body);
         assert!(
             r.body.contains("un") && r.body.contains("deux"),
-            "corps : {}",
+            "body: {}",
             r.body
         );
         let r1 = conv("1. un\n2. deux\n");
         assert!(!r1.body.contains("#enum"), "liste 1..2 : {}", r1.body);
-        assert!(r1.body.contains("+ "), "corps : {}", r1.body);
+        assert!(r1.body.contains("+ "), "body: {}", r1.body);
     }
 
     #[test]
@@ -1712,10 +1721,10 @@ mod tests {
         assert_eq!(
             r.body.matches("#page(flipped: true)[").count(),
             2,
-            "corps : {}",
+            "body: {}",
             r.body
         );
-        assert!(r.body.trim_end().ends_with(']'), "corps : {}", r.body);
+        assert!(r.body.trim_end().ends_with(']'), "body: {}", r.body);
     }
 
     #[test]
@@ -1725,17 +1734,17 @@ mod tests {
         assert_eq!(
             r.body.matches("#page(flipped: true)[").count(),
             1,
-            "corps : {}",
+            "body: {}",
             r.body
         );
-        assert!(r.body.trim_end().ends_with(']'), "corps : {}", r.body);
+        assert!(r.body.trim_end().ends_with(']'), "body: {}", r.body);
     }
 
     #[test]
     fn table_cell_with_backticks_renders_raw_inline() {
         let r = conv("| `code` | x |\n|---|---|\n| 1 | 2 |\n");
-        assert!(r.body.contains("`code`"), "corps : {}", r.body);
-        assert!(r.body.contains("columns: 2"), "corps : {}", r.body);
+        assert!(r.body.contains("`code`"), "body: {}", r.body);
+        assert!(r.body.contains("columns: 2"), "body: {}", r.body);
     }
 
     #[test]
@@ -1749,8 +1758,8 @@ mod tests {
             ..Default::default()
         };
         let r = convert(&format!("![alt]({})", abs.display()), &opts);
-        assert!(r.body.contains("image(\""), "corps : {}", r.body);
-        assert!(!r.body.contains("image introuvable"), "corps : {}", r.body);
+        assert!(r.body.contains("image(\""), "body: {}", r.body);
+        assert!(!r.body.contains("missing image"), "body: {}", r.body);
         assert!(r.warnings.is_empty(), "warnings : {:?}", r.warnings);
     }
 
@@ -1795,7 +1804,8 @@ mod tests {
     #[test]
     fn landscape_and_page_break_markers() {
         assert_eq!(
-            conv("a\n\n<!-- paysage -->\nb\n<!-- /paysage -->\n\nc\n<!-- saut-de-page -->\nd").body,
+            conv("a\n\n<!-- landscape -->\nb\n<!-- /landscape -->\n\nc\n<!-- page-break -->\nd")
+                .body,
             "a\n\n#page(flipped: true)[\nb\n]\n\nc\n\n#pagebreak(weak: true)\n\nd\n"
         );
     }
@@ -1810,9 +1820,9 @@ mod tests {
 
     #[test]
     fn unbalanced_markers_warn() {
-        assert_eq!(conv("<!-- paysage -->\na").warnings.len(), 1);
-        assert_eq!(conv("a\n\n<!-- /paysage -->").warnings.len(), 1);
-        assert_eq!(conv("- a\n\n  <!-- paysage -->\n").warnings.len(), 1);
+        assert_eq!(conv("<!-- landscape -->\na").warnings.len(), 1);
+        assert_eq!(conv("a\n\n<!-- /landscape -->").warnings.len(), 1);
+        assert_eq!(conv("- a\n\n  <!-- landscape -->\n").warnings.len(), 1);
         assert_eq!(conv("::: landscape\na\n:::").warnings.len(), 1);
     }
 
@@ -1852,7 +1862,10 @@ mod tests {
 
     #[test]
     fn wide_block_in_manual_landscape_opens_nothing_more() {
-        let r = conv_wide("<!-- paysage -->\n```\nx\n```\n<!-- /paysage -->", &[true]);
+        let r = conv_wide(
+            "<!-- landscape -->\n```\nx\n```\n<!-- /landscape -->",
+            &[true],
+        );
         assert_eq!(r.body.matches("#page(").count(), 1);
     }
 
@@ -1877,8 +1890,8 @@ mod tests {
             conv("[a](#détails) [b](#1-intro) [c](#intro) [d](#rien)\n\n# 1. Intro\n\n# Détails");
         assert_eq!(
             r.body,
-            "#link(<titre-2>)[a] #link(<titre-1>)[b] #link(<titre-1>)[c] d\n\n\
-             = 1\\. Intro <titre-1>\n\n= Détails <titre-2>\n"
+            "#link(<heading-2>)[a] #link(<heading-1>)[b] #link(<heading-1>)[c] d\n\n\
+             = 1\\. Intro <heading-1>\n\n= Détails <heading-2>\n"
         );
         assert_eq!(r.warnings.len(), 1);
     }

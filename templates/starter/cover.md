@@ -1,6 +1,6 @@
 # $title$
 
-**$organisation$**
+**$organization$**
 
 $author$
 
