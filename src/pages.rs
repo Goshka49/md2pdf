@@ -91,9 +91,15 @@ fn is_background(file: &str) -> bool {
 /// once all settings are merged.
 pub fn render(meta: &mut Metadata, warnings: &mut Vec<String>) -> Result<()> {
     let known: Vec<String> = meta.0.iter().map(|(k, _)| k.clone()).collect();
+    let set = |field: &str| known.iter().any(|k| k == field);
     let mut check = |text: &str, place: &str| {
         for field in fields(text) {
-            if !known.iter().any(|k| k == field) && !COMPUTED.contains(&field) {
+            let deduced = match field {
+                "created" => set("date"),
+                "version" => set("revisions"),
+                _ => COMPUTED.contains(&field),
+            };
+            if !set(field) && !deduced {
                 warnings.push(format!("{place}: field ${field}$ is not set"));
             }
         }

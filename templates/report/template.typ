@@ -156,7 +156,12 @@
     } else if name == "author" { authors.join([, ]) } else if name == "organization" {
       organization
     } else {
-      let v = meta.at(name, default: none)
+      // The version is the one of the last revision, and a new document is
+      // created on its date.
+      let fallback = if name == "created" { meta.at("date", default: none) } else if name == "version" and revisions.len() > 0 {
+        revisions.last().at("version", default: none)
+      }
+      let v = setting(name, fallback)
       if type(v) in (str, content) { v } else if type(v) == array { v.map(x => [#x]).join([, ]) }
     }
   }
@@ -434,13 +439,31 @@
   if setting("toc", true) != false {
     show outline.entry.where(level: 1): set text(weight: "bold")
     show outline.entry: set block(above: 0.8em)
-    // Typst translates the title to the document language.
-    show heading: it => block(below: 1.5cm, {
-      text(size: 25pt, weight: "regular", fill: color, it.body)
-      v(-0.4cm)
-      line(length: 4cm, stroke: 0.75pt + luma(170))
-    })
-    outline(title: auto, indent: 1.2em)
+    let look = setting("toc-style", none)
+    show heading: it => if look != none {
+      block(
+        above: to-length(look.at("above", default: 0pt)),
+        below: to-length(look.at("below", default: 1cm)),
+        width: 100%,
+        align(
+          read-align(look.at("align", default: "left")).x,
+          text(..text-options((color: color.to-hex(), bold: false) + look), decorate(look, it.body)),
+        ),
+      )
+    } else {
+      block(below: 1.5cm, {
+        text(size: 25pt, weight: "regular", fill: color, it.body)
+        v(-0.4cm)
+        line(length: 4cm, stroke: 0.75pt + luma(170))
+      })
+    }
+    // Without a title of its own, Typst writes it in the document language.
+    let title = setting("toc-title", auto)
+    if type(title) == dictionary {
+      let lang = lower(meta.at("lang", default: "en")).split("-").first()
+      title = title.at(lang, default: auto)
+    }
+    outline(title: title, indent: 1.2em)
     pagebreak(weak: true)
   }
 

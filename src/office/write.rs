@@ -7,8 +7,8 @@ use std::path::Path;
 use anyhow::{Context, Result};
 
 use super::{
-    odt::height, plain, Align, Block, Fill, Heading, Image, Line, Model, Page, Par, Placed, Role,
-    Run, Segment, Shape, Stroke, Table, TextStyle,
+    odt::height, plain, Align, Block, Fill, Heading, Image, Line, Model, Page, Par, ParStyle,
+    Placed, Role, Run, Segment, Shape, Stroke, Table, TextStyle,
 };
 use crate::compile::{substitute, Fonts};
 use crate::escape::{escape_string, escape_text};
@@ -158,6 +158,8 @@ struct Pages {
     cover: Option<Sheet>,
     last: Option<Sheet>,
     contents: bool,
+    /// Text and look of the title of the table of contents.
+    contents_title: Option<(String, Heading)>,
     /// Text of the subtitle in the model, used by default.
     subtitle: Option<String>,
     notes: Vec<String>,
@@ -169,6 +171,26 @@ fn split(model: &mut Model) -> Pages {
         section: usize,
         first: bool,
         blocks: Vec<Block>,
+    }
+    for section in &mut model.sections {
+        let page = section.page.clone();
+        pin(&mut section.header, &page, true);
+        pin(&mut section.footer, &page, false);
+        if let Some((header, footer)) = &mut section.first {
+            pin(header, &page, true);
+            pin(footer, &page, false);
+        }
+        // Whatever its style, a text bound to the title is the title.
+        for block in &mut section.blocks {
+            let Block::Par(par) = block else { continue };
+            for run in &par.runs {
+                match run {
+                    Run::Field(name, _) if name == "title" => par.role = Role::Title,
+                    Run::Field(name, _) if name == "subtitle" => par.role = Role::Subtitle,
+                    _ => {}
+                }
+            }
+        }
     }
     // Without any page break on the first pages, those computed when the file
     // was saved tell where the cover ends.
@@ -227,6 +249,26 @@ fn split(model: &mut Model) -> Pages {
             s.first.is_some() || s.valign != "top"
         }
     };
+    // Title written above the table of contents.
+    let contents_title = parts.iter().find_map(|p| {
+        let toc = p
+            .blocks
+            .iter()
+            .position(|b| matches!(b, Block::Par(p) if p.role == Role::Contents))?;
+        let par = p.blocks[..toc].iter().rev().find_map(|b| match b {
+            Block::Par(p) if !par_text(p).is_empty() => Some(p),
+            _ => None,
+        })?;
+        let text = par.runs.iter().find_map(|r| match r {
+            Run::Text(_, s) => Some(s.clone()),
+            _ => None,
+        })?;
+        let look = Heading {
+            text,
+            par: par.style.clone(),
+        };
+        Some((par_text(par), look))
+    });
     let cover =
         (parts.len() > 1 && special(&parts[0]) && (decorated(&parts[0]) || parts.len() > 2))
             .then(|| parts.remove(0));
@@ -237,6 +279,11 @@ fn split(model: &mut Model) -> Pages {
     let body = parts
         .first()
         .map_or(model.sections.len().saturating_sub(1), |p| p.section);
+    let sample: Vec<Block> = parts.iter().flat_map(|p| p.blocks.clone()).collect();
+    if let Some((text, par)) = body_style(&sample) {
+        model.text = text;
+        model.par = par;
+    }
     let mut notes = Vec::new();
     let sheet = |part: Part| {
         let s = &model.sections[part.section];
@@ -296,6 +343,10 @@ fn split(model: &mut Model) -> Pages {
         });
         header.extend(frames.filter(in_margin).cloned().map(Block::Placed));
     }
+    if subtitle.is_none() {
+        let value = model.values.iter().find(|(name, _)| name == "subtitle");
+        subtitle = value.map(|(_, text)| text.clone());
+    }
     let mut pages = Pages {
         page,
         header,
@@ -303,6 +354,7 @@ fn split(model: &mut Model) -> Pages {
         cover,
         last,
         contents,
+        contents_title,
         subtitle,
         notes,
     };
@@ -314,6 +366,55 @@ fn split(model: &mut Model) -> Pages {
         });
     }
     pages
+}
+
+/// Fixes on the page the drawings attached to the lines of a header or footer.
+fn pin(blocks: &mut Vec<Block>, page: &Page, header: bool) {
+    let mut y = if header {
+        page.header
+    } else {
+        page.height - page.footer - height(blocks)
+    };
+    let mut fixed = Vec::new();
+    for block in blocks.iter_mut() {
+        let tall = height(std::slice::from_ref(block));
+        if let Block::Par(par) = block {
+            par.runs.retain(|run| {
+                let Run::Placed(placed) = run else {
+                    return true;
+                };
+                let mut placed = placed.clone();
+                placed.x += page.margins[3];
+                placed.y += y;
+                fixed.push(Block::Placed(placed));
+                false
+            });
+        }
+        y += tall;
+    }
+    blocks.extend(fixed);
+}
+
+/// Look of most of the sample text, which is not always the default style.
+fn body_style(blocks: &[Block]) -> Option<(TextStyle, ParStyle)> {
+    let mut looks: Vec<(TextStyle, ParStyle, usize)> = Vec::new();
+    for block in blocks {
+        let Block::Par(par) = block else { continue };
+        let size = par_text(par).chars().count();
+        if par.role != Role::Text || size == 0 {
+            continue;
+        }
+        match looks
+            .iter_mut()
+            .find(|(t, p, _)| *t == par.mark && *p == par.style)
+        {
+            Some(look) => look.2 += size,
+            None => looks.push((par.mark.clone(), par.style.clone(), size)),
+        }
+    }
+    let total: usize = looks.iter().map(|l| l.2).sum();
+    let (text, par, size) = looks.into_iter().max_by_key(|l| l.2)?;
+    (size * 2 > total).then_some((text, par))
 }
 
 fn is_blank(blocks: &[Block]) -> bool {
@@ -402,6 +503,22 @@ fn is_date(text: &str) -> bool {
             .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
 }
 
+/// `Author: ` when the text is a label followed by a sample name.
+fn author_label(text: &str) -> Option<String> {
+    let (label, name) = text.split_once(':')?;
+    let known = [
+        "author",
+        "auteur",
+        "autor",
+        "autore",
+        "verfasser",
+        "auteurs",
+        "rédacteur",
+    ];
+    let matches = known.contains(&label.trim().to_lowercase().as_str());
+    (matches && !name.trim().is_empty()).then(|| format!("{label}: "))
+}
+
 /// Replaces the sample texts of the cover with fields. Returns the subtitle.
 fn fill_fields(
     sheet: &mut Sheet,
@@ -470,6 +587,11 @@ fn fill_fields(
             set_field(par, "subtitle");
         } else if Some(&text) == model.author.as_ref() {
             set_field(par, "author");
+        } else if let Some(label) = author_label(&text) {
+            let style = par.mark.clone();
+            set_field(par, "author");
+            let at = par.runs.len() - 1;
+            par.runs.insert(at, Run::Text(label, style));
         } else if is_date(&text) {
             set_field(par, "date");
         }
@@ -498,11 +620,44 @@ fn stroke(stroke: &Stroke) -> String {
     }
 }
 
+/// The font, then those that replace it where it is not installed.
+fn with_fallback(font: &str) -> Vec<String> {
+    let mut fonts = vec![font.to_string()];
+    fonts.extend(substitute(font).map(str::to_string));
+    let name = font.to_lowercase();
+    let serif = [
+        "times",
+        "georgia",
+        "cambria",
+        "garamond",
+        "serif",
+        "roman",
+        "book",
+        "palatino",
+        "baskerville",
+        "constantia",
+        "courier",
+        "mono",
+        "consolas",
+    ];
+    let sans = name.contains("sans") || !serif.iter().any(|s| name.contains(s));
+    if fonts.len() == 1 && sans {
+        // Shipped with md2pdf.
+        fonts.push("IBM Plex Sans".to_string());
+    }
+    fonts.dedup();
+    fonts
+}
+
 fn font_list(font: &str) -> String {
-    let name = |f: &str| format!("\"{}\"", escape_string(f));
-    match substitute(font) {
-        Some(other) => format!("({}, {})", name(font), name(other)),
-        None => name(font),
+    let fonts = with_fallback(font);
+    let names: Vec<String> = fonts
+        .iter()
+        .map(|f| format!("\"{}\"", escape_string(f)))
+        .collect();
+    match &names[..] {
+        [one] => one.clone(),
+        _ => format!("({})", names.join(", ")),
     }
 }
 
@@ -572,8 +727,16 @@ impl Writer {
 
     fn fixed(&self, parts: &[&[Block]], page: &Page) -> Option<String> {
         let mut out = String::new();
-        for block in parts.iter().copied().flatten() {
-            if let Block::Placed(placed) = block {
+        for part in parts {
+            let mut drawings: Vec<&Placed> = part
+                .iter()
+                .filter_map(|block| match block {
+                    Block::Placed(placed) => Some(placed),
+                    _ => None,
+                })
+                .collect();
+            drawings.sort_by_key(|placed| placed.order);
+            for placed in drawings {
                 out.push_str(&self.on_page(placed, page));
             }
         }
@@ -752,15 +915,27 @@ impl Writer {
     }
 
     fn blocks(&self, blocks: &[Block]) -> String {
-        let mut out = String::new();
+        let mut parts: Vec<(String, usize)> = Vec::new();
         for block in blocks {
+            let mut part = String::new();
             match block {
-                Block::Par(par) => self.paragraph(par, &mut out),
-                Block::Table(table) => self.table(table, &mut out),
+                Block::Par(par) => self.paragraph(par, &mut part),
+                Block::Table(table) => self.table(table, &mut part),
                 _ => {}
             }
+            match parts.last_mut() {
+                // Empty lines are often used to place a text on the page.
+                Some((last, count)) if *last == part && part.ends_with("[~]\n") => *count += 1,
+                _ => parts.push((part, 1)),
+            }
         }
-        out
+        parts
+            .into_iter()
+            .map(|(part, count)| match count {
+                1 => part,
+                _ => format!("#repeated({count})[{}]\n", part.trim_end()),
+            })
+            .collect()
     }
 
     fn paragraph(&self, par: &Par, out: &mut String) {
@@ -960,7 +1135,8 @@ impl Writer {
         };
         let _ = writeln!(
             out,
-            "#grid(\n  columns: {columns},\n  inset: (x: 5.4pt, y: 0pt),"
+            "#grid(\n  columns: {columns},\n  inset: (x: {}, y: 0pt),",
+            pt(table.inset.unwrap_or(5.4))
         );
         for row in &table.rows {
             let mut used = 0;
@@ -999,7 +1175,7 @@ impl Writer {
 }
 
 fn image(i: &Image, width: &str, height: &str) -> String {
-    if i.crop.iter().all(|c| *c == 0.0) {
+    let mut out = if i.crop.iter().all(|c| *c == 0.0) {
         format!(
             "image(\"{}\", width: {width}, height: {height}, fit: \"stretch\")",
             i.file
@@ -1012,7 +1188,15 @@ fn image(i: &Image, width: &str, height: &str) -> String {
             pt(i.width),
             pt(i.height)
         )
+    };
+    if i.flip != (false, false) {
+        let side = |flip| if flip { "-100%" } else { "100%" };
+        out = format!("scale(x: {}, y: {}, {out})", side(i.flip.0), side(i.flip.1));
     }
+    if i.fade > 0.0 {
+        out = format!("faded({:.0}%, {out})", i.fade * 100.0);
+    }
+    out
 }
 
 fn indent(text: &str, by: usize) -> String {
@@ -1051,9 +1235,10 @@ fn fonts(model: &Model) -> Vec<String> {
 }
 
 fn font_setting(font: &str) -> String {
-    match substitute(font) {
-        Some(other) => format!("[{}, {}]", quoted(font), quoted(other)),
-        None => quoted(font),
+    let names: Vec<String> = with_fallback(font).iter().map(|f| quoted(f)).collect();
+    match &names[..] {
+        [one] => one.clone(),
+        _ => format!("[{}]", names.join(", ")),
     }
 }
 
@@ -1123,7 +1308,13 @@ fn heading_look(heading: &Heading, model: &Model, pitch: f64) -> String {
     }
     // Office suites measure spaces between lines, Typst between letters: from
     // the baseline to the top of the capitals.
-    let above = heading.par.above.unwrap_or(0.0) + model.par.below.unwrap_or(0.0);
+    let before = heading.par.above.unwrap_or(0.0);
+    let after = model.par.below.unwrap_or(0.0);
+    let above = if model.adds_spaces {
+        before + after
+    } else {
+        before.max(after)
+    };
     parts.push(format!("above: {}", pt(above + 0.25 * body + 0.3 * size)));
     let below = heading.par.below.unwrap_or(0.0);
     parts.push(format!(
@@ -1163,6 +1354,19 @@ fn settings(
     }
     line("sidebar", "false".to_string());
     line("toc", pages.contents.to_string());
+    if let Some((text, look)) = &pages.contents_title {
+        let lang = model.lang.as_deref().unwrap_or("en");
+        let lang = lang.split('-').next().unwrap_or("en");
+        line("toc-title", format!("{{ {lang}: {} }}", quoted(text)));
+        let size = model.text.size.unwrap_or(11.0);
+        line(
+            "toc-style",
+            format!("{{ {} }}", heading_look(look, model, size * 1.2)),
+        );
+    }
+    if let Some((_, text)) = model.values.iter().find(|(name, _)| name == "confidential") {
+        line("confidential", quoted(text));
+    }
     if let Some(text) = &model.watermark {
         line("watermark", quoted(text));
     }
@@ -1305,4 +1509,30 @@ fn settings(
         );
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spaces_around_headings_follow_the_setting_of_the_model() {
+        let spaces = |above: f64, below: f64| ParStyle {
+            above: Some(above),
+            below: Some(below),
+            ..Default::default()
+        };
+        let heading = Heading {
+            par: spaces(8.0, 4.0),
+            ..Default::default()
+        };
+        let mut model = Model {
+            par: spaces(0.0, 6.0),
+            ..Default::default()
+        };
+        // 6.05pt: from the lines to the letters, with a size of 11pt.
+        assert!(heading_look(&heading, &model, 12.0).contains("above: 14.05pt"));
+        model.adds_spaces = true;
+        assert!(heading_look(&heading, &model, 12.0).contains("above: 20.05pt"));
+    }
 }

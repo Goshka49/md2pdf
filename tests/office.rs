@@ -12,6 +12,9 @@ const W: &str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/20
 const O: &str = "xmlns:office=\"o\" xmlns:style=\"s\" xmlns:text=\"t\" xmlns:fo=\"f\" \
      xmlns:table=\"b\" xmlns:draw=\"d\" xmlns:svg=\"v\" xmlns:xlink=\"x\"";
 
+const SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\">\
+     <rect width=\"10\" height=\"10\" fill=\"@\"/></svg>";
+
 fn archive(path: &Path, parts: &[(&str, String)]) {
     let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
     for (name, text) in parts {
@@ -22,7 +25,16 @@ fn archive(path: &Path, parts: &[(&str, String)]) {
     zip.finish().unwrap();
 }
 
+const HEADER: &str = "<w:p><w:r><w:t>ACME (Paris)</w:t></w:r><w:r><w:pict><v:shape>\
+     <v:textpath string=\"DRAFT\"/></v:shape></w:pict></w:r></w:p>";
+
 fn word(dir: &Path, body: &str) -> PathBuf {
+    word_with(dir, body, "", HEADER)
+}
+
+/// Word document with more styles and another header, which can use the images
+/// `logo` and `pattern`.
+fn word_with(dir: &Path, body: &str, styles: &str, header: &str) -> PathBuf {
     let rel = |id: &str, kind: &str, target: &str| {
         format!("<Relationship Id=\"{id}\" Type=\"http://x/{kind}\" Target=\"{target}\"/>")
     };
@@ -54,16 +66,26 @@ fn word(dir: &Path, body: &str) -> PathBuf {
                      <w:style w:type=\"paragraph\" w:styleId=\"Titre\"><w:name w:val=\"Title\"/><w:basedOn w:val=\"Normal\"/></w:style>\
                      <w:style w:type=\"paragraph\" w:styleId=\"Titre1\"><w:name w:val=\"heading 1\"/><w:basedOn w:val=\"Normal\"/>\
                      <w:rPr><w:b/><w:color w:val=\"AA0033\"/><w:sz w:val=\"40\"/></w:rPr></w:style>\
-                     </w:styles>"
+                     {styles}</w:styles>"
                 ),
             ),
             (
                 "word/header.xml",
                 format!(
-                    "<w:hdr {W}><w:p><w:r><w:t>ACME (Paris)</w:t></w:r><w:r><w:pict><v:shape>\
-                     <v:textpath string=\"DRAFT\"/></v:shape></w:pict></w:r></w:p></w:hdr>"
+                    "<w:hdr {W}>{}</w:hdr>",
+                    header.replace("@", par)
                 ),
             ),
+            (
+                "word/_rels/header.xml.rels",
+                format!(
+                    "<Relationships>{}{}</Relationships>",
+                    rel("logo", "image", "media/logo.svg"),
+                    rel("pattern", "image", "media/pattern.svg")
+                ),
+            ),
+            ("word/media/logo.svg", SVG.replace('@', "red")),
+            ("word/media/pattern.svg", SVG.replace('@', "blue")),
             (
                 "word/footer.xml",
                 format!(
@@ -103,6 +125,11 @@ fn import(dir: &Path, model: &Path) -> (PathBuf, String) {
 
 /// Text of each page of a small document rendered with the template.
 fn pages(dir: &Path) -> Vec<String> {
+    pages_with(dir, "")
+}
+
+/// Same, with more lines in the header of the document.
+fn pages_with(dir: &Path, header: &str) -> Vec<String> {
     fn walk(frame: &typst::layout::Frame, out: &mut String) {
         for (_, item) in frame.items() {
             match item {
@@ -115,7 +142,10 @@ fn pages(dir: &Path) -> Vec<String> {
     let input = dir.join("doc.md");
     std::fs::write(
         &input,
-        "---\ntemplate: ./brand\nauthor: Ada\ndate: today\n---\n# My plan\n\n## Part\n\nText.\n",
+        format!(
+            "---\ntemplate: ./brand\nauthor: Ada\ndate: today\n{header}---\n\
+             # My plan\n\n## Part\n\nText.\n"
+        ),
     )
     .unwrap();
     let doc = prepare(&Args::parse_from(["md2pdf".as_ref(), input.as_os_str()])).unwrap();
@@ -249,5 +279,212 @@ fn unusable_models_are_refused_without_leaving_a_folder() {
         .unwrap_err();
         assert!(format!("{err:#}").contains(expected), "{err:#}");
         assert!(!folder.exists());
+    }
+}
+
+/// Content control named `label`, still showing its placeholder.
+fn control(label: &str) -> String {
+    format!(
+        "<w:sdt><w:sdtPr><w:alias w:val=\"{label}\"/><w:showingPlcHdr/></w:sdtPr>\
+         <w:sdtContent><w:r><w:t>Sample value</w:t></w:r></w:sdtContent></w:sdt>"
+    )
+}
+
+/// Picture of the header, `dx` and `dy` points away from the margin and from
+/// its paragraph.
+fn picture(image: &str, dx: i32, dy: i32, order: u32, behind: u8) -> String {
+    format!(
+        "<w:r><w:drawing><wp:anchor xmlns:wp=\"wp\" xmlns:a=\"a\" xmlns:pic=\"pic\" \
+         simplePos=\"0\" relativeHeight=\"{order}\" behindDoc=\"{behind}\">\
+         <wp:positionH relativeFrom=\"margin\"><wp:posOffset>{}</wp:posOffset></wp:positionH>\
+         <wp:positionV relativeFrom=\"paragraph\"><wp:posOffset>{}</wp:posOffset></wp:positionV>\
+         <wp:extent cx=\"635000\" cy=\"254000\"/><wp:wrapNone/><a:graphic><a:graphicData><pic:pic>\
+         <pic:blipFill><a:blip r:embed=\"{image}\"/></pic:blipFill>\
+         <pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"635000\" cy=\"254000\"/></a:xfrm></pic:spPr>\
+         </pic:pic></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>",
+        dx * 12700,
+        dy * 12700
+    )
+}
+
+const PAGE_BREAK: &str = "<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>";
+
+#[test]
+fn title_control_gives_a_cover_even_when_styled_as_a_heading() {
+    let dir = tempfile::tempdir().unwrap();
+    let styles =
+        "<w:style w:type=\"paragraph\" w:styleId=\"Front\"><w:name w:val=\"Front title\"/>\
+         <w:basedOn w:val=\"Titre1\"/></w:style>";
+    let title = control("Title");
+    let body = format!("<w:p>@\"Front\"/></w:pPr>{title}</w:p>{PAGE_BREAK}{BODY}");
+    let model = word_with(dir.path(), &body, styles, HEADER);
+    let (_, settings) = import(dir.path(), &model);
+    assert!(settings.contains("content: cover.typ"), "{settings}");
+    let pages = pages(dir.path());
+    assert_eq!(pages.len(), 2, "{pages:?}");
+    assert!(pages[0].contains("My plan"), "{pages:?}");
+    assert!(!pages[1].contains("My plan"), "{pages:?}");
+}
+
+#[test]
+fn cleared_tabs_are_not_inherited() {
+    let dir = tempfile::tempdir().unwrap();
+    let styles = "<w:style w:type=\"paragraph\" w:styleId=\"Header\"><w:name w:val=\"header\"/>\
+         <w:pPr><w:tabs><w:tab w:val=\"center\" w:pos=\"4680\"/><w:tab w:val=\"right\" w:pos=\"9360\"/>\
+         </w:tabs></w:pPr></w:style>";
+    let text = "<w:r><w:t>Near</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>Far</w:t></w:r></w:p>";
+    let header = format!(
+        "<w:p>@\"Header\"/></w:pPr>{text}\
+         <w:p>@\"Header\"/><w:tabs><w:tab w:val=\"clear\" w:pos=\"4680\"/></w:tabs></w:pPr>{text}"
+    );
+    let model = word_with(dir.path(), BODY, styles, &header);
+    let (folder, _) = import(dir.path(), &model);
+    let header = std::fs::read_to_string(folder.join("header.typ")).unwrap();
+    assert!(header.contains("#zones[Near][Far][]"), "{header}");
+    assert!(header.contains("#zones[Near][][Far]"), "{header}");
+}
+
+#[test]
+fn most_used_paragraph_style_becomes_the_text_of_documents() {
+    let dir = tempfile::tempdir().unwrap();
+    let styles = "<w:style w:type=\"paragraph\" w:styleId=\"Prose\"><w:name w:val=\"Prose\"/>\
+         <w:basedOn w:val=\"Normal\"/><w:pPr><w:spacing w:after=\"200\"/></w:pPr>\
+         <w:rPr><w:color w:val=\"112233\"/><w:sz w:val=\"18\"/></w:rPr></w:style>";
+    let prose = "<w:p>@\"Prose\"/></w:pPr><w:r><w:t>A longer sample sentence</w:t></w:r></w:p>";
+    let model = word_with(dir.path(), &format!("{BODY}{prose}{prose}"), styles, HEADER);
+    let (_, settings) = import(dir.path(), &model);
+    for expected in [
+        "font-size: 9pt",
+        "text-color: \"#112233\"",
+        "paragraph-spacing: 10pt",
+    ] {
+        assert!(
+            settings.contains(expected),
+            "{expected} missing: {settings}"
+        );
+    }
+}
+
+#[test]
+fn title_of_the_contents_is_kept() {
+    let styles = "<w:style w:type=\"paragraph\" w:styleId=\"Toc\"><w:name w:val=\"TOC Heading\"/>\
+         <w:rPr><w:color w:val=\"00AA55\"/><w:sz w:val=\"36\"/></w:rPr></w:style>\
+         <w:style w:type=\"paragraph\" w:styleId=\"Toc1\"><w:name w:val=\"toc 1\"/></w:style>";
+    let toc = "<w:p>@\"Toc\"/></w:pPr><w:r><w:t>In this guide</w:t></w:r></w:p>\
+         <w:p>@\"Toc1\"/></w:pPr><w:r><w:t>Sample heading</w:t></w:r></w:p>";
+    // Word puts the contents it creates in a control.
+    let block = format!(
+        "<w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val=\"Table of Contents\"/></w:docPartObj>\
+         </w:sdtPr><w:sdtContent>{toc}</w:sdtContent></w:sdt>"
+    );
+    for contents in [toc, &block] {
+        let dir = tempfile::tempdir().unwrap();
+        let body = format!("{COVER}{contents}{PAGE_BREAK}{BODY}");
+        let model = word_with(dir.path(), &body, styles, HEADER);
+        let (_, settings) = import(dir.path(), &model);
+        for expected in [
+            "toc: true",
+            "toc-title: { en: \"In this guide\" }",
+            "toc-style: { size: 18pt, color: \"#00aa55\"",
+        ] {
+            assert!(
+                settings.contains(expected),
+                "{expected} missing: {settings}"
+            );
+        }
+        let pages = pages_with(dir.path(), "lang: en\n");
+        assert!(pages[1].contains("In this guide"), "{pages:?}");
+    }
+}
+
+#[test]
+fn creation_date_and_version_have_a_default_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let title = "<w:p>@\"Titre\"/></w:pPr><w:r><w:t>Sample title</w:t></w:r></w:p>";
+    let line = |label: &str, field: &str| {
+        let field = control(field);
+        format!("<w:p><w:r><w:t xml:space=\"preserve\">{label} </w:t></w:r>{field}</w:p>")
+    };
+    let body = format!(
+        "{title}{}{}{PAGE_BREAK}{BODY}",
+        line("Written", "Created"),
+        line("Release", "Version")
+    );
+    let model = word(dir.path(), &body);
+    import(dir.path(), &model);
+    let revisions =
+        "revisions:\n  - { version: 1.0, date: before }\n  - { version: 2.5, date: now }\n";
+    let cover = &pages_with(dir.path(), revisions)[0];
+    assert!(cover.contains("Written today"), "{cover}");
+    assert!(cover.contains("Release 2.5"), "{cover}");
+    let given = format!("created: long ago\nversion: beta\n{revisions}");
+    let cover = &pages_with(dir.path(), &given)[0];
+    assert!(cover.contains("Written long ago"), "{cover}");
+    assert!(cover.contains("Release beta"), "{cover}");
+}
+
+#[test]
+fn drawings_of_the_header_go_to_the_page_background() {
+    let dir = tempfile::tempdir().unwrap();
+    let header = format!(
+        "<w:p>{}<w:r><w:t>Header text</w:t></w:r></w:p>",
+        picture("logo", 10, -6, 1, 0)
+    );
+    let model = word_with(dir.path(), BODY, "", &header);
+    let (folder, settings) = import(dir.path(), &model);
+    assert!(
+        settings.contains("background: background.typ"),
+        "{settings}"
+    );
+    let background = std::fs::read_to_string(folder.join("background.typ")).unwrap();
+    // 36pt from the left margin and from the top of the header.
+    assert!(
+        background.contains("#place(top + left, dx: 46pt, dy: 30pt, image("),
+        "{background}"
+    );
+    let header = std::fs::read_to_string(folder.join("header.typ")).unwrap();
+    assert!(header.contains("Header text"), "{header}");
+    assert!(!header.contains("image("), "{header}");
+    assert_eq!(pages(dir.path()).len(), 1);
+}
+
+#[test]
+fn drawings_are_stacked_as_in_the_model() {
+    for (order, behind) in [(100, 1), (100, 0), (300, 1)] {
+        let dir = tempfile::tempdir().unwrap();
+        let header = format!(
+            "<w:p>{}{}</w:p>",
+            picture("logo", 10, -6, 200, 0),
+            picture("pattern", 0, 0, order, behind)
+        );
+        let model = word_with(dir.path(), BODY, "", &header);
+        let (folder, _) = import(dir.path(), &model);
+        let background = std::fs::read_to_string(folder.join("background.typ")).unwrap();
+        let logo = background.find("dx: 46pt, dy: 30pt").unwrap();
+        let pattern = background.find("dx: 36pt, dy: 36pt").unwrap();
+        assert!(
+            pattern < logo,
+            "order {order}, behind {behind}: {background}"
+        );
+    }
+}
+
+#[test]
+fn unknown_sans_fonts_fall_back_to_the_embedded_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let styles = "<w:style w:type=\"paragraph\" w:styleId=\"Titre2\"><w:name w:val=\"heading 2\"/>\
+         <w:rPr><w:rFonts w:ascii=\"Nowhere Display\"/></w:rPr></w:style>\
+         <w:style w:type=\"paragraph\" w:styleId=\"Titre3\"><w:name w:val=\"heading 3\"/>\
+         <w:rPr><w:rFonts w:ascii=\"Nowhere Serif\"/></w:rPr></w:style>";
+    let model = word_with(dir.path(), BODY, styles, HEADER);
+    let (_, settings) = import(dir.path(), &model);
+    for expected in [
+        "level-2: { font: [\"Nowhere Display\", \"IBM Plex Sans\"]",
+        "level-3: { font: \"Nowhere Serif\"",
+    ] {
+        assert!(
+            settings.contains(expected),
+            "{expected} missing: {settings}"
+        );
     }
 }

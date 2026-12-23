@@ -140,6 +140,8 @@ page (`last-page.md`). No code is needed:
 | `logo`, `color`, `sidebar` | Visual identity (`sidebar: false` removes the side band). |
 | `font`, `font-size`, `text-color`, `line-spacing`, `paragraph-spacing`, `justify` | Text. Fonts from the `fonts/` subfolder are used. |
 | `headings: { color, underline, font, level-1: { size, color, bold, italic, uppercase, align, above, below } }` | Headings, down to `level-6`. |
+| `toc-title` | Title of the table of contents: a text, or one per language, such as `{ en: "Contents", fr: "Sommaire" }`. Translated when not set. |
+| `toc-style` | Look of this title, with the same keys as `level-1`. |
 | `numbering` | `true`, or a pattern such as `"I.1"`. |
 | `table: { header-color, header-text-color, border, border-width }` | Tables. |
 | `page: { format, margins, background, background-landscape }` | Page: `a4`, `letter`, `legal`... `background` accepts a letterhead as a PDF or an image. |
@@ -169,11 +171,19 @@ header, footer, watermark, page background, cover and last page.
 - **Fields**: the title, subtitle, author, date and company of the cover become
   fields filled in by each document. So do page numbers, and content controls
   that show their placeholder.
+- **Content controls**: a control bound to a document property, or whose title or
+  tag names a standard field, becomes that field: `title`, `subtitle`, `author`,
+  `organization`, `date` (also for a revision date), `created` or `confidential`.
+  The confidentiality level and the subtitle of the model become default values
+  in `template.yaml`.
+- **Drawings**: images and shapes attached to the header or footer go to the page
+  background, at the same place.
 - **Editing**: settings are in `template.yaml`. The header, footer, cover and last
   page are `.typ` files, close to the original layout; each one can be replaced
   with texts, a Markdown file or a PDF.
 - **Fonts**: those that are neither installed nor embedded in the document are
-  listed. Copy their files to the `fonts/` subfolder.
+  listed. Copy their files to the `fonts/` subfolder. Until then a similar font
+  replaces them, or the bundled IBM Plex Sans for other sans serif fonts.
 
 Not taken over: charts, SmartArt, EMF and WMF images, lists and a different first
 page header when there is no cover. Older `.doc` files must be saved as `.docx`
@@ -196,7 +206,8 @@ The last form puts text over a background. `align` combines `top`, `bottom`,
 Markdown texts, the header and the footer can hold fields: `$title$`, `$author$`,
 `$date$`, `$logo$`, `$page$`, `$pages$`, `$notice$` ("All rights reserved", translated),
 `$recipients$`, `$revisions$`, or any other key (`$client$` if the document sets `client`). A field that is not set
-gives a warning.
+gives a warning. Two fields have a fallback: `$created$` takes `date`, and
+`$version$` the version of the last entry of `revisions`.
 
 ### Going further with Typst
 

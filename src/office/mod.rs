@@ -87,6 +87,8 @@ pub struct ParStyle {
     pub rule_below: Stroke,
     /// Tab stops: position and alignment.
     pub tabs: Vec<(f64, Align)>,
+    /// Inherited tab stops to drop. `None` drops them all when `tabs` is set.
+    pub cleared_tabs: Option<Vec<f64>>,
     pub page_break: Option<bool>,
 }
 
@@ -107,8 +109,14 @@ impl ParStyle {
         set(&mut self.rule_above, &over.rule_above);
         set(&mut self.rule_below, &over.rule_below);
         set(&mut self.page_break, &over.page_break);
-        if !over.tabs.is_empty() {
-            self.tabs = over.tabs.clone();
+        match &over.cleared_tabs {
+            Some(cleared) => {
+                self.tabs
+                    .retain(|(at, _)| !cleared.iter().any(|c| (c - at).abs() < 1.0));
+                self.tabs.extend(over.tabs.iter().copied());
+            }
+            None if !over.tabs.is_empty() => self.tabs = over.tabs.clone(),
+            None => {}
         }
     }
 }
@@ -160,6 +168,8 @@ pub struct Cell {
 pub struct Table {
     pub widths: Vec<f64>,
     pub rows: Vec<Vec<Cell>>,
+    /// Space on the left and right of the cells.
+    pub inset: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -179,8 +189,12 @@ pub struct Image {
     pub file: String,
     pub width: f64,
     pub height: f64,
-    /// Cropped fractions: left, top, right, bottom.
+    /// Cropped fractions: left, top, right, bottom. Negative ones add space.
     pub crop: [f64; 4],
+    /// Mirrored horizontally, vertically.
+    pub flip: (bool, bool),
+    /// From 0 to 1 (invisible).
+    pub fade: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -248,6 +262,8 @@ pub struct Placed {
     pub valign: &'static str,
     /// Top, right, bottom, left.
     pub inset: [f64; 4],
+    /// Stacking order: in front of the text or not, then height.
+    pub order: (bool, i64),
 }
 
 impl Placed {
@@ -264,6 +280,7 @@ impl Placed {
             text: Vec::new(),
             valign: "top",
             inset: [0.0; 4],
+            order: (true, 0),
         }
     }
 }
@@ -305,6 +322,9 @@ pub struct Model {
     pub text: TextStyle,
     pub par: ParStyle,
     pub headings: Vec<Heading>,
+    /// Adds up the space below a paragraph and the space above the next one.
+    /// Otherwise, the larger one is used.
+    pub adds_spaces: bool,
     /// Look of the document title.
     pub title_style: Option<Heading>,
     /// Typst numbering pattern of the headings.
@@ -314,6 +334,8 @@ pub struct Model {
     pub watermark: Option<String>,
     /// Images and fonts: path in the template folder, content.
     pub files: Vec<(String, Vec<u8>)>,
+    /// Texts shown by the fields in the model.
+    pub values: Vec<(String, String)>,
     pub warnings: Vec<String>,
 }
 
@@ -407,6 +429,42 @@ impl Images {
         self.names.insert(path.to_string(), name.clone());
         name
     }
+
+    /// Copies an image with its shades replaced with those between two colors,
+    /// from the darkest to the lightest.
+    fn add_duotone(
+        &mut self,
+        package: &mut Package,
+        path: &str,
+        colors: [[u8; 3]; 2],
+    ) -> Option<String> {
+        let key = format!("{path} {colors:?}");
+        if let Some(name) = self.names.get(&key) {
+            return name.clone();
+        }
+        let Some(png) = package.bytes(path).and_then(|d| duotone(&d, colors)) else {
+            return self.add(package, path);
+        };
+        let name = format!("images/image-{}.png", self.files.len() + 1);
+        self.files.push((name.clone(), png));
+        self.names.insert(key, Some(name.clone()));
+        Some(name)
+    }
+}
+
+fn duotone(data: &[u8], [dark, light]: [[u8; 3]; 2]) -> Option<Vec<u8>> {
+    let mut picture = image::load_from_memory(data).ok()?.to_rgba8();
+    for pixel in picture.pixels_mut() {
+        let [r, g, b, alpha] = pixel.0.map(f64::from);
+        let shade = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0;
+        let mix = |i: usize| {
+            (f64::from(dark[i]) * (1.0 - shade) + f64::from(light[i]) * shade).round() as u8
+        };
+        pixel.0 = [mix(0), mix(1), mix(2), alpha as u8];
+    }
+    let mut png = std::io::Cursor::new(Vec::new());
+    picture.write_to(&mut png, image::ImageFormat::Png).ok()?;
+    Some(png.into_inner())
 }
 
 /// Attribute by local name, whatever its namespace.
@@ -444,8 +502,48 @@ fn hex(value: &str) -> Option<String> {
         .then(|| format!("#{}", v.to_lowercase()))
 }
 
+/// Field for a document property, or for the label or name of a control.
+fn property(label: &str) -> Option<String> {
+    let name = slug(label)?;
+    let has = |parts: &[&str]| parts.iter().any(|p| name.contains(p));
+    let known = match name.as_str() {
+        "creator" | "auteur" => "author",
+        "company" | "société" | "entreprise" => "organization",
+        "titre" => "title",
+        "sous-titre" => "subtitle",
+        _ if has(&["confidential", "classification"]) => "confidential",
+        _ if !has(&["date"]) => return Some(name),
+        "publishdate" | "publish-date" | "date-de-publication" => "date",
+        _ if has(&["creat", "créat"]) => "created",
+        _ if has(&["revis", "révis", "modif"]) => "date",
+        _ => return Some(name),
+    };
+    Some(known.to_string())
+}
+
+/// Fields of the standard document properties.
+const KNOWN: [&str; 8] = [
+    "title",
+    "subtitle",
+    "subject",
+    "author",
+    "organization",
+    "date",
+    "created",
+    "confidential",
+];
+
 /// Field name from the label of a placeholder: `Client name` → `client-name`.
 fn slug(label: &str) -> Option<String> {
+    // `dateRevision` holds two words.
+    let mut spaced = String::new();
+    for c in label.chars() {
+        if c.is_uppercase() && spaced.ends_with(char::is_lowercase) {
+            spaced.push(' ');
+        }
+        spaced.push(c);
+    }
+    let label = spaced;
     let words: Vec<String> = label
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())

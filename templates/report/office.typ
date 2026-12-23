@@ -43,11 +43,29 @@
 }
 
 // Text on the left, in the center and on the right of one line.
-#let zones(left, center, right) = grid(
-  columns: (1fr, auto, 1fr),
-  align: (std.left + bottom, std.center + bottom, std.right + bottom),
-  left, center, right,
-)
+#let zones(left, center, right) = if center == [] {
+  grid(
+    columns: (1fr, auto),
+    column-gutter: 1em,
+    align: (std.left + bottom, std.right + bottom),
+    left, right,
+  )
+} else {
+  grid(
+    columns: (1fr, auto, 1fr),
+    align: (std.left + bottom, std.center + bottom, std.right + bottom),
+    left, center, right,
+  )
+}
+
+// The same lines several times.
+#let repeated(count, body) = for _ in range(count) { body }
+
+// Image seen through a white veil, from 0% to 100%.
+#let faded(veil, body) = box({
+  body
+  place(top + left, rect(width: 100%, height: 100%, fill: white.transparentize(100% - veil)))
+})
 
 // Part of an image: fractions removed on the left, top, right and bottom.
 #let cropped(source, width, height, crop) = {

@@ -6,9 +6,9 @@ use anyhow::{Context, Result};
 use roxmltree::{Document, Node};
 
 use super::{
-    attr, child, find, hex, number, path, slug, Align, Block, Cell, Fill, Heading, Image, Images,
-    Line, Model, Package, Page, Par, ParStyle, Placed, Point, Role, Run, Section, Segment, Shape,
-    Stroke, Table, TableStyle, TextStyle,
+    attr, child, find, hex, number, path, property, slug, Align, Block, Cell, Fill, Heading, Image,
+    Images, Line, Model, Package, Page, Par, ParStyle, Placed, Point, Role, Run, Section, Segment,
+    Shape, Stroke, Table, TableStyle, TextStyle, KNOWN,
 };
 
 /// Drawing unit: 12700 per point.
@@ -42,6 +42,7 @@ struct Reader<'p> {
     text: TextStyle,
     par: ParStyle,
     watermark: Option<String>,
+    values: Vec<(String, String)>,
     /// First table of the body: its look is the one of the template.
     table: Option<TableStyle>,
     in_body: bool,
@@ -81,6 +82,11 @@ pub fn read(package: &mut Package) -> Result<Model> {
     let styles_xml = part(package, "styles").unwrap_or_else(|| "<styles/>".to_string());
     let numbering_xml = part(package, "numbering");
     let fonts_xml = part(package, "fontTable");
+    if let Some(xml) = part(package, "settings") {
+        let settings = Document::parse(&xml)?;
+        model.adds_spaces = find(settings.root(), "doNotUseHTMLParagraphAutoSpacing")
+            .is_some_and(|n| !matches!(attr(n, "val"), Some("0" | "false" | "off")));
+    }
 
     let mut reader = Reader {
         package,
@@ -91,6 +97,7 @@ pub fn read(package: &mut Package) -> Result<Model> {
         text: TextStyle::default(),
         par: ParStyle::default(),
         watermark: None,
+        values: Vec::new(),
         table: None,
         in_body: false,
         page: Page::default(),
@@ -146,6 +153,7 @@ pub fn read(package: &mut Package) -> Result<Model> {
             .map(|s| s.table.clone())
             .unwrap_or_default()
     });
+    model.values = std::mem::take(&mut reader.values);
     model.watermark = reader.watermark.take();
     model.files = std::mem::take(&mut reader.images.files);
     model.warnings = std::mem::take(&mut reader.images.warnings);
@@ -288,6 +296,8 @@ fn par_style(node: Option<Node>) -> ParStyle {
             .children()
             .filter_map(|t| Some((twips(attr(t, "pos"))?, attr(t, "val").and_then(align)?)))
             .collect();
+        let cleared = tabs.children().filter(|t| attr(*t, "val") == Some("clear"));
+        style.cleared_tabs = Some(cleared.filter_map(|t| twips(attr(t, "pos"))).collect());
     }
     style.page_break = on(child(p, "pageBreakBefore"));
     style
@@ -313,24 +323,20 @@ fn field_name(instruction: &str) -> Option<String> {
     Some(name.to_string())
 }
 
-/// Field for a document property or the label of a content control.
-fn property(label: &str) -> Option<String> {
-    let name = slug(label)?;
-    Some(match name.as_str() {
-        "creator" | "auteur" => "author".to_string(),
-        "company" | "société" | "entreprise" => "organization".to_string(),
-        "titre" => "title".to_string(),
-        "sous-titre" => "subtitle".to_string(),
-        "publishdate" | "publish-date" | "date-de-publication" => "date".to_string(),
-        _ => name,
-    })
-}
-
 /// Field shown by a content control.
 fn control_field(sdt: Node) -> Option<String> {
     let properties = child(sdt, "sdtPr")?;
     if child(properties, "docPartObj").is_some() || child(properties, "picture").is_some() {
         return None;
+    }
+    let label = ["alias", "tag"]
+        .iter()
+        .find_map(|key| child(properties, key).and_then(|n| attr(n, "val")))
+        .and_then(property);
+    // The label tells more than the property when it names a standard field:
+    // the subject of the document often holds its subtitle.
+    if let Some(name) = label.as_ref().filter(|l| KNOWN.contains(&l.as_str())) {
+        return Some(name.clone());
     }
     let bound = child(properties, "dataBinding")
         .and_then(|n| attr(n, "xpath"))
@@ -346,10 +352,7 @@ fn control_field(sdt: Node) -> Option<String> {
     }
     // A control still showing its placeholder waits for a value.
     child(properties, "showingPlcHdr")?;
-    ["alias", "tag"]
-        .iter()
-        .find_map(|key| child(properties, key).and_then(|n| attr(n, "val")))
-        .and_then(property)
+    label
 }
 
 impl Reader<'_> {
@@ -473,7 +476,7 @@ impl Reader<'_> {
             if let Some(level) = is_heading(&style.name).or(style.level.filter(|l| *l < 9)) {
                 return Role::Heading(level);
             }
-            if style.name.starts_with("toc ") {
+            if style.name.starts_with("toc ") && style.name != "toc heading" {
                 return Role::Contents;
             }
         }
@@ -650,15 +653,23 @@ impl Reader<'_> {
                     .unwrap_or("");
                 let mut blocks = self.blocks(content, rels);
                 if gallery == "Table of Contents" {
-                    return vec![Block::Par(Par {
+                    // Its title comes before the entries.
+                    let entries = blocks
+                        .iter()
+                        .position(|b| matches!(b, Block::Par(p) if p.role == Role::Contents))
+                        .unwrap_or(0);
+                    blocks.truncate(entries);
+                    blocks.push(Block::Par(Par {
                         role: Role::Contents,
                         ..Default::default()
-                    })];
+                    }));
+                    return blocks;
                 }
                 if gallery == "Cover Pages" && !blocks.contains(&Block::PageBreak) {
                     blocks.push(Block::PageBreak);
                 }
                 if let Some(field) = control_field(node) {
+                    self.keep_value(&field, node);
                     replace_text(&mut blocks, &field);
                 }
                 blocks
@@ -666,6 +677,21 @@ impl Reader<'_> {
             "ins" | "customXml" | "smartTag" => self.blocks(node, rels),
             _ => Vec::new(),
         }
+    }
+
+    /// Keeps the text of a control, unless it is a placeholder.
+    fn keep_value(&mut self, field: &str, control: Node) {
+        let placeholder = path(control, &["sdtPr", "showingPlcHdr"]).is_some();
+        let known = self.values.iter().any(|(name, _)| name == field);
+        if placeholder || known {
+            return;
+        }
+        let text: String = control
+            .descendants()
+            .filter(|n| n.has_tag_name_local("t"))
+            .filter_map(|n| n.text())
+            .collect();
+        self.values.push((field.to_string(), text));
     }
 
     fn paragraph(&mut self, node: Node, rels: &Rels) -> Vec<Block> {
@@ -710,6 +736,7 @@ impl Reader<'_> {
                     let start = line.par.runs.len();
                     self.inline(content, rels, line);
                     if let Some(field) = control_field(node) {
+                        self.keep_value(&field, node);
                         replace_runs(&mut line.par.runs, start, &field);
                     }
                 }
@@ -832,7 +859,12 @@ impl Reader<'_> {
             x = number(attr(simple, "x")).unwrap_or(0.0) / EMU;
             y = number(attr(simple, "y")).unwrap_or(0.0) / EMU;
         }
+        let order = (
+            !matches!(attr(holder, "behindDoc"), Some("1" | "true")),
+            number(attr(holder, "relativeHeight")).unwrap_or(0.0) as i64,
+        );
         for mut shape in shapes {
+            shape.order = order;
             shape.x += x;
             shape.y += y;
             if fixed {
@@ -868,18 +900,33 @@ impl Reader<'_> {
                 let target = vector
                     .or_else(|| attr(blip, "embed"))
                     .and_then(|id| rels.get(id));
-                let Some(file) = target.and_then(|t| self.images.add(self.package, t)) else {
+                let duotone: Vec<[u8; 3]> = child(blip, "duotone")
+                    .into_iter()
+                    .flat_map(|n| n.children().filter(Node::is_element))
+                    .filter_map(|n| self.color_value(n))
+                    .map(|(rgb, _)| rgb)
+                    .collect();
+                let file = target.and_then(|t| match duotone[..] {
+                    [dark, light] => self.images.add_duotone(self.package, t, [dark, light]),
+                    _ => self.images.add(self.package, t),
+                });
+                let Some(file) = file else {
                     return;
                 };
+                let transform = path(node, &["spPr", "xfrm"]);
+                let mirrored = |key| transform.and_then(|t| attr(t, key)) == Some("1");
+                let alpha = child(blip, "alphaModFix").and_then(|n| attr(n, "amt"));
                 let crop = path(node, &["blipFill", "srcRect"]).map(|n| {
                     ["l", "t", "r", "b"]
-                        .map(|k| (number(attr(n, k)).unwrap_or(0.0) / 100_000.0).clamp(0.0, 0.95))
+                        .map(|k| (number(attr(n, k)).unwrap_or(0.0) / 100_000.0).clamp(-5.0, 0.95))
                 });
                 let image = Image {
                     file,
                     width,
                     height,
                     crop: crop.unwrap_or_default(),
+                    flip: (mirrored("flipH"), mirrored("flipV")),
+                    fade: 1.0 - number(alpha).unwrap_or(100_000.0) / 100_000.0,
                 };
                 let mut placed = Placed::new(Shape::Image(image), x, y, width, height);
                 placed.rotation = rotation(path(node, &["spPr", "xfrm"]));
@@ -905,6 +952,8 @@ impl Reader<'_> {
                             width,
                             height,
                             crop: [0.0; 4],
+                            flip: (false, false),
+                            fade: 0.0,
                         });
                     }
                 }
@@ -1028,6 +1077,16 @@ impl Reader<'_> {
                     "srgbClr" | "schemeClr" | "sysClr" | "prstClr"
                 )
         })?;
+        let ([r, g, b], alpha) = self.color_value(color)?;
+        let mut out = format!("#{r:02x}{g:02x}{b:02x}");
+        if alpha < 1.0 {
+            out.push_str(&format!("{:02x}", (alpha * 255.0) as u8));
+        }
+        Some(out)
+    }
+
+    /// Red, green and blue, then opacity from 0 to 1.
+    fn color_value(&self, color: Node) -> Option<([u8; 3], f64)> {
         let value = attr(color, "val")?;
         let base = match color.tag_name().name() {
             "srgbClr" => hex(value)?,
@@ -1062,12 +1121,7 @@ impl Reader<'_> {
                 _ => {}
             }
         }
-        let [r, g, b] = rgb;
-        let mut out = format!("#{r:02x}{g:02x}{b:02x}");
-        if alpha < 1.0 {
-            out.push_str(&format!("{:02x}", (alpha * 255.0) as u8));
-        }
-        Some(out)
+        Some((rgb, alpha))
     }
 
     /// Older drawings: watermarks, and images of converted documents.
@@ -1104,6 +1158,8 @@ impl Reader<'_> {
                 width,
                 height,
                 crop: [0.0; 4],
+                flip: (false, false),
+                fade: 0.0,
             };
             if css.get("position") != Some(&"absolute") {
                 line.par.runs.push(Run::Image(image));
@@ -1187,6 +1243,9 @@ impl Reader<'_> {
         let mut table = Table {
             widths,
             rows: Vec::new(),
+            inset: properties
+                .and_then(|p| path(p, &["tblCellMar", "left"]))
+                .and_then(|n| twips(attr(n, "w"))),
         };
         for (y, row) in rows.iter().enumerate() {
             let cells: Vec<Node> = row

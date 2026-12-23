@@ -6,9 +6,9 @@ use anyhow::{bail, Result};
 use roxmltree::{Document, Node};
 
 use super::{
-    attr, child, find, hex, number, path, plain, slug, Align, Block, Cell, Fill, Heading, Image,
-    Images, Line, Model, Package, Page, Par, ParStyle, Placed, Point, Role, Run, Section, Segment,
-    Shape, Stroke, Table, TableStyle, TextStyle,
+    attr, child, find, hex, number, path, plain, property, Align, Block, Cell, Fill, Heading,
+    Image, Images, Line, Model, Package, Page, Par, ParStyle, Placed, Point, Role, Run, Section,
+    Segment, Shape, Stroke, Table, TableStyle, TextStyle, KNOWN,
 };
 
 /// A length in points. Percentages have no length of their own.
@@ -111,6 +111,11 @@ pub fn read(package: &mut Package) -> Result<Model> {
 
     let mut model = Model::default();
     read_properties(package, &mut model);
+    if let Some(xml) = package.text("settings.xml") {
+        model.adds_spaces = Document::parse(&xml)?
+            .descendants()
+            .any(|n| attr(n, "name") == Some("AddParaTableSpacing") && n.text() == Some("true"));
+    }
     let mut reader = Reader {
         package,
         images: Images::default(),
@@ -209,29 +214,6 @@ fn read_properties(package: &mut Package, model: &mut Model) {
         is(*n, "user-defined")
             && attr(*n, "name").and_then(property).as_deref() == Some("organization")
     }));
-}
-
-/// Fields of the standard document properties.
-const KNOWN: [&str; 6] = [
-    "title",
-    "subtitle",
-    "subject",
-    "author",
-    "organization",
-    "date",
-];
-
-/// Field for a property written by the user.
-fn property(label: &str) -> Option<String> {
-    let name = slug(label)?;
-    Some(match name.as_str() {
-        "company" | "société" | "entreprise" => "organization".to_string(),
-        "titre" => "title".to_string(),
-        "sous-titre" => "subtitle".to_string(),
-        "auteur" => "author".to_string(),
-        "publish-date" | "date-de-publication" => "date".to_string(),
-        _ => name,
-    })
 }
 
 /// `0.5pt solid #000000`.
@@ -730,6 +712,8 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
                 width: page.width,
                 height: page.height,
                 crop: [0.0; 4],
+                flip: (false, false),
+                fade: 0.0,
             }))));
         }
         section.header.splice(0..0, back.clone());
@@ -1116,6 +1100,8 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
                             width,
                             height,
                             crop: [0.0; 4],
+                            flip: (false, false),
+                            fade: 0.0,
                         })
                     }
                     None if text_box.is_some() => Shape::Rect,
@@ -1169,6 +1155,8 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
                         width,
                         height,
                         crop: [0.0; 4],
+                        flip: (false, false),
+                        fade: 0.0,
                     });
                 }
                 None
