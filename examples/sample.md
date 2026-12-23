@@ -16,13 +16,14 @@ tableaux, blocs de code, notes de bas de page et séparateurs.
 
 ## Tableau large
 
-Le tableau ci-dessous contient une cellule volontairement très longue : elle
-déclenche le passage en **paysage** automatique, puis le retour au portrait.
+Le tableau ci-dessous a trop de colonnes pour une page portrait : il déclenche
+le passage en **paysage** automatique, puis le retour au portrait.
 
-| Colone A | Colonne B |
-| --- | --- |
-| valeur courte | valeur courte |
-| Cette cellule est volontairement très longue pour dépasser le seuil de largeur et forcer le passage en paysage dans le PDF généré | fin |
+| Identifiant | Responsable | Vulnérabilité | Classification | Remédiation | Disponibilité | Confidentialité | Commentaires |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| SRV-001 | Exploitation | Critique | Interne | Planifiée | Élevée | Moyenne | Aucun |
+
+Une cellule contenant une longue phrase revient simplement à la ligne.
 
 ## Code
 
@@ -40,8 +41,6 @@ printf '%s\n' "une ligne de sortie encore plus longue pour montrer le comporteme
 Un paragraphe avec une note de bas de page.[^demo]
 
 [^demo]: La note de bas de page de démonstration.
-
-## Séparateur
 
 ---
 

@@ -19,7 +19,7 @@ fn main() {
         }
     };
     if let Err(err) = md2pdf::run(args) {
-        eprintln!("md2pdf : {err}");
+        eprintln!("md2pdf : {err:#}");
         std::process::exit(1);
     }
 }

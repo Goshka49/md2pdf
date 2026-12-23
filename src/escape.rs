@@ -2,24 +2,36 @@
 
 /// Échappe un texte destiné au contexte markup Typst.
 ///
-/// `#`, `*`, `_`, `` ` ``, `$`, `\`, `<`, `>`, `@`, `~`, `[`, `]` sont
-/// échappés partout ; `+`, `-`, `=`, `/` seulement en début de ligne
+/// `#`, `*`, `_`, `` ` ``, `$`, `\\`, `<`, `>`, `@`, `~`, `[`, `]` sont
+/// échappés partout ; `+`, `-`, `=`, `/` et `1.` seulement en début de ligne
 /// (après espaces), où ils ouvriraient une liste, un titre ou un
 /// commentaire. Les crochets ferment/ouvrent des blocs de contenu
 /// (`#quote[...]`, `#link(...)[...]`).
+///
+/// Les raccourcis typographiques de Typst sont aussi neutralisés : `//`
+/// (commentaire), `--` et `---` (tirets), `...` (points de suspension), `-?`
+/// (césure) et `-1` (signe moins). Le texte ressort tel qu'il a été écrit.
 pub fn escape_text(s: &str) -> String {
     const ALWAYS: &[char] = &['#', '*', '_', '`', '$', '\\', '<', '>', '@', '~', '[', ']'];
     const LINE_START: &[char] = &['+', '-', '=', '/'];
 
     let mut out = String::with_capacity(s.len());
     let mut at_line_start = true;
-    for ch in s.chars() {
-        if ALWAYS.contains(&ch) || (at_line_start && LINE_START.contains(&ch)) {
+    let mut number_at_line_start = false;
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let next = chars.peek().copied();
+        let shorthand = match ch {
+            '/' => next == Some('/'),
+            '-' => next.is_some_and(|n| n == '-' || n == '?' || n.is_ascii_digit()),
+            '.' => next == Some('.') || number_at_line_start,
+            _ => false,
+        };
+        if ALWAYS.contains(&ch) || shorthand || (at_line_start && LINE_START.contains(&ch)) {
             out.push('\\');
-            out.push(ch);
-        } else {
-            out.push(ch);
         }
+        out.push(ch);
+        number_at_line_start = ch.is_ascii_digit() && (at_line_start || number_at_line_start);
         at_line_start = ch == '\n' || (at_line_start && (ch == ' ' || ch == '\t'));
     }
     out
@@ -67,6 +79,15 @@ mod tests {
             escape_text("- pas\n+ deux\n/ trois\n= quatre\nnormal - tiret"),
             "\\- pas\n\\+ deux\n\\/ trois\n\\= quatre\nnormal - tiret"
         );
+    }
+
+    #[test]
+    fn escape_text_neutralizes_typst_shorthands() {
+        assert_eq!(
+            escape_text("a // b --opt ... x -1 -? c-d"),
+            "a \\// b \\--opt \\.\\.. x \\-1 \\-? c-d"
+        );
+        assert_eq!(escape_text("2024. Une année"), "2024\\. Une année");
     }
 
     #[test]

@@ -7,6 +7,7 @@ fn opts() -> ConvertOptions {
     ConvertOptions {
         landscape_threshold: 90,
         base_dir: std::env::temp_dir(),
+        ..Default::default()
     }
 }
 

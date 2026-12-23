@@ -3,6 +3,10 @@
 Date : 2026-12-23
 Statut : approuvé en conversation (approche A + design présenté).
 
+> Révision : les templates, les métadonnées, le sommaire, les séparateurs, la
+> mesure des tableaux et leur coupure entre deux pages suivent désormais le
+> README, qui fait foi sur ces points.
+
 ## Intent et pourquoi
 
 Un binaire Rust autonome qui convertit un fichier Markdown en PDF de qualité

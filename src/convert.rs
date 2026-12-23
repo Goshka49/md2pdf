@@ -1,8 +1,12 @@
 //! Conversion Markdown → markup Typst.
 
+use crate::directives::{self, Directive};
 use crate::escape::{escape_string, escape_text};
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
-use std::{collections::HashMap, path::PathBuf};
+use pulldown_cmark::{
+    Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd, TextMergeStream,
+};
+use std::collections::{HashMap, HashSet};
+use std::path::{Component, Path, PathBuf};
 
 type Iter<'e> = std::iter::Peekable<std::vec::IntoIter<Event<'e>>>;
 
@@ -11,6 +15,9 @@ type Iter<'e> = std::iter::Peekable<std::vec::IntoIter<Event<'e>>>;
 pub struct ConvertOptions {
     /// Largeur (caractères) au-delà de laquelle un bloc passe en paysage.
     pub landscape_threshold: usize,
+    /// Bascule automatique des blocs larges (les blocs `::: landscape`
+    /// fonctionnent dans tous les cas).
+    pub auto_landscape: bool,
     /// Dossier du fichier Markdown d'entrée (résolution des images).
     pub base_dir: PathBuf,
 }
@@ -19,6 +26,7 @@ impl Default for ConvertOptions {
     fn default() -> Self {
         Self {
             landscape_threshold: 90,
+            auto_landscape: true,
             base_dir: PathBuf::new(),
         }
     }
@@ -37,26 +45,112 @@ pub fn convert(markdown: &str, opts: &ConvertOptions) -> ConvertResult {
     md_opts.insert(Options::ENABLE_FOOTNOTES);
     md_opts.insert(Options::ENABLE_TASKLISTS);
     md_opts.insert(Options::ENABLE_STRIKETHROUGH);
+    md_opts.insert(Options::ENABLE_HEADING_ATTRIBUTES);
 
-    let events: Vec<Event> = Parser::new_ext(markdown, md_opts).collect();
+    let marked = directives::mark(markdown);
+    let events: Vec<Event> = TextMergeStream::new(Parser::new_ext(&marked, md_opts)).collect();
+    let anchors = Anchors::collect(&events);
     let mut warnings: Vec<String> = Vec::new();
-    let (footnotes, body_events) = split_footnotes(events, opts, &mut warnings);
+    let (footnotes, body_events) = split_footnotes(events, opts, &anchors, &mut warnings);
 
-    let mut w = TypstWriter {
-        opts,
-        out: String::new(),
-        footnotes,
-        footnote_index: HashMap::new(),
-        warnings,
-        pending_sep: false,
-        html_warned: false,
-        landscape_open: false,
-        in_quote: 0,
-        quote_landscape_warned: false,
-    };
+    let mut w = TypstWriter::new(opts, &anchors);
+    w.footnotes = footnotes;
+    w.warnings = warnings;
     let mut it = body_events.into_iter().peekable();
     w.blocks(&mut it);
     w.finish()
+}
+
+/// Titres visés par des liens internes (`[texte](#titre)`).
+#[derive(Default)]
+struct Anchors {
+    /// Étiquette Typst de chaque titre visé, par rang du titre.
+    labels: HashMap<usize, String>,
+    /// Ancre écrite dans le document -> étiquette Typst.
+    targets: HashMap<String, String>,
+}
+
+impl Anchors {
+    fn collect(events: &[Event]) -> Self {
+        let mut wanted: HashSet<String> = HashSet::new();
+        // Pour chaque titre : ses ancres possibles, de la plus à la moins sûre.
+        let mut headings: Vec<Vec<String>> = Vec::new();
+        let mut current: Option<(String, Option<String>)> = None;
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        for ev in events {
+            match ev {
+                Event::Start(Tag::Link { dest_url, .. }) => {
+                    if let Some(a) = dest_url.strip_prefix('#') {
+                        wanted.insert(decode(a));
+                    }
+                }
+                Event::Start(Tag::Heading { id, .. }) => {
+                    current = Some((String::new(), id.as_ref().map(|i| i.to_string())));
+                }
+                Event::Text(t) | Event::Code(t) => {
+                    if let Some((text, _)) = &mut current {
+                        text.push_str(t);
+                    }
+                }
+                Event::End(TagEnd::Heading(_)) => {
+                    let (text, id) = current.take().unwrap_or_default();
+                    let slug = slug(&text);
+                    let mut names: Vec<String> = id.into_iter().collect();
+                    // GitHub garde le numéro en tête de titre, Pandoc le retire.
+                    let short = slug.trim_start_matches(|c: char| !c.is_alphabetic());
+                    for base in [slug.as_str(), short] {
+                        if base.is_empty() || names.iter().any(|n| n == base) {
+                            continue;
+                        }
+                        let n = seen.entry(base.to_string()).or_insert(0);
+                        names.push(if *n == 0 {
+                            base.to_string()
+                        } else {
+                            format!("{base}-{n}")
+                        });
+                        *n += 1;
+                    }
+                    headings.push(names);
+                }
+                _ => {}
+            }
+        }
+        let mut anchors = Self::default();
+        for (rank, names) in headings.into_iter().enumerate() {
+            for name in names.into_iter().filter(|n| wanted.contains(n)) {
+                if anchors.targets.contains_key(&name) {
+                    continue;
+                }
+                let label = anchors
+                    .labels
+                    .entry(rank)
+                    .or_insert_with(|| format!("titre-{}", rank + 1))
+                    .clone();
+                anchors.targets.insert(name, label);
+            }
+        }
+        anchors
+    }
+}
+
+/// Identifiant d'un titre, tel que le calculent GitHub et Pandoc.
+fn slug(text: &str) -> String {
+    text.trim()
+        .to_lowercase()
+        .chars()
+        .filter_map(|c| match c {
+            c if c.is_whitespace() => Some('-'),
+            c if c.is_alphanumeric() || c == '-' || c == '_' => Some(c),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Décode les séquences `%20` d'une URL.
+fn decode(url: &str) -> String {
+    percent_encoding::percent_decode_str(url)
+        .decode_utf8_lossy()
+        .into_owned()
 }
 
 /// Extrait les définitions de footnotes du flux d'événements et les convertit.
@@ -64,6 +158,7 @@ pub fn convert(markdown: &str, opts: &ConvertOptions) -> ConvertResult {
 fn split_footnotes<'e>(
     events: Vec<Event<'e>>,
     opts: &ConvertOptions,
+    anchors: &Anchors,
     warnings: &mut Vec<String>,
 ) -> (HashMap<String, String>, Vec<Event<'e>>) {
     let mut footnotes = HashMap::new();
@@ -93,7 +188,7 @@ fn split_footnotes<'e>(
                 }
                 i += 1;
             }
-            let snippet = render_snippet(inner, opts, warnings);
+            let snippet = render_snippet(inner, opts, anchors, warnings);
             footnotes.insert(name, snippet);
         } else {
             rest.push(events[i].clone());
@@ -111,27 +206,23 @@ fn split_footnotes<'e>(
 fn render_snippet<'e>(
     events: Vec<Event<'e>>,
     opts: &ConvertOptions,
+    anchors: &Anchors,
     warnings: &mut Vec<String>,
 ) -> String {
-    let mut opts_snip = (*opts).clone();
-    opts_snip.landscape_threshold = usize::MAX;
-    let mut w = TypstWriter {
-        opts: &opts_snip,
-        out: String::new(),
-        footnotes: HashMap::new(),
-        footnote_index: HashMap::new(),
-        warnings: std::mem::take(warnings),
-        pending_sep: false,
-        html_warned: false,
-        landscape_open: false,
-        in_quote: 0,
-        quote_landscape_warned: false,
-    };
+    let mut w = TypstWriter::new(opts, anchors);
+    w.warnings = std::mem::take(warnings);
+    w.nested = 1;
+    w.nested_landscape_warned = true; // paysage impossible ici : rien à signaler
     let mut it = events.into_iter().peekable();
     w.blocks(&mut it);
-    *warnings = std::mem::take(&mut w.warnings);
-    w.finish().body.trim_end().to_string()
+    let result = w.finish();
+    *warnings = result.warnings;
+    result.body.trim_end().to_string()
 }
+
+/// Largeur utile d'une page portrait, en pixels CSS (19 cm à 96 ppp) : une
+/// image plus large est placée en paysage.
+const PORTRAIT_PX: usize = 718;
 
 struct TypstWriter<'a> {
     opts: &'a ConvertOptions,
@@ -144,13 +235,48 @@ struct TypstWriter<'a> {
     pending_sep: bool,
     html_warned: bool,
     landscape_open: bool,
-    /// Profondeur des citations courantes : pas de paysage dedans.
-    in_quote: usize,
-    quote_landscape_warned: bool,
+    /// Profondeur des citations et listes courantes : Typst y refuse les
+    /// changements de page.
+    nested: usize,
+    nested_landscape_warned: bool,
+    /// Blocs `:::` ouverts, et position du début de leur contenu.
+    directives: Vec<(Vec<String>, usize)>,
+    /// Début des titres qui viennent d'être écrits : ils suivent le bloc large
+    /// auquel ils se rapportent sur sa page paysage.
+    headings_at: Option<usize>,
+    heading_rank: usize,
+    anchors: &'a Anchors,
+    /// Dans un lien : les adresses ne doivent pas être rendues cliquables.
+    in_link: bool,
 }
 
 impl<'a, 'e> TypstWriter<'a> {
+    fn new(opts: &'a ConvertOptions, anchors: &'a Anchors) -> Self {
+        Self {
+            opts,
+            out: String::new(),
+            footnotes: HashMap::new(),
+            footnote_index: HashMap::new(),
+            warnings: Vec::new(),
+            pending_sep: false,
+            html_warned: false,
+            landscape_open: false,
+            nested: 0,
+            nested_landscape_warned: false,
+            directives: Vec::new(),
+            headings_at: None,
+            heading_rank: 0,
+            anchors,
+            in_link: false,
+        }
+    }
+
     fn finish(mut self) -> ConvertResult {
+        while let Some((classes, _)) = self.directives.last() {
+            let msg = format!("bloc « ::: {} » non fermé", classes.join(" "));
+            self.warn(msg);
+            self.directive(Directive::Close);
+        }
         if self.landscape_open {
             if !self.out.is_empty() && !self.out.ends_with('\n') {
                 self.out.push('\n');
@@ -188,24 +314,101 @@ impl<'a, 'e> TypstWriter<'a> {
     }
 
     /// Ouvre une section paysage (une seule pour des blocs larges adjacents).
-    /// Interdit à l'intérieur d'une citation (Typst refuse un `#page` dans
-    /// `#quote[...]`) : le bloc reste en portrait, avec un avertissement.
+    /// Interdit dans une citation ou une liste : le bloc y reste en portrait,
+    /// avec un avertissement.
     fn open_landscape(&mut self) {
-        if self.in_quote > 0 {
-            if !self.quote_landscape_warned {
-                self.quote_landscape_warned = true;
+        if self.landscape_open || self.in_manual_landscape() {
+            return;
+        }
+        if self.nested > 0 {
+            if !self.nested_landscape_warned {
+                self.nested_landscape_warned = true;
                 self.warnings.push(
-                    "bloc large dans une citation : rendu en portrait (pas de paysage dans une citation)"
-                        .to_string(),
+                    "bloc large dans une citation ou une liste : rendu en portrait".to_string(),
                 );
             }
             return;
         }
-        if !self.landscape_open {
-            self.sep();
-            self.out.push_str("#page(flipped: true)[\n");
-            self.landscape_open = true;
+        const OPEN: &str = "#page(flipped: true)[\n";
+        match self.headings_at.take() {
+            Some(at) => self.out.insert_str(at, OPEN),
+            None => {
+                self.sep();
+                self.out.push_str(OPEN);
+            }
         }
+        self.landscape_open = true;
+    }
+
+    /// Place le prochain bloc en paysage ou en portrait selon sa largeur.
+    fn orient(&mut self, wide: bool) {
+        if wide && self.opts.auto_landscape {
+            self.open_landscape();
+        } else {
+            self.close_landscape();
+        }
+        self.headings_at = None;
+    }
+
+    fn in_manual_landscape(&self) -> bool {
+        self.directives.iter().any(|(c, _)| is_landscape(c))
+    }
+
+    /// Bloc `::: landscape`, `::: pb`…
+    fn directive(&mut self, directive: Directive) {
+        match directive {
+            Directive::Open(classes) => {
+                let known = is_landscape(&classes) || is_page_break(&classes);
+                if !known {
+                    self.warn(format!(
+                        "bloc « ::: {} » inconnu : contenu rendu normalement",
+                        classes.join(" ")
+                    ));
+                } else if self.nested > 0 {
+                    self.warn(format!(
+                        "bloc « ::: {} » ignoré dans une citation ou une liste",
+                        classes.join(" ")
+                    ));
+                    // Conservé sans classe, pour apparier sa fermeture.
+                    self.directives.push((Vec::new(), self.out.len()));
+                    return;
+                }
+                if is_page_break(&classes) {
+                    self.page_break();
+                }
+                if is_landscape(&classes) && !self.in_manual_landscape() {
+                    self.sep();
+                    self.out.push_str("#page(flipped: true)[\n");
+                    self.directives.push((classes, self.out.len()));
+                } else {
+                    // Déjà en paysage : seule la première section compte.
+                    let rest = classes.into_iter().filter(|c| !is_landscape_name(c));
+                    self.directives.push((rest.collect(), self.out.len()));
+                }
+            }
+            Directive::Close => {
+                let Some((classes, start)) = self.directives.pop() else {
+                    self.warn("« ::: » sans bloc ouvert : ignoré".to_string());
+                    return;
+                };
+                let has_content = !self.out[start.min(self.out.len())..].trim().is_empty();
+                if is_landscape(&classes) {
+                    if !self.out.ends_with('\n') {
+                        self.out.push('\n');
+                    }
+                    self.out.push(']');
+                    self.pending_sep = true;
+                } else if is_page_break(&classes) && has_content {
+                    self.page_break();
+                }
+            }
+        }
+    }
+
+    fn page_break(&mut self) {
+        self.sep();
+        self.out.push_str("#pagebreak(weak: true)");
+        self.pending_sep = true;
     }
 
     /// Ferme la section paysage courante (Typst restaure le portrait).
@@ -232,34 +435,52 @@ impl<'a, 'e> TypstWriter<'a> {
         // Les blocs non larges referment une éventuelle section paysage.
         // (code et table décident eux-mêmes selon leur largeur)
         match &ev {
-            Event::Start(Tag::CodeBlock(_)) | Event::Start(Tag::Table(_)) => {}
-            _ => self.close_landscape(),
+            Event::Start(Tag::CodeBlock(_))
+            | Event::Start(Tag::Table(_))
+            | Event::Start(Tag::Paragraph) => {}
+            Event::Start(Tag::Heading { .. }) => self.close_landscape(),
+            _ => self.orient(false),
         }
         match ev {
-            Event::Start(Tag::Heading { level, .. }) => {
+            Event::Start(Tag::Heading { level, classes, .. }) => {
+                if classes.iter().any(|c| is_page_break_name(c)) && self.nested == 0 {
+                    self.headings_at = None;
+                    self.page_break();
+                }
                 self.sep();
+                if self.nested == 0 {
+                    self.headings_at.get_or_insert(self.out.len());
+                }
                 let n = level as usize;
                 self.out.push_str(&"=".repeat(n));
                 self.out.push(' ');
                 self.inline(it);
                 it.next(); // End(Heading)
+                if let Some(label) = self.anchors.labels.get(&self.heading_rank) {
+                    self.out.push_str(&format!(" <{label}>"));
+                }
+                self.heading_rank += 1;
                 self.pending_sep = true;
             }
             Event::Start(Tag::Paragraph) => {
-                self.sep();
-                self.inline(it);
-                it.next(); // End(Paragraph)
-                self.pending_sep = true;
+                let mut events: Vec<Event<'e>> = Vec::new();
+                for ev in it.by_ref() {
+                    if matches!(ev, Event::End(TagEnd::Paragraph)) {
+                        break;
+                    }
+                    events.push(ev);
+                }
+                self.paragraph(events);
             }
             Event::Start(Tag::List(start)) => {
                 self.sep();
-                self.list(it, start, 0);
+                self.list(it, start);
                 self.pending_sep = true;
             }
             Event::Start(Tag::BlockQuote(_)) => {
                 self.sep();
-                self.in_quote += 1;
-                self.out.push_str("#quote[");
+                self.nested += 1;
+                self.out.push_str("#quote(block: true)[");
                 loop {
                     match it.next() {
                         Some(Event::End(TagEnd::BlockQuote(_))) => break,
@@ -268,13 +489,11 @@ impl<'a, 'e> TypstWriter<'a> {
                     }
                 }
                 self.out.push(']');
-                self.in_quote -= 1;
+                self.nested -= 1;
                 self.pending_sep = true;
             }
             Event::Start(Tag::CodeBlock(kind)) => self.code_block(it, &kind),
-            Event::Start(Tag::Table(_)) => {
-                self.table(it);
-            }
+            Event::Start(Tag::Table(alignments)) => self.table(it, &alignments),
             Event::Start(Tag::HtmlBlock) => {
                 let mut html = String::new();
                 loop {
@@ -284,26 +503,19 @@ impl<'a, 'e> TypstWriter<'a> {
                         Some(_) => {}
                     }
                 }
-                self.sep();
-                self.out.push_str(&escape_text(&html));
-                self.warn_html();
-                self.pending_sep = true;
+                self.html_block(&html);
             }
             Event::Rule => {
                 self.sep();
-                self.out.push_str("#pagebreak(weak: true)");
+                self.out
+                    .push_str("#line(length: 100%, stroke: 0.5pt + luma(160))");
                 self.pending_sep = true;
             }
-            Event::Html(h) => {
-                self.sep();
-                self.out.push_str(&escape_text(&h));
-                self.warn_html();
-                self.pending_sep = true;
-            }
+            Event::Html(h) => self.html_block(&h),
             Event::Text(t) => {
                 // Texte hors bloc (défensif) : rendu comme paragraphe simple.
                 self.sep();
-                self.out.push_str(&escape_text(&t));
+                self.text(&t);
                 self.pending_sep = true;
             }
             Event::FootnoteReference(name) => {
@@ -313,70 +525,154 @@ impl<'a, 'e> TypstWriter<'a> {
         }
     }
 
+    /// Paragraphe. Les images seules dans leur paragraphe sont centrées, et
+    /// placées en paysage si elles sont larges.
+    fn paragraph(&mut self, events: Vec<Event<'e>>) {
+        let Some(images) = standalone_images(&events) else {
+            self.orient(false);
+            self.sep();
+            self.inline(&mut events.into_iter().peekable());
+            self.pending_sep = true;
+            return;
+        };
+        for mut image in images {
+            let found = self.image_path(&image.dest);
+            let wide = image.width.is_none()
+                && found
+                    .as_ref()
+                    .and_then(|(_, path)| imagesize::size(path).ok())
+                    .is_some_and(|s| s.width > PORTRAIT_PX && s.width > s.height);
+            if wide {
+                // Une page par image : elle en occupe toute la hauteur libre.
+                self.close_landscape();
+            }
+            self.orient(wide);
+            self.sep();
+            let Some((source, _)) = found else {
+                self.missing_image(&image.dest);
+                self.pending_sep = true;
+                continue;
+            };
+            image.dest = source;
+            if wide && self.landscape_open {
+                let markup = image_call(&image, "width: 100%, height: 100%, fit: \"contain\"");
+                self.out
+                    .push_str(&format!("#block(width: 100%, height: 1fr, {markup})"));
+            } else {
+                let size = image.width.as_deref().map(|w| format!("width: {w}"));
+                let markup = image_call(&image, size.as_deref().unwrap_or(""));
+                self.out.push_str(&format!("#align(center, {markup})"));
+            }
+            self.pending_sep = true;
+        }
+    }
+
+    /// Bloc HTML : directive `:::`, commentaire (ignoré) ou texte brut.
+    fn html_block(&mut self, html: &str) {
+        if let Some(directive) = directives::from_html(html) {
+            self.directive(directive);
+            return;
+        }
+        let text = strip_comments(html);
+        if text.trim().is_empty() {
+            return;
+        }
+        self.sep();
+        self.out.push_str(&escape_text(&text));
+        self.warn_html();
+        self.pending_sep = true;
+    }
+
+    /// Texte courant : échappé, adresses web rendues cliquables.
+    fn text(&mut self, text: &str) {
+        let mut rest = text;
+        while let Some((before, url, after)) = split_url(rest).filter(|_| !self.in_link) {
+            self.push_text(before);
+            self.out.push_str(&format!(
+                "#link(\"{}\")[{}]",
+                escape_string(url),
+                escape_text(url)
+            ));
+            rest = after;
+        }
+        self.push_text(rest);
+    }
+
+    fn push_text(&mut self, text: &str) {
+        // Après un appel `#f[...]`, Typst lirait `(`, `.nom` ou `;` comme la
+        // suite du code : un point-virgule marque la fin de l'appel.
+        let after_call = self.out.ends_with(']') && !self.out.ends_with("\\]");
+        if after_call && text.starts_with(['(', '.', ';']) {
+            let mut next = text.chars().skip(1);
+            if !text.starts_with('.') || next.next().is_some_and(char::is_alphabetic) {
+                self.out.push(';');
+            }
+        }
+        self.out.push_str(&escape_text(text));
+    }
+
+    /// Gras ou italique. Les délimiteurs courts (`*`, `_`) ne marchent ni au
+    /// milieu d'un mot ni imbriqués : la forme longue prend alors le relais.
+    fn styled(&mut self, it: &mut Iter<'e>, mark: char, func: &str) {
+        let before = self.out.chars().last().is_some_and(char::is_alphanumeric);
+        let saved = std::mem::take(&mut self.out);
+        self.inline(it);
+        it.next(); // End
+        let inner = std::mem::replace(&mut self.out, saved);
+        let after = match it.peek() {
+            Some(Event::Text(t)) => t.starts_with(char::is_alphanumeric),
+            _ => false,
+        };
+        if before || after || inner.contains(mark) || inner.trim().is_empty() {
+            self.out.push_str(&format!("#{func}[{inner}]"));
+        } else {
+            self.out.push_str(&format!("{mark}{inner}{mark}"));
+        }
+    }
+
+    /// Rend un item dans un tampon séparé.
+    fn item_markup(&mut self, it: &mut Iter<'e>) -> String {
+        let saved = std::mem::take(&mut self.out);
+        let saved_sep = std::mem::take(&mut self.pending_sep);
+        self.nested += 1;
+        self.item(it);
+        self.nested -= 1;
+        self.pending_sep = saved_sep;
+        std::mem::replace(&mut self.out, saved).trim().to_string()
+    }
+
     /// Liste (à puces ou numérotée). Consomme jusqu'à End(List) inclus.
     /// Pour une numérotation de départ ≠ 1, émet `#enum(start: N)[ ... ][ ... ]`
     /// (un bloc par item) : la syntaxe de liste Typst ne permet pas de choisir
     /// le départ ; les autres listes restent rendues en flux.
-    fn list(&mut self, it: &mut Iter<'e>, start: Option<u64>, indent: usize) {
-        match start {
-            Some(n) if n != 1 => {
-                let mut items: Vec<String> = Vec::new();
-                loop {
-                    match it.next() {
-                        Some(Event::Start(Tag::Item)) => {
-                            // Rend l'item dans un tampon, puis le remet dans
-                            // `items` : permet de regrouper les items pour
-                            // `#enum` (un bloc de contenu par item).
-                            let mut buf = String::new();
-                            std::mem::swap(&mut buf, &mut self.out);
-                            self.out.push_str(&" ".repeat(indent));
-                            self.out.push_str("+ ");
-                            self.item(it, indent);
-                            let markup = std::mem::take(&mut self.out);
-                            self.out = buf;
-                            items.push(markup);
-                        }
-                        Some(Event::End(TagEnd::List(_))) | None => break,
-                        Some(_) => {}
-                    }
-                }
-                let mut rendered = format!("#enum(start: {n})[");
-                for (i, item) in items.iter().enumerate() {
-                    if i > 0 {
-                        rendered.push_str("][");
-                    }
-                    let clean = item
-                        .trim_start_matches(' ')
-                        .strip_prefix("+ ")
-                        .unwrap_or(item.trim());
-                    rendered.push_str(clean.trim());
-                }
-                rendered.push(']');
-                self.out.push_str(&rendered);
+    fn list(&mut self, it: &mut Iter<'e>, start: Option<u64>) {
+        let mut items: Vec<String> = Vec::new();
+        loop {
+            match it.next() {
+                Some(Event::Start(Tag::Item)) => items.push(self.item_markup(it)),
+                Some(Event::End(TagEnd::List(_))) | None => break,
+                Some(_) => {}
             }
-            _ => {
-                let ordered = start.is_some();
-                let mut first = true;
-                loop {
-                    match it.next() {
-                        Some(Event::Start(Tag::Item)) => {
-                            let need_nl = if first {
-                                !self.out.is_empty() && !self.out.ends_with('\n')
-                            } else {
-                                true
-                            };
-                            if need_nl {
-                                self.out.push('\n');
-                            }
-                            first = false;
-                            self.out.push_str(&" ".repeat(indent));
-                            self.out.push(if ordered { '+' } else { '-' });
-                            self.out.push(' ');
-                            self.item(it, indent);
-                        }
-                        Some(Event::End(TagEnd::List(_))) | None => break,
-                        Some(_) => {}
-                    }
+        }
+        if let Some(n) = start.filter(|n| *n != 1) {
+            self.out
+                .push_str(&format!("#enum(start: {n})[{}]", items.join("][")));
+            return;
+        }
+        let marker = if start.is_some() { '+' } else { '-' };
+        for (i, item) in items.iter().enumerate() {
+            if i > 0 {
+                self.out.push('\n');
+            }
+            self.out.push(marker);
+            // La suite de l'item est indentée pour lui rester rattachée.
+            for (j, line) in item.split('\n').enumerate() {
+                if j > 0 {
+                    self.out.push('\n');
+                }
+                if !line.is_empty() {
+                    self.out.push_str(if j == 0 { " " } else { "  " });
+                    self.out.push_str(line);
                 }
             }
         }
@@ -388,8 +684,7 @@ impl<'a, 'e> TypstWriter<'a> {
     /// dispatcheés vers `block()` ; les paragraphes sont séparés ; tout autre
     /// événement est consommé par `inline()`. Aucun chemin ne rend le flux
     /// immobile (boucle infinie).
-    fn item(&mut self, it: &mut Iter<'e>, indent: usize) {
-        let mut saw_para = false;
+    fn item(&mut self, it: &mut Iter<'e>) {
         loop {
             let peeked = it.peek().cloned();
             match peeked {
@@ -399,19 +694,16 @@ impl<'a, 'e> TypstWriter<'a> {
                 }
                 Some(Event::Start(Tag::List(start))) => {
                     it.next();
-                    self.list(it, start, indent + 2);
+                    if !self.out.is_empty() && !self.out.ends_with('\n') {
+                        self.out.push('\n');
+                    }
+                    self.pending_sep = false;
+                    self.list(it, start);
+                    self.pending_sep = true;
                 }
                 Some(Event::Start(Tag::Paragraph)) => {
-                    it.next();
-                    if saw_para {
-                        // Deux paragraphes dans un même item : saut de ligne
-                        // vide explicite (Typst n'en inserts pas tout seul).
-                        self.out.push_str("\n\n");
-                    }
-                    self.inline(it);
-                    it.next(); // End(Paragraph)
-                    saw_para = true;
-                    self.pending_sep = true;
+                    let ev = it.next().expect("événement déjà vu");
+                    self.block(ev, it);
                 }
                 Some(Event::Start(Tag::Heading { .. }))
                 | Some(Event::Start(Tag::CodeBlock(_)))
@@ -419,20 +711,17 @@ impl<'a, 'e> TypstWriter<'a> {
                 | Some(Event::Start(Tag::Table(_)))
                 | Some(Event::Start(Tag::HtmlBlock))
                 | Some(Event::Rule) => {
-                    let ev = it.next().expect("événement juste consommé");
+                    let ev = it.next().expect("événement déjà vu");
                     self.block(ev, it);
-                    saw_para = false;
                 }
                 Some(Event::TaskListMarker(checked)) => {
                     it.next();
                     self.out.push_str(if checked { "☑ " } else { "☐ " });
-                    saw_para = false;
                 }
                 Some(Event::FootnoteReference(name)) => {
                     let name = name.to_string();
                     it.next();
                     self.footnote_at(&name);
-                    saw_para = false;
                 }
                 Some(Event::End(_)) => {
                     // Fin inattendue : on avance plutôt que de boucler.
@@ -441,8 +730,9 @@ impl<'a, 'e> TypstWriter<'a> {
                 }
                 _ => {
                     // Événement inline : consomme jusqu'au prochain End/bloc.
+                    self.sep();
                     self.inline(it);
-                    saw_para = false;
+                    self.pending_sep = true;
                 }
             }
         }
@@ -458,6 +748,8 @@ impl<'a, 'e> TypstWriter<'a> {
                 | Event::Start(Tag::Heading { .. })
                 | Event::Start(Tag::CodeBlock(_))
                 | Event::Start(Tag::BlockQuote(_))
+                | Event::Start(Tag::HtmlBlock)
+                | Event::Rule
                 | Event::Start(Tag::Table(_)) => break,
                 _ => {}
             }
@@ -468,29 +760,27 @@ impl<'a, 'e> TypstWriter<'a> {
     /// Consomme et rend un élément inline.
     fn inline_step(&mut self, it: &mut Iter<'e>) {
         match it.next() {
-            Some(Event::Text(t)) => self.out.push_str(&escape_text(&t)),
+            Some(Event::Text(t)) => self.text(&t),
             Some(Event::Code(c)) => self.raw_inline(&c),
             Some(Event::SoftBreak) => self.out.push(' '),
             Some(Event::HardBreak) => self.out.push_str("\\\n"),
             Some(Event::InlineHtml(h)) | Some(Event::Html(h)) => {
+                if is_br(&h) {
+                    self.out.push_str("\\\n");
+                    return;
+                }
+                let h = strip_comments(&h);
+                if h.is_empty() {
+                    return;
+                }
                 self.out.push_str(&escape_text(&h));
                 self.warn_html();
             }
             Some(Event::InlineMath(t)) | Some(Event::DisplayMath(t)) => {
                 self.out.push_str(&escape_text(&t));
             }
-            Some(Event::Start(Tag::Strong)) => {
-                self.out.push('*');
-                self.inline(it);
-                it.next(); // End(Strong)
-                self.out.push('*');
-            }
-            Some(Event::Start(Tag::Emphasis)) => {
-                self.out.push('_');
-                self.inline(it);
-                it.next(); // End(Emphasis)
-                self.out.push('_');
-            }
+            Some(Event::Start(Tag::Strong)) => self.styled(it, '*', "strong"),
+            Some(Event::Start(Tag::Emphasis)) => self.styled(it, '_', "emph"),
             Some(Event::Start(Tag::Strikethrough)) => {
                 self.out.push_str("#strike[");
                 self.inline(it);
@@ -498,24 +788,56 @@ impl<'a, 'e> TypstWriter<'a> {
                 self.out.push(']');
             }
             Some(Event::Start(Tag::Link { dest_url, .. })) => {
-                self.out.push_str("#link(\"");
-                self.out.push_str(&escape_string(&dest_url));
-                self.out.push_str("\")[");
+                let target = match dest_url.strip_prefix('#') {
+                    None => Some(format!("\"{}\"", escape_string(&dest_url))),
+                    Some(anchor) => {
+                        let label = self.anchors.targets.get(&decode(anchor));
+                        if label.is_none() {
+                            self.warnings
+                                .push(format!("lien interne sans titre correspondant : #{anchor}"));
+                        }
+                        label.map(|l| format!("<{l}>"))
+                    }
+                };
+                if let Some(target) = &target {
+                    self.out.push_str(&format!("#link({target})["));
+                }
+                let outer = std::mem::replace(&mut self.in_link, true);
                 self.inline(it);
+                self.in_link = outer;
                 it.next(); // End(Link)
-                self.out.push(']');
+                if target.is_some() {
+                    self.out.push(']');
+                }
             }
             Some(Event::Start(Tag::Image { dest_url, .. })) => {
-                self.image_markup(&dest_url);
-                // consomme le texte alternatif
+                let mut alt = String::new();
                 loop {
                     match it.next() {
                         Some(Event::End(TagEnd::Image)) | None => break,
+                        Some(Event::Text(t)) | Some(Event::Code(t)) => alt.push_str(&t),
                         Some(_) => {}
                     }
                 }
+                let attributes = match it.peek() {
+                    Some(Event::Text(t)) => {
+                        image_attributes(t).map(|(w, rest)| (w, rest.to_string()))
+                    }
+                    _ => None,
+                };
+                match attributes {
+                    Some((width, rest)) => {
+                        it.next();
+                        self.inline_image(&dest_url, alt, width);
+                        self.text(&rest);
+                    }
+                    None => self.inline_image(&dest_url, alt, None),
+                }
             }
             Some(Event::FootnoteReference(name)) => self.footnote_at(&name),
+            Some(Event::TaskListMarker(checked)) => {
+                self.out.push_str(if checked { "☑ " } else { "☐ " });
+            }
             Some(_) => {}
             None => {}
         }
@@ -552,11 +874,7 @@ impl<'a, 'e> TypstWriter<'a> {
             CodeBlockKind::Indented => String::new(),
         };
         let max_line = code.lines().map(|l| l.chars().count()).max().unwrap_or(0);
-        if max_line > self.opts.landscape_threshold {
-            self.open_landscape();
-        } else {
-            self.close_landscape();
-        }
+        self.orient(max_line > self.opts.landscape_threshold);
         let fence = fence_for(&code, 3);
         self.sep();
         self.out.push_str(&fence);
@@ -572,25 +890,50 @@ impl<'a, 'e> TypstWriter<'a> {
         self.pending_sep = true;
     }
 
-    /// Image locale ou placeholder si introuvable.
-    fn image_markup(&mut self, dest: &str) {
-        let p = std::path::Path::new(dest);
-        let candidate = if p.is_absolute() {
-            p.to_path_buf()
-        } else {
-            self.opts.base_dir.join(p)
+    /// Image au fil du texte.
+    fn inline_image(&mut self, dest: &str, alt: String, width: Option<String>) {
+        let Some((source, _)) = self.image_path(dest) else {
+            self.missing_image(dest);
+            return;
         };
-        if candidate.exists() {
-            self.out.push_str("#image(\"");
-            self.out.push_str(&escape_string(dest));
-            self.out.push_str("\")");
-        } else {
-            self.out
-                .push_str("#block(stroke: 0.5pt, inset: 8pt)[⚠ image introuvable : ");
-            self.out.push_str(&escape_text(dest));
-            self.out.push(']');
-            self.warn(format!("image introuvable : {dest}"));
+        let size = width.as_deref().map(|w| format!("width: {w}"));
+        let image = Image {
+            dest: source,
+            alt,
+            width,
+        };
+        let markup = image_call(&image, size.as_deref().unwrap_or(""));
+        self.out.push_str(&format!("#box({markup});"));
+    }
+
+    /// Image du document : chemin pour Typst et chemin sur le disque.
+    fn image_path(&self, dest: &str) -> Option<(String, PathBuf)> {
+        for candidate in [dest.to_string(), decode(dest)] {
+            // `join` garde tel quel un chemin absolu.
+            let path = self.opts.base_dir.join(&candidate);
+            if !path.is_file() {
+                continue;
+            }
+            // Typst refuse de remonter au-dessus du dossier du document :
+            // `../img.png` lui est donné sous forme absolue.
+            let climbs = Path::new(&candidate)
+                .components()
+                .any(|c| c == Component::ParentDir);
+            let source = match path.canonicalize() {
+                Ok(full) if climbs => full.to_string_lossy().into_owned(),
+                _ => candidate,
+            };
+            return Some((source, path));
         }
+        None
+    }
+
+    fn missing_image(&mut self, dest: &str) {
+        self.out
+            .push_str("#block(stroke: 0.5pt, inset: 8pt)[⚠ image introuvable : ");
+        self.out.push_str(&escape_text(dest));
+        self.out.push(']');
+        self.warn(format!("image introuvable : {dest}"));
     }
 
     /// Footnote inline à l'endroit de la référence. Le corps n'est émis qu'à
@@ -617,165 +960,299 @@ impl<'a, 'e> TypstWriter<'a> {
         }
     }
 
-    /// Table GFM → table Typst insécable. Consomme jusqu'à End(Table).
-    fn table(&mut self, it: &mut Iter<'e>) {
-        let mut rows: Vec<Vec<(String, usize)>> = Vec::new();
+    /// Table GFM → table Typst. Consomme jusqu'à End(Table).
+    fn table(&mut self, it: &mut Iter<'e>, alignments: &[Alignment]) {
+        let mut rows: Vec<Vec<Cell>> = Vec::new();
         loop {
             match it.next() {
-                Some(Event::Start(Tag::TableHead)) | Some(Event::Start(Tag::TableRow)) => {
-                    let mut cells: Vec<(String, usize)> = Vec::new();
-                    loop {
-                        match it.next() {
-                            Some(Event::Start(Tag::TableCell)) => {
-                                let (cell, width) = self.cell(it);
-                                cells.push((cell, width));
-                            }
-                            Some(Event::End(TagEnd::TableHead))
-                            | Some(Event::End(TagEnd::TableRow)) => break,
-                            Some(Event::End(TagEnd::Table)) => {
-                                rows.push(cells);
-                                // table refermée directement : fin
-                                self.emit_table(&rows);
-                                return;
-                            }
-                            None => {
-                                self.emit_table(&rows);
-                                return;
-                            }
-                            Some(_) => {}
-                        }
+                Some(Event::Start(Tag::TableHead | Tag::TableRow)) => rows.push(Vec::new()),
+                Some(Event::Start(Tag::TableCell)) => {
+                    let cell = self.cell(it);
+                    if let Some(row) = rows.last_mut() {
+                        row.push(cell);
                     }
-                    rows.push(cells);
                 }
                 Some(Event::End(TagEnd::Table)) | None => break,
                 Some(_) => {}
             }
         }
-        // Décision paysage : largeur visible max (URL de lien et images
-        // exclus : un lien court avec une longue URL ne force pas le paysage).
-        let max_cell = rows
-            .iter()
-            .flat_map(|r| r.iter())
-            .map(|(_, width)| *width)
-            .max()
-            .unwrap_or(0);
-        if max_cell > self.opts.landscape_threshold {
-            self.open_landscape();
-        } else {
-            self.close_landscape();
-        }
-        self.emit_table(&rows);
-    }
-
-    /// Contenu d'une cellule (inline). Consomme End(TableCell).
-    /// Retourne le markup Typst et sa largeur visible (en caractères).
-    fn cell(&mut self, it: &mut Iter<'e>) -> (String, usize) {
-        let mut events: Vec<Event<'e>> = Vec::new();
-        loop {
-            match it.peek() {
-                None | Some(Event::End(TagEnd::TableCell)) | Some(Event::End(_)) => {
-                    it.next();
-                    break;
-                }
-                Some(_ev) => events.push(it.next().expect("événement juste consommé")),
-            }
-        }
-        let width = visible_len(&events);
-        let saved = std::mem::take(&mut self.out);
-        let mut sub: Iter<'e> = events.into_iter().peekable();
-        loop {
-            match sub.peek() {
-                None => break,
-                Some(Event::End(_)) => {
-                    sub.next();
-                    break;
-                }
-                Some(_) => self.inline_step(&mut sub),
-            }
-        }
-        let markup = std::mem::replace(&mut self.out, saved);
-        (markup, width)
-    }
-
-    /// Émet la table Typst (ou rien si vide).
-    fn emit_table(&mut self, rows: &[Vec<(String, usize)>]) {
-        if rows.is_empty() || rows[0].is_empty() {
-            return;
-        }
-        let ncols = rows.iter().map(|r| r.len()).max().unwrap_or(0);
+        let ncols = rows.iter().map(Vec::len).max().unwrap_or(0);
         if ncols == 0 {
             return;
         }
-        self.sep();
-        self.out.push_str("#block(breakable: false)[#table(\n");
-        self.out.push_str(&format!("  columns: {ncols},\n"));
-        for (i, row) in rows.iter().enumerate() {
-            let rendered: Vec<String> = row.iter().map(|(cell, _)| format!("[{cell}]")).collect();
-            if i == 0 {
-                self.out
-                    .push_str(&format!("  table.header({}),\n", rendered.join(", ")));
-            } else {
-                self.out.push_str(&format!("  {},\n", rendered.join(", ")));
+        let column = |f: fn(&Cell) -> usize| -> Vec<usize> {
+            (0..ncols)
+                .map(|c| rows.iter().filter_map(|r| r.get(c)).map(f).max())
+                .map(|w| w.unwrap_or(0))
+                .collect()
+        };
+        // Largeur minimale : les cellules reviennent à la ligne entre les mots,
+        // seul le mot le plus long de chaque colonne est incompressible. Deux
+        // caractères séparent les colonnes.
+        let gaps = 2 * (ncols - 1);
+        let min_width = column(|c| c.longest_word).iter().sum::<usize>() + gaps;
+        self.orient(min_width > self.opts.landscape_threshold);
+
+        let landscape = self.landscape_open || self.in_manual_landscape();
+        let widths = column(|c| c.width);
+        let breakable = is_tall(&rows, &widths, landscape);
+        self.emit_table(&rows, ncols, alignments, breakable);
+    }
+
+    /// Contenu d'une cellule (inline). Consomme End(TableCell).
+    fn cell(&mut self, it: &mut Iter<'e>) -> Cell {
+        let mut events: Vec<Event<'e>> = Vec::new();
+        for ev in it.by_ref() {
+            if matches!(ev, Event::End(TagEnd::TableCell)) {
+                break;
             }
+            events.push(ev);
+        }
+        let text = visible_text(&events);
+        let has_image = events
+            .iter()
+            .any(|e| matches!(e, Event::Start(Tag::Image { .. })));
+        let saved = std::mem::take(&mut self.out);
+        self.inline(&mut events.into_iter().peekable());
+        Cell {
+            markup: std::mem::replace(&mut self.out, saved),
+            width: text.lines().map(|l| l.chars().count()).max().unwrap_or(0),
+            lines: text.lines().count().max(1),
+            longest_word: text
+                .split(|c: char| c.is_whitespace() || c == '-' || c == '/')
+                .map(|w| w.chars().count())
+                .max()
+                .unwrap_or(0),
+            has_image,
+        }
+    }
+
+    fn emit_table(
+        &mut self,
+        rows: &[Vec<Cell>],
+        ncols: usize,
+        alignments: &[Alignment],
+        breakable: bool,
+    ) {
+        self.sep();
+        self.out
+            .push_str(&format!("#block(breakable: {breakable})[#table(\n"));
+        self.out.push_str(&format!("  columns: {ncols},\n"));
+        if alignments.iter().any(|a| *a != Alignment::None) {
+            let names: Vec<&str> = alignments
+                .iter()
+                .map(|a| match a {
+                    Alignment::None => "auto",
+                    Alignment::Left => "left",
+                    Alignment::Center => "center",
+                    Alignment::Right => "right",
+                })
+                .collect();
+            self.out
+                .push_str(&format!("  align: ({},),\n", names.join(", ")));
+        }
+        for (i, row) in rows.iter().enumerate() {
+            let cells: Vec<String> = row.iter().map(|c| format!("[{}]", c.markup)).collect();
+            let cells = cells.join(", ");
+            self.out.push_str(&if i == 0 {
+                format!("  table.header({cells}),\n")
+            } else {
+                format!("  {cells},\n")
+            });
         }
         self.out.push_str(")]");
         self.pending_sep = true;
     }
 }
 
-/// Longueur visible (caractères) d'un fragment inline, sans les URL des liens
-/// ni le contenu des images (ce ne sont pas de la largeur de texte utile).
-fn visible_len(events: &[Event]) -> usize {
-    fn walk(events: &[Event], i: &mut usize, depth: usize) -> usize {
-        let mut n = 0;
-        while *i < events.len() {
-            match &events[*i] {
-                Event::Start(Tag::Strong)
-                | Event::Start(Tag::Emphasis)
-                | Event::Start(Tag::Strikethrough)
-                | Event::Start(Tag::Link { .. }) => {
-                    *i += 1;
-                    n += walk(events, i, depth + 1);
-                }
-                Event::Start(Tag::Image { .. }) => {
-                    // Image : ni l'URL ni l'alternative ne comptent.
-                    let mut d = 1usize;
-                    *i += 1;
-                    while *i < events.len() && d > 0 {
-                        match &events[*i] {
-                            Event::Start(Tag::Image { .. }) => d += 1,
-                            Event::End(TagEnd::Image) => d -= 1,
-                            _ => {}
-                        }
-                        *i += 1;
-                    }
-                }
-                Event::Text(t) => {
-                    n += t.chars().count();
-                    *i += 1;
-                }
-                Event::Code(c) => {
-                    n += c.chars().count();
-                    *i += 1;
-                }
-                Event::InlineMath(t) | Event::DisplayMath(t) => {
-                    n += t.chars().count();
-                    *i += 1;
-                }
-                Event::End(_) => {
-                    if depth > 0 {
-                        *i += 1;
-                        return n;
-                    }
-                    *i += 1;
-                }
-                _ => *i += 1,
-            }
-        }
-        n
+/// Cellule de tableau et ses mesures, en caractères.
+struct Cell {
+    markup: String,
+    /// Largeur sans retour à la ligne automatique.
+    width: usize,
+    /// Nombre de lignes écrites (`<br>` compris).
+    lines: usize,
+    longest_word: usize,
+    has_image: bool,
+}
+
+/// Estime si un tableau risque de dépasser une page. Un tableau insécable
+/// serait alors rogné : il doit pouvoir continuer sur la page suivante.
+fn is_tall(rows: &[Vec<Cell>], widths: &[usize], landscape: bool) -> bool {
+    // Capacités prudentes : lignes de texte de la page, caractères par ligne.
+    let (max_lines, page_width) = if landscape { (18, 120) } else { (30, 80) };
+    let total: usize = widths.iter().sum::<usize>().max(1);
+    let lines: usize = rows
+        .iter()
+        .map(|row| {
+            row.iter()
+                .zip(widths)
+                .map(|(cell, w)| {
+                    let available = if total <= page_width {
+                        (*w).max(1)
+                    } else {
+                        (page_width * w / total).max(1)
+                    };
+                    cell.lines.max(cell.width.div_ceil(available))
+                })
+                .max()
+                .unwrap_or(1)
+        })
+        .sum();
+    lines > max_lines || rows.iter().flatten().any(|c| c.has_image)
+}
+
+/// Image et ses attributs.
+struct Image {
+    dest: String,
+    alt: String,
+    /// Largeur Typst demandée par `{width=…}`.
+    width: Option<String>,
+}
+
+fn image_call(image: &Image, size: &str) -> String {
+    let mut args = format!("\"{}\"", escape_string(&image.dest));
+    if !image.alt.is_empty() {
+        args.push_str(&format!(", alt: \"{}\"", escape_string(&image.alt)));
     }
-    let mut i = 0;
-    walk(events, &mut i, 0)
+    if !size.is_empty() {
+        args.push_str(&format!(", {size}"));
+    }
+    format!("image({args})")
+}
+
+/// Images d'un paragraphe qui ne contient rien d'autre.
+fn standalone_images(events: &[Event]) -> Option<Vec<Image>> {
+    let mut images: Vec<Image> = Vec::new();
+    let mut inside = false;
+    for ev in events {
+        match ev {
+            Event::Start(Tag::Image { dest_url, .. }) => {
+                inside = true;
+                images.push(Image {
+                    dest: dest_url.to_string(),
+                    alt: String::new(),
+                    width: None,
+                });
+            }
+            Event::End(TagEnd::Image) => inside = false,
+            Event::Text(t) | Event::Code(t) if inside => images.last_mut()?.alt.push_str(t),
+            Event::Text(t) if t.trim().is_empty() => {}
+            Event::Text(t) => match image_attributes(t) {
+                Some((width, rest)) if rest.trim().is_empty() => images.last_mut()?.width = width,
+                _ => return None,
+            },
+            Event::SoftBreak | Event::HardBreak => {}
+            _ if inside => {}
+            _ => return None,
+        }
+    }
+    (!images.is_empty()).then_some(images)
+}
+
+/// Attributs Pandoc `{width=50%}` placés juste après une image. Retourne la
+/// largeur en notation Typst et le texte restant.
+fn image_attributes(text: &str) -> Option<(Option<String>, &str)> {
+    let (attrs, rest) = text.strip_prefix('{')?.split_once('}')?;
+    if !attrs.contains('=') && !attrs.trim_start().starts_with(['.', '#']) {
+        return None;
+    }
+    let width = attrs
+        .split_whitespace()
+        .find_map(|a| a.strip_prefix("width="))
+        .and_then(|w| {
+            let w = w.trim_matches('"');
+            let unit_at = w.find(|c: char| !c.is_ascii_digit() && c != '.');
+            let (number, unit) = w.split_at(unit_at.unwrap_or(w.len()));
+            let number: f64 = number.parse().ok()?;
+            match unit {
+                "%" | "cm" | "mm" | "in" | "pt" => Some(format!("{number}{unit}")),
+                "px" | "" => Some(format!("{}pt", number * 0.75)),
+                _ => None,
+            }
+        });
+    Some((width, rest))
+}
+
+fn is_landscape_name(class: &str) -> bool {
+    matches!(class, "landscape" | "paysage")
+}
+
+fn is_page_break_name(class: &str) -> bool {
+    class == "pb"
+}
+
+fn is_landscape(classes: &[String]) -> bool {
+    classes.iter().any(|c| is_landscape_name(c))
+}
+
+fn is_page_break(classes: &[String]) -> bool {
+    classes.iter().any(|c| is_page_break_name(c))
+}
+
+fn is_br(html: &str) -> bool {
+    let tag = html.trim().to_ascii_lowercase();
+    matches!(
+        tag.trim_start_matches('<')
+            .trim_end_matches('>')
+            .trim_end_matches('/')
+            .trim(),
+        "br"
+    )
+}
+
+/// Retire les commentaires HTML.
+fn strip_comments(html: &str) -> String {
+    let mut out = String::new();
+    let mut rest = html;
+    while let Some(start) = rest.find("<!--") {
+        out.push_str(&rest[..start]);
+        rest = match rest[start..].find("-->") {
+            Some(end) => &rest[start + end + 3..],
+            None => "",
+        };
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Cherche une adresse web : (texte avant, adresse, texte après).
+fn split_url(text: &str) -> Option<(&str, &str, &str)> {
+    let start = [text.find("https://"), text.find("http://")]
+        .into_iter()
+        .flatten()
+        .min()?;
+    let tail = &text[start..];
+    let end = tail
+        .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '«' | '»'))
+        .unwrap_or(tail.len());
+    let mut url = tail[..end].trim_end_matches(['.', ',', ';', ':', '!', '?', '\'']);
+    // Une parenthèse fermante sans ouvrante appartient à la phrase.
+    while url.ends_with(')') && url.matches(')').count() > url.matches('(').count() {
+        url = url[..url.len() - 1].trim_end_matches(['.', ',', ';', ':', '!', '?']);
+    }
+    if url.ends_with("//") {
+        return None;
+    }
+    Some((&text[..start], url, &tail[url.len()..]))
+}
+
+/// Texte visible d'un fragment inline, sans les adresses des liens ni les
+/// images (ce n'est pas de la largeur de texte utile).
+fn visible_text(events: &[Event]) -> String {
+    let mut text = String::new();
+    let mut images = 0usize;
+    for ev in events {
+        match ev {
+            Event::Start(Tag::Image { .. }) => images += 1,
+            Event::End(TagEnd::Image) => images = images.saturating_sub(1),
+            Event::Text(t) | Event::Code(t) if images == 0 => text.push_str(t),
+            Event::InlineHtml(h) if is_br(h) => text.push('\n'),
+            Event::SoftBreak => text.push(' '),
+            _ => {}
+        }
+    }
+    text
 }
 
 /// Délimiteur raw (backticks) plus long que toute séquence du contenu.
@@ -816,6 +1293,7 @@ mod tests {
             &ConvertOptions {
                 landscape_threshold: 90,
                 base_dir: base,
+                ..Default::default()
             },
         )
     }
@@ -826,6 +1304,7 @@ mod tests {
             &ConvertOptions {
                 landscape_threshold: 90,
                 base_dir: base.to_path_buf(),
+                ..Default::default()
             },
         )
     }
@@ -907,12 +1386,15 @@ mod tests {
 
     #[test]
     fn blockquote() {
-        assert_eq!(conv("> Une citation").body, "#quote[Une citation]\n");
+        assert_eq!(
+            conv("> Une citation").body,
+            "#quote(block: true)[Une citation]\n"
+        );
     }
 
     #[test]
-    fn rule_becomes_pagebreak() {
-        assert_eq!(conv("---").body, "#pagebreak(weak: true)\n");
+    fn rule_becomes_line() {
+        assert!(conv("a\n\n---").body.starts_with("a\n\n#line("));
     }
 
     #[test]
@@ -956,7 +1438,7 @@ mod tests {
         fs::create_dir_all(&base).unwrap();
         fs::write(base.join("img.png"), b"dummy").unwrap();
         let r = conv_in("![alt](img.png)", &base);
-        assert_eq!(r.body, "#image(\"img.png\")\n");
+        assert_eq!(r.body, "#align(center, image(\"img.png\", alt: \"alt\"))\n");
         assert!(r.warnings.is_empty());
     }
 
@@ -1071,6 +1553,7 @@ mod tests {
             &ConvertOptions {
                 landscape_threshold: 40,
                 base_dir: base,
+                ..Default::default()
             },
         );
         assert!(r.body.contains("#page(flipped: true)["));
@@ -1172,10 +1655,140 @@ mod tests {
         let opts = ConvertOptions {
             landscape_threshold: 90,
             base_dir: PathBuf::from("/nonexistent"),
+            ..Default::default()
         };
         let r = convert(&format!("![alt]({})", abs.display()), &opts);
-        assert!(r.body.contains("#image("), "corps : {}", r.body);
+        assert!(r.body.contains("image(\""), "corps : {}", r.body);
         assert!(!r.body.contains("image introuvable"), "corps : {}", r.body);
         assert!(r.warnings.is_empty(), "warnings : {:?}", r.warnings);
+    }
+
+    #[test]
+    fn task_list_with_paragraphs_keeps_its_boxes() {
+        assert_eq!(conv("- [x] a\n\n- [ ] b").body, "- ☑ a\n- ☐ b\n");
+    }
+
+    #[test]
+    fn numbered_list_continues_after_a_code_block() {
+        assert_eq!(
+            conv("1. un\n\n   ```sh\n   a\n     b\n   ```\n2. deux").body,
+            "+ un\n\n  ```sh\n  a\n    b\n  ```\n+ deux\n"
+        );
+    }
+
+    #[test]
+    fn cell_text_after_markup_is_kept() {
+        let r = conv("| a |\n|---|\n| **b** c<br>d |");
+        assert!(r.body.contains("[*b* c\\\nd]"), "{}", r.body);
+        assert!(r.warnings.is_empty());
+    }
+
+    #[test]
+    fn column_alignment_is_kept() {
+        let r = conv("| a | b |\n|:-:|---|\n| 1 | 2 |");
+        assert!(r.body.contains("align: (center, auto,)"), "{}", r.body);
+    }
+
+    #[test]
+    fn long_table_can_continue_on_the_next_page() {
+        let r = conv(&format!("| a |\n|---|\n{}", "| 1 |\n".repeat(60)));
+        assert!(r.body.contains("#block(breakable: true)"));
+    }
+
+    #[test]
+    fn prose_cell_stays_portrait_but_many_columns_do_not() {
+        let prose = conv(&format!("| a |\n|---|\n| {} |", "mot ".repeat(60)));
+        assert!(!prose.body.contains("#page("));
+        let row = "| abcdefghij ".repeat(10);
+        let wide = conv(&format!("{row}|\n{}|\n{row}|", "|---".repeat(10)));
+        assert!(wide.body.contains("#page("));
+    }
+
+    #[test]
+    fn heading_follows_its_wide_block() {
+        let long = "x".repeat(100);
+        let r = conv(&format!("intro\n\n## T\n\n```\n{long}\n```"));
+        assert!(
+            r.body
+                .starts_with("intro\n\n#page(flipped: true)[\n== T\n\n```"),
+            "{}",
+            r.body
+        );
+    }
+
+    #[test]
+    fn manual_landscape_and_page_break() {
+        assert_eq!(
+            conv("a\n\n::: landscape\nb\n:::\n\nc\n\n::: pb\n:::\n\nd").body,
+            "a\n\n#page(flipped: true)[\nb\n]\n\nc\n\n#pagebreak(weak: true)\n\nd\n"
+        );
+        assert_eq!(
+            conv("a\n\n## T {.pb}").body,
+            "a\n\n#pagebreak(weak: true)\n\n== T\n"
+        );
+    }
+
+    #[test]
+    fn wide_block_in_manual_landscape_opens_nothing_more() {
+        let long = "x".repeat(100);
+        let r = conv(&format!("::: landscape\n```\n{long}\n```\n:::"));
+        assert_eq!(r.body.matches("#page(").count(), 1);
+    }
+
+    #[test]
+    fn auto_landscape_can_be_disabled() {
+        let r = convert(
+            &format!("```\n{}\n```", "x".repeat(100)),
+            &ConvertOptions {
+                auto_landscape: false,
+                ..Default::default()
+            },
+        );
+        assert!(!r.body.contains("#page("));
+    }
+
+    #[test]
+    fn internal_links_reach_headings() {
+        let r =
+            conv("[a](#détails) [b](#1-intro) [c](#intro) [d](#rien)\n\n# 1. Intro\n\n# Détails");
+        assert_eq!(
+            r.body,
+            "#link(<titre-2>)[a] #link(<titre-1>)[b] #link(<titre-1>)[c] d\n\n\
+             = 1\\. Intro <titre-1>\n\n= Détails <titre-2>\n"
+        );
+        assert_eq!(r.warnings.len(), 1);
+    }
+
+    #[test]
+    fn emphasis_inside_a_word() {
+        assert_eq!(conv("**gras**partiel").body, "#strong[gras]partiel\n");
+    }
+
+    #[test]
+    fn text_after_a_call_is_not_code() {
+        assert_eq!(conv("[a](u)(b)").body, "#link(\"u\")[a];(b)\n");
+    }
+
+    #[test]
+    fn bare_url_is_a_link() {
+        assert_eq!(
+            conv("Voir (https://a.fr/b_c).").body,
+            "Voir (#link(\"https://a.fr/b_c\")[https:\\//a.fr/b\\_c]).\n"
+        );
+    }
+
+    #[test]
+    fn image_width_attribute() {
+        let base = tempfile::tempdir().unwrap();
+        fs::write(base.path().join("i.png"), b"x").unwrap();
+        let r = conv_in("![](i.png){width=50%}", base.path());
+        assert_eq!(r.body, "#align(center, image(\"i.png\", width: 50%))\n");
+    }
+
+    #[test]
+    fn html_comments_are_dropped() {
+        let r = conv("a\n\n<!-- note -->\n\nb");
+        assert_eq!(r.body, "a\n\nb\n");
+        assert!(r.warnings.is_empty());
     }
 }
