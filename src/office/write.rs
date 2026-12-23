@@ -2,13 +2,13 @@
 //! for each part that keeps the exact layout of the model.
 
 use std::fmt::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 
 use super::{
-    odt::height, plain, Align, Block, Fill, Heading, Image, Line, Model, Page, Par, ParStyle,
-    Placed, Role, Run, Segment, Shape, Stroke, Table, TextStyle,
+    clean, odt::height, plain, weight, Align, Block, Fill, Heading, Image, Line, Model, Page, Par,
+    ParStyle, Placed, Role, Run, Segment, Shape, Stroke, Table, TextStyle,
 };
 use crate::compile::{substitute, Fonts};
 use crate::escape::{escape_string, escape_text};
@@ -17,6 +17,10 @@ const FOLDER_NOTE: &str = "// Created by md2pdf from an office document. This fi
 // fields such as title are written between two dollar signs, and each document
 // fills them in.
 ";
+
+/// Elements of the header, footer, cover and last page. Real ones have less than
+/// a thousand.
+const MAX_WRITTEN: usize = 100_000;
 
 pub fn write(mut model: Model, dir: &Path) -> Result<Vec<String>> {
     // A title style that the model does not use is only the default one: the
@@ -33,6 +37,9 @@ pub fn write(mut model: Model, dir: &Path) -> Result<Vec<String>> {
         });
     }
     let pages = split(&mut model);
+    if pages.weight() > MAX_WRITTEN {
+        bail!("the header, the footer, the cover or the last page of the model is too large");
+    }
     // Unused heading levels are often missing: they follow the last known one.
     if let Some(last) = model.headings.last().cloned() {
         let body = model.text.size.unwrap_or(11.0);
@@ -46,7 +53,8 @@ pub fn write(mut model: Model, dir: &Path) -> Result<Vec<String>> {
     }
     let mut files: Vec<(String, Vec<u8>)> = std::mem::take(&mut model.files);
     // Fonts of the model come first: they give its line heights.
-    std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    let folder =
+        NewFolder::create(dir).with_context(|| format!("cannot create {}", dir.display()))?;
     save(&files, dir)?;
     let installed = Fonts::load(&dir.join("fonts"));
     let line = |font: &str| {
@@ -116,7 +124,52 @@ pub fn write(mut model: Model, dir: &Path) -> Result<Vec<String>> {
             },
         );
     }
+    folder.keep();
     Ok(notes)
+}
+
+/// Folder created by the import, removed if the import fails midway.
+struct NewFolder {
+    /// The folder, once created.
+    dir: Option<PathBuf>,
+    /// Folders created to hold it, nearest first.
+    parents: Vec<PathBuf>,
+}
+
+impl NewFolder {
+    /// Fails if the folder exists.
+    fn create(dir: &Path) -> std::io::Result<Self> {
+        let missing = |p: &&Path| !p.as_os_str().is_empty() && !p.exists();
+        let mut folder = NewFolder {
+            dir: None,
+            parents: (dir.ancestors().skip(1).take_while(missing))
+                .map(Path::to_path_buf)
+                .collect(),
+        };
+        if let Some(parent) = folder.parents.first() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::create_dir(dir)?;
+        folder.dir = Some(dir.to_path_buf());
+        Ok(folder)
+    }
+
+    fn keep(mut self) {
+        self.dir = None;
+        self.parents.clear();
+    }
+}
+
+impl Drop for NewFolder {
+    fn drop(&mut self) {
+        if let Some(dir) = &self.dir {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        for parent in &self.parents {
+            // Fails if something else is there now.
+            let _ = std::fs::remove_dir(parent);
+        }
+    }
 }
 
 fn save(files: &[(String, Vec<u8>)], dir: &Path) -> Result<()> {
@@ -163,6 +216,15 @@ struct Pages {
     /// Text of the subtitle in the model, used by default.
     subtitle: Option<String>,
     notes: Vec<String>,
+}
+
+impl Pages {
+    fn weight(&self) -> usize {
+        let sheets = [&self.cover, &self.last].into_iter().flatten();
+        let sheets = sheets.flat_map(|s| [&s.header, &s.footer, &s.blocks]);
+        let parts = [&self.header, &self.footer].into_iter().chain(sheets);
+        parts.map(|blocks| weight(blocks)).sum()
+    }
 }
 
 /// Finds the cover, the body and the last page of the model.
@@ -398,21 +460,25 @@ fn pin(blocks: &mut Vec<Block>, page: &Page, header: bool) {
 /// Look of most of the sample text, which is not always the default style.
 fn body_style(blocks: &[Block]) -> Option<(TextStyle, ParStyle)> {
     let mut looks: Vec<(TextStyle, ParStyle, usize)> = Vec::new();
+    let mut rare = 0;
     for block in blocks {
         let Block::Par(par) = block else { continue };
         let size = par_text(par).chars().count();
         if par.role != Role::Text || size == 0 {
             continue;
         }
+        let full = looks.len() == 1000;
         match looks
             .iter_mut()
             .find(|(t, p, _)| *t == par.mark && *p == par.style)
         {
             Some(look) => look.2 += size,
+            // Enough to find the one of most of the text.
+            None if full => rare += size,
             None => looks.push((par.mark.clone(), par.style.clone(), size)),
         }
     }
-    let total: usize = looks.iter().map(|l| l.2).sum();
+    let total = rare + looks.iter().map(|l| l.2).sum::<usize>();
     let (text, par, size) = looks.into_iter().max_by_key(|l| l.2)?;
     (size * 2 > total).then_some((text, par))
 }
@@ -577,7 +643,8 @@ fn fill_fields(
                 titles.push(text.clone());
                 if !has_title {
                     notes.push(format!(
-                        "cover: \"{text}\" is now the title of each document"
+                        "cover: \"{}\" is now the title of each document",
+                        clean(&text)
                     ));
                 }
                 set_field(par, "title");
@@ -605,6 +672,12 @@ fn fill_fields(
 }
 
 fn pt(value: f64) -> String {
+    // Longer than any page: a damaged value.
+    let value = if value.is_nan() {
+        0.0
+    } else {
+        value.clamp(-1e5, 1e5)
+    };
     let text = format!("{value:.2}");
     format!("{}pt", text.trim_end_matches('0').trim_end_matches('.'))
 }
@@ -694,6 +767,27 @@ fn look(style: &TextStyle, base: &TextStyle) -> Vec<String> {
     out
 }
 
+/// Gradient stops as Typst wants them: in order, from 0 to 1.
+fn ordered(stops: &[(String, f64)]) -> Vec<(String, f64)> {
+    let mut stops: Vec<_> = (stops.iter())
+        .map(|(c, at)| (c.clone(), at.clamp(0.0, 1.0)))
+        .collect();
+    stops.sort_by(|a, b| a.1.total_cmp(&b.1));
+    if let [first, .., last] = &mut stops[..] {
+        (first.1, last.1) = (0.0, 1.0);
+    }
+    stops
+}
+
+/// Adds markup after another one. After a call, `(`, `[`, `.` and `;` would be
+/// read as code.
+fn append(out: &mut String, piece: &str) {
+    if out.ends_with([']', ')']) && piece.starts_with(['(', '[', '.', ';']) {
+        out.push('\\');
+    }
+    out.push_str(piece);
+}
+
 struct Writer {
     base: TextStyle,
     /// Height of a line above and below the baseline, for a size of 1.
@@ -773,7 +867,7 @@ impl Writer {
         let fill = match &placed.fill {
             Some(Fill::Color(c)) => color(c),
             Some(Fill::Gradient(angle, stops)) => {
-                let stops: Vec<String> = stops
+                let stops: Vec<String> = ordered(stops)
                     .iter()
                     .map(|(c, at)| format!("({}, {:.0}%)", color(c), at * 100.0))
                     .collect();
@@ -1039,13 +1133,19 @@ impl Writer {
                     (_, Some((_, Align::Left))) => 0,
                     _ => 2,
                 };
-                zones[zone].push_str(&self.runs(part, main));
+                append(&mut zones[zone], &self.runs(part, main));
             }
             let [left, center, right] = zones;
             format!("#zones[{left}][{center}][{right}]")
         } else {
-            let texts: Vec<String> = parts.iter().map(|p| self.runs(p, main)).collect();
-            texts.join("#h(2em)")
+            let mut texts = String::new();
+            for (i, part) in parts.iter().enumerate() {
+                if i > 0 {
+                    texts.push_str("#h(2em)");
+                }
+                append(&mut texts, &self.runs(part, main));
+            }
+            texts
         };
         let body = if body.trim().is_empty() { "~" } else { &body };
         let _ = writeln!(out, "#paragraph{options}[{body}]");
@@ -1068,7 +1168,7 @@ impl Writer {
                     }
                     let caps = s.caps == Some(true);
                     let text = if caps { text.to_uppercase() } else { text };
-                    (escape_text(&text), s)
+                    (escape_text(&clean(&text)), s)
                 }
                 Run::Field(name, s) => {
                     let field = format!("\\${name}\\$");
@@ -1109,11 +1209,7 @@ impl Writer {
             if !options.is_empty() {
                 piece = format!("#text({})[{piece}]", options.join(", "));
             }
-            // After a call, `(`, `[`, `.` and `;` would be read as code.
-            if out.ends_with([']', ')']) && piece.starts_with(['(', '[', '.', ';']) {
-                out.push(';');
-            }
-            out.push_str(&piece);
+            append(&mut out, &piece);
         }
         out
     }
@@ -1132,12 +1228,7 @@ impl Writer {
                 }
             })
             .collect();
-        let count = table
-            .rows
-            .iter()
-            .map(|r| r.iter().map(|c| c.span).sum::<usize>())
-            .max()
-            .unwrap_or(1);
+        let count = table.columns();
         let columns = if columns.len() == count {
             format!("({},)", columns.join(", "))
         } else {
@@ -1185,13 +1276,14 @@ impl Writer {
 }
 
 fn image(i: &Image, width: &str, height: &str) -> String {
-    let mut out = if i.crop.iter().all(|c| *c == 0.0) {
+    let [l, t, r, b] = i.crop;
+    // Nothing is left of an image cropped too much: the values are wrong.
+    let mut out = if i.crop == [0.0; 4] || l + r > 0.99 || t + b > 0.99 {
         format!(
             "image(\"{}\", width: {width}, height: {height}, fit: \"stretch\")",
             i.file
         )
     } else {
-        let [l, t, r, b] = i.crop;
         format!(
             "cropped(read(\"{}\", encoding: none), {}, {}, ({l:.4}, {t:.4}, {r:.4}, {b:.4}))",
             i.file,
@@ -1204,7 +1296,7 @@ fn image(i: &Image, width: &str, height: &str) -> String {
         out = format!("scale(x: {}, y: {}, {out})", side(i.flip.0), side(i.flip.1));
     }
     if i.fade > 0.0 {
-        out = format!("faded({:.0}%, {out})", i.fade * 100.0);
+        out = format!("faded({:.0}%, {out})", i.fade.min(1.0) * 100.0);
     }
     out
 }
@@ -1216,8 +1308,8 @@ fn indent(text: &str, by: usize) -> String {
 }
 
 fn quoted(text: &str) -> String {
-    let text = text.replace('\\', "\\\\").replace('"', "\\\"");
-    format!("\"{}\"", text.replace(['\n', '\r'], " "))
+    let text = clean(text);
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 const FORMATS: &[(&str, f64, f64)] = &[
@@ -1544,5 +1636,26 @@ mod tests {
         assert!(heading_look(&heading, &model, 12.0).contains("above: 14.05pt"));
         model.adds_spaces = true;
         assert!(heading_look(&heading, &model, 12.0).contains("above: 20.05pt"));
+    }
+
+    #[test]
+    fn a_failed_import_removes_only_what_it_created() {
+        let dir = tempfile::tempdir().unwrap();
+        // The second file cannot be written: its folder is a file.
+        let model = || Model {
+            files: ["a", "a/b"].map(|n| (n.to_string(), vec![1])).to_vec(),
+            ..Default::default()
+        };
+        let folder = dir.path().join("new/deep/brand");
+        write(model(), &folder).unwrap_err();
+        assert!(!dir.path().join("new").exists());
+        assert!(dir.path().exists());
+        // A folder that was there stays, with its content.
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("mine"), "x").unwrap();
+        write(model(), &folder).unwrap_err();
+        assert!(folder.join("mine").exists());
+        write(Model::default(), &dir.path().join("other")).unwrap();
+        assert!(dir.path().join("other/template.yaml").exists());
     }
 }
