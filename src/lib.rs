@@ -1,5 +1,6 @@
 //! md2pdf : conversion Markdown → PDF via Typst.
 
+pub mod compile;
 pub mod convert;
 pub mod escape;
 
