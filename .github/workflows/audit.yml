@@ -1,0 +1,51 @@
+name: Audit
+
+# Known vulnerabilities and licenses of the dependencies. Apart from the CI: a
+# new advisory must not block a push that has nothing to do with it.
+on:
+  schedule:
+    - cron: "23 5 * * 1"
+  push:
+    branches: ["**"]
+    paths:
+      - Cargo.lock
+      - deny.toml
+      - .github/workflows/audit.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: audit-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # To update, copy the version and the .sha256 file of the release from
+      # https://github.com/EmbarkStudios/cargo-deny/releases.
+      VERSION: 0.22.3
+      SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: bash scripts/setup-ci.sh
+
+      - name: Install cargo-deny
+        run: |
+          name=cargo-deny-$VERSION-x86_64-unknown-linux-musl
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o cargo-deny.tar.gz \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/$VERSION/$name.tar.gz"
+          echo "$SHA256  cargo-deny.tar.gz" | sha256sum --check --quiet
+          tar -xzf cargo-deny.tar.gz
+          echo "$RUNNER_TEMP/$name" >>"$GITHUB_PATH"
+
+      - name: Audit
+        run: cargo-deny --locked check

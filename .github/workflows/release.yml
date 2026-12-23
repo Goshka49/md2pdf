@@ -1,7 +1,7 @@
 name: Release
 
-# Every run builds the archives and stores them as an artifact of the run. Only a
-# tag v* publishes them as a release.
+# Every run builds the archives, stores them as an artifact of the run and starts
+# each program on its own system. Only a tag v* publishes them as a release.
 on:
   push:
     tags: ["v*"]
@@ -54,14 +54,54 @@ jobs:
           compression-level: 0
           overwrite: true
 
+  # The archives are cross-compiled on Linux: this runs each one where it belongs.
+  smoke:
+    name: Smoke test (${{ matrix.platform }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux-x86_64, os: ubuntu-latest }
+          - { platform: linux-arm64, os: ubuntu-24.04-arm }
+          - { platform: macos-arm64, os: macos-latest }
+          # The Intel runners are the last ones. Once they are gone, use
+          # macos-latest here too, with Rosetta.
+          - { platform: macos-x86_64, os: macos-15-intel }
+          - { platform: windows-x86_64, os: windows-latest }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Get the archives
+        uses: actions/download-artifact@v8
+        with:
+          name: md2pdf
+          path: dist/
+
+      - name: Run the program
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: bash scripts/smoke-test.sh dist/md2pdf-*-"$PLATFORM".*
+
   # A separate job, so that the build never has a token that can write.
   publish:
-    needs: build
+    needs: [build, smoke]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
       - name: Get the archives
         uses: actions/download-artifact@v8
         with:
@@ -80,8 +120,21 @@ jobs:
             # A tag such as v1.0.0-rc.1 gives a pre-release.
             prerelease=false
             case "$TAG" in *-*) prerelease=true ;; esac
+            # Notes: the section "## <version>" of CHANGELOG.md, or else the ones
+            # that GitHub generates.
+            notes=$RUNNER_TEMP/notes.md
+            if [ -f CHANGELOG.md ]; then
+              awk -v version="${TAG#v}" '
+                /^## / { found = ($2 == version); next }
+                found' CHANGELOG.md >"$notes"
+            fi
+            if grep -q '[^[:space:]]' "$notes" 2>/dev/null; then
+              options=(--notes-file "$notes")
+            else
+              options=(--generate-notes)
+            fi
             gh release create "$TAG" --verify-tag --draft --prerelease="$prerelease" \
-              --title "$TAG" --notes ""
+              --title "$TAG" "${options[@]}"
           fi
           gh release upload "$TAG" dist/md2pdf-* dist/SHA256SUMS --clobber
           gh release edit "$TAG" --draft=false
