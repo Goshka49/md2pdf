@@ -824,3 +824,32 @@ fn nothing_is_required_from_a_document() {
         compile_doc(&doc.source, &doc.base_dir, &doc.template).unwrap();
     }
 }
+
+#[test]
+fn columns_of_the_tables_are_chosen_in_yaml() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = "recipients:\n  - { name: Ana, team: Network, role: [reader] }\n  - Bo\n\
+                revisions: [{ version: 1.10, ticket: T-42, author: Hidden }]\n";
+    let text = |settings: &str| {
+        let md = format!("---\nlang: en\n{data}{settings}---\n# Plan\n\nText.\n");
+        text_of(dir.path(), &md, &["-t", "report", "--no-toc"])
+    };
+    let out = text("");
+    for expected in ["Company", "Approver", "Ver.", "Approval", "Hidden", "Bo"] {
+        assert!(out.contains(expected), "{expected}: {out}");
+    }
+    let out = text(
+        "revisions-table:\n  font-size: 9pt\n  header-color: \"#336699\"\n  columns:\n    \
+         - version\n    - { field: ticket, title: Request, width: 1fr, align: left }\n\
+         recipients-table: { columns: [name, team, reader] }\n",
+    );
+    for expected in ["Ver.", "Request", "T-42", "team", "Network", "Network X"] {
+        assert!(out.contains(expected), "{expected}: {out}");
+    }
+    assert!(!out.contains("Approv") && !out.contains("Hidden"), "{out}");
+    let out = text("revisions-table: false\nrecipients-table: false\n");
+    assert!(
+        !out.contains("Revision history") && !out.contains("Recipients"),
+        "{out}"
+    );
+}

@@ -147,6 +147,7 @@ page (`last-page.md`). No code is needed:
 | `page: { format, margins, background, background-landscape }` | Page: `a4`, `letter`, `legal`... `background` accepts a letterhead as a PDF or an image. |
 | `header`, `footer` | `left`, `center` and `right` areas, a `.typ` file, or `false`. |
 | `cover`, `last-page` | Cover and last page (see below). |
+| `recipients-table`, `revisions-table` | Columns and look of these tables (see below). |
 | `choices` | Predefined choices offered to the documents (see below). |
 | `watermark` | Text across the pages, such as `DRAFT`. |
 | `labels` | Fixed texts (see [Language](#language)). |
@@ -211,6 +212,33 @@ Markdown texts, the header and the footer can hold fields: `$title$`, `$author$`
 The usual fields (author, date, version...) can be missing; another one that is
 not set gives a warning, as it may be a typing error. Two fields have a fallback: `$created$` takes `date`, and
 `$version$` the version of the last entry of `revisions`.
+
+### Recipients and revisions tables
+
+`recipients-table` and `revisions-table` choose the columns, their order, titles
+and widths:
+
+```yaml
+revisions-table:
+  columns:
+    - version                          # a field alone
+    - { field: description, title: Changes, width: 1fr, align: left }
+    - { field: ticket, title: Ticket no., width: 2.5cm }
+  header-color: "#1a365d"              # also header-text-color, border, font-size
+recipients-table:
+  columns: [name, team, approver, reader]
+```
+
+Any field works, as long as the entries of `revisions` or `recipients` use it:
+`ticket` and `team` are examples. In `recipients`, a field that a person does not
+have is a role, marked with a cross when it is in their `role`. A width is a
+length, a share of the page such as `1fr`, or `auto`. Titles are translated for
+the default columns: `reference`, `version`, `description`, `pages`, `author`,
+`date` and `approval`; `name`, `company`, `author`, `approver` and `recipient`.
+
+`revisions-table: false` removes the automatic page (and `recipients-table: false`
+the table of the standard cover). The fields `$revisions$` and `$recipients$`
+still place the tables elsewhere.
 
 ### Offer predefined choices
 

@@ -12,20 +12,6 @@
 
 #let navy-blue = rgb("#1a365d")
 
-// Table style of the cover and of the revision history.
-#let framed-table(color, headers, rows) = {
-  set text(size: 10pt)
-  table(
-    columns: headers.len(),
-    align: center + horizon,
-    stroke: 0.75pt + color,
-    inset: (x: 5pt, y: 4pt),
-    fill: (_, y) => if y == 0 { color },
-    table.header(..headers.map(e => text(fill: white, weight: "bold", e))),
-    ..rows.flatten(),
-  )
-}
-
 #let as-list(value) = {
   if value == none { () } else if type(value) == array { value } else { (value,) }
 }
@@ -76,36 +62,57 @@
   all.en + all.at(lang, default: (:)) + meta.at("labels", default: (:))
 }
 
-#let recipients-table(color, labels, recipients) = framed-table(
+// Table of recipients or revisions. `look` is its setting in the template:
+// `columns` lists fields, or groups `(field, title, width, align)`.
+// `cell(row, field)` gives the content of a cell.
+#let data-table(name, look, color, labels, fields, rows, cell) = {
+  let look = if type(look) == dictionary { look } else { (:) }
+  let columns = as-list(look.at("columns", default: fields)).map(c => {
+    let c = if type(c) == dictionary { c } else { (field: c) }
+    assert("field" in c, message: name + ": each column needs a `field`")
+    c
+  })
+  let header = rgb(look.at("header-color", default: color))
+  set text(size: to-length(look.at("font-size", default: 10pt)))
+  // The block follows the alignment of the page.
+  block(table(
+    columns: columns.map(c => to-length(c.at("width", default: auto))),
+    align: columns.map(c => read-align(c.at("align", default: "center"))),
+    stroke: 0.75pt + rgb(look.at("border", default: color)),
+    inset: (x: 5pt, y: 4pt),
+    fill: (_, y) => if y == 0 { header },
+    table.header(..columns.map(c => {
+      let label = if c.field == "reference" { "ref" } else { c.field }
+      let title = c.at("title", default: labels.at(label, default: c.field))
+      text(fill: rgb(look.at("header-text-color", default: white)), weight: "bold", title)
+    })),
+    ..rows.map(row => columns.map(c => [#cell(row, c.field)])).flatten(),
+  ))
+}
+
+// A field that the person does not have is a role: a cross if it is theirs.
+#let recipients-table(look, color, labels, recipients) = data-table(
+  "recipients-table",
+  look,
   color,
-  ("name", "company", "author", "approver", "recipient").map(k => labels.at(k)),
-  recipients.map(r => {
-    let roles = as-list(r.at("role", default: none)).map(lower)
-    let tick(role) = if role in roles { [X] } else { [] }
-    (
-      [#r.at("name", default: none)],
-      [#r.at("company", default: none)],
-      tick("author"),
-      tick("approver"),
-      tick("recipient"),
-    )
-  }),
+  labels,
+  ("name", "company", "author", "approver", "recipient"),
+  recipients.map(r => if type(r) == dictionary { r } else { (name: r) }),
+  (row, field) => {
+    let roles = as-list(row.at("role", default: none)).map(lower)
+    row.at(field, default: if lower(field) in roles { "X" })
+  },
 )
 
-#let revisions-table(color, labels, reference, revisions) = framed-table(
+#let revisions-table(look, color, labels, reference, revisions) = data-table(
+  "revisions-table",
+  look,
   color,
-  ("ref", "version", "description", "pages", "author", "date", "approval").map(k => labels.at(k)),
-  revisions.map(r => {
-    let field(k, fallback: none) = [#r.at(k, default: fallback)]
-    (
-      field("reference", fallback: reference),
-      field("version"),
-      field("description"),
-      context counter(page).final().first(),
-      field("author"),
-      field("date"),
-      field("approval"),
-    )
+  labels,
+  ("reference", "version", "description", "pages", "author", "date", "approval"),
+  revisions,
+  (row, field) => row.at(field, default: if field == "reference" { reference } else if field == "pages" {
+    context counter(page).final().first()
   }),
 )
 
@@ -150,9 +157,9 @@
     if name == "page" { context counter(page).display() } else if name == "pages" {
       context counter(page).final().first()
     } else if name == "logo" { box(logo) } else if name == "notice" { notice } else if name == "recipients" {
-      if recipients.len() > 0 { recipients-table(color, labels, recipients) }
+      if recipients.len() > 0 { recipients-table(setting("recipients-table", (:)), color, labels, recipients) }
     } else if name == "revisions" {
-      if revisions.len() > 0 { revisions-table(color, labels, setting("reference", none), revisions) }
+      if revisions.len() > 0 { revisions-table(setting("revisions-table", (:)), color, labels, setting("reference", none), revisions) }
     } else if name == "title" { title } else if name == "author" { authors.join([, ]) } else if name == "organization" {
       organization
     } else {
@@ -415,11 +422,11 @@
         for author in authors { block(author) }
         if setting("date", none) != none { block(meta.date) }
         if setting("reference", none) != none { block[#labels.reference#if meta.at("lang", default: "en").starts-with("fr") [ ]: #meta.reference] }
-        if recipients.len() > 0 {
+        if recipients.len() > 0 and setting("recipients-table", (:)) != false {
           v(1cm)
           block(text(size: 13pt, fill: color, labels.recipients))
           set text(weight: "regular")
-          recipients-table(color, labels, recipients)
+          recipients-table(setting("recipients-table", (:)), color, labels, recipients)
         }
         v(2fr)
       },
@@ -476,10 +483,10 @@
   body
 
   // --- Revision history ---
-  if revisions.len() > 0 {
+  if revisions.len() > 0 and setting("revisions-table", (:)) != false {
     pagebreak(weak: true)
     block(below: 1em, text(size: 13pt, weight: "bold", fill: color, labels.revisions))
-    align(center, revisions-table(color, labels, setting("reference", none), revisions))
+    align(center, revisions-table(setting("revisions-table", (:)), color, labels, setting("reference", none), revisions))
   }
 
   if last-page != false {
