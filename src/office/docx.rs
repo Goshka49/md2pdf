@@ -6,13 +6,17 @@ use anyhow::{Context, Result};
 use roxmltree::{Document, Node};
 
 use super::{
-    attr, child, find, hex, number, path, property, slug, Align, Block, Cell, Fill, Heading, Image,
-    Images, Line, Model, Package, Page, Par, ParStyle, Placed, Point, Role, Run, Section, Segment,
-    Shape, Stroke, Table, TableStyle, TextStyle, KNOWN,
+    attr, child, find, font_name, font_size, hex, language, number, path, property, slug, weight,
+    Align, Block, Cell, Fill, Heading, Image, Images, Line, Model, Package, Page, Par, ParStyle,
+    Placed, Point, Role, Run, Section, Segment, Shape, Stroke, Table, TableStyle, TextStyle, KNOWN,
+    MAX_STOPS, MAX_TABS,
 };
 
 /// Drawing unit: 12700 per point.
 const EMU: f64 = 12700.0;
+
+/// Characters kept from the text of a control.
+const MAX_VALUE: usize = 1000;
 
 #[derive(Default, Clone)]
 struct Style {
@@ -52,10 +56,10 @@ struct Reader<'p> {
 type Rels = HashMap<String, String>;
 
 pub fn read(package: &mut Package) -> Result<Model> {
-    let main = package
-        .text("_rels/.rels")
+    let root = package.text("_rels/.rels");
+    let main = root
         .and_then(|xml| {
-            let doc = Document::parse(&xml).ok()?;
+            let doc = package.parse(&xml).ok()?;
             let rel = doc
                 .descendants()
                 .find(|n| attr(*n, "Type").is_some_and(|t| t.ends_with("/officeDocument")))?;
@@ -75,7 +79,7 @@ pub fn read(package: &mut Package) -> Result<Model> {
 
     let mut model = Model::default();
     let theme = part(package, "theme")
-        .map(|xml| read_theme(&xml))
+        .map(|xml| read_theme(package, &xml))
         .transpose()?
         .unwrap_or_default();
     model.accent = theme.colors.get("accent1").cloned();
@@ -83,7 +87,7 @@ pub fn read(package: &mut Package) -> Result<Model> {
     let numbering_xml = part(package, "numbering");
     let fonts_xml = part(package, "fontTable");
     if let Some(xml) = part(package, "settings") {
-        let settings = Document::parse(&xml)?;
+        let settings = package.parse(&xml)?;
         model.adds_spaces = find(settings.root(), "doNotUseHTMLParagraphAutoSpacing")
             .is_some_and(|n| !matches!(attr(n, "val"), Some("0" | "false" | "off")));
     }
@@ -102,15 +106,15 @@ pub fn read(package: &mut Package) -> Result<Model> {
         in_body: false,
         page: Page::default(),
     };
-    let styles = Document::parse(&styles_xml)?;
+    let styles = reader.package.parse(&styles_xml)?;
     reader.read_styles(&styles);
     reader.read_properties(&mut model);
     model.lang = find(styles.root(), "rPrDefault")
         .and_then(|n| find(n, "lang"))
         .and_then(|n| attr(n, "val"))
-        .map(str::to_string);
+        .and_then(language);
 
-    let document = Document::parse(&xml)?;
+    let document = reader.package.parse(&xml)?;
     let body = find(document.root(), "body").context("the document has no body")?;
     model.sections = reader.sections(body, &rels);
 
@@ -133,8 +137,10 @@ pub fn read(package: &mut Package) -> Result<Model> {
         let (text, par) = reader.style(&id);
         Heading { text, par }
     });
-    model.numbering =
-        numbering_xml.and_then(|xml| reader.heading_numbering(&Document::parse(&xml).ok()?));
+    model.numbering = numbering_xml.and_then(|xml| {
+        let doc = reader.package.parse(&xml).ok()?;
+        reader.heading_numbering(&doc)
+    });
     model.table = reader.table.take().unwrap_or_else(|| {
         let custom = reader
             .styles
@@ -173,7 +179,7 @@ fn relations(package: &mut Package, part: &str) -> Rels {
     let Some(xml) = package.text(&format!("{dir}/_rels/{name}.rels")) else {
         return rels;
     };
-    let Ok(doc) = Document::parse(&xml) else {
+    let Ok(doc) = package.parse(&xml) else {
         return rels;
     };
     for rel in doc.descendants() {
@@ -201,14 +207,13 @@ fn relations(package: &mut Package, part: &str) -> Rels {
     rels
 }
 
-fn read_theme(xml: &str) -> Result<Theme> {
-    let doc = Document::parse(xml)?;
+fn read_theme(package: &mut Package, xml: &str) -> Result<Theme> {
+    let doc = package.parse(xml)?;
     let font = |kind| {
         find(doc.root(), kind)
             .and_then(|n| child(n, "latin"))
             .and_then(|n| attr(n, "typeface"))
-            .filter(|f| !f.is_empty())
-            .map(str::to_string)
+            .and_then(font_name)
     };
     let mut colors = HashMap::new();
     if let Some(scheme) = find(doc.root(), "clrScheme") {
@@ -298,9 +303,11 @@ fn par_style(node: Option<Node>) -> ParStyle {
         style.tabs = tabs
             .children()
             .filter_map(|t| Some((twips(attr(t, "pos"))?, attr(t, "val").and_then(align)?)))
+            .take(MAX_TABS)
             .collect();
         let cleared = tabs.children().filter(|t| attr(*t, "val") == Some("clear"));
-        style.cleared_tabs = Some(cleared.filter_map(|t| twips(attr(t, "pos"))).collect());
+        let cleared = cleared.filter_map(|t| twips(attr(t, "pos")));
+        style.cleared_tabs = Some(cleared.take(MAX_TABS).collect());
     }
     style.page_break = on(child(p, "pageBreakBefore"));
     style
@@ -366,7 +373,7 @@ impl Reader<'_> {
             Some(_) => self.theme.minor.clone(),
             None => attr(node, "ascii")
                 .or_else(|| attr(node, "hAnsi"))
-                .map(str::to_string),
+                .and_then(font_name),
         }
     }
 
@@ -376,7 +383,8 @@ impl Reader<'_> {
         };
         TextStyle {
             font: child(r, "rFonts").and_then(|n| self.font(n)),
-            size: number(child(r, "sz").and_then(|n| attr(n, "val"))).map(|v| v / 2.0),
+            size: number(child(r, "sz").and_then(|n| attr(n, "val")))
+                .and_then(|v| font_size(v / 2.0)),
             color: child(r, "color").and_then(|n| attr(n, "val")).and_then(hex),
             bold: on(child(r, "b")),
             italic: on(child(r, "i")),
@@ -489,7 +497,7 @@ impl Reader<'_> {
     fn read_properties(&mut self, model: &mut Model) {
         let mut get = |part: &str, key: &str| {
             let xml = self.package.text(part)?;
-            let doc = Document::parse(&xml).ok()?;
+            let doc = self.package.parse(&xml).ok()?;
             let text = find(doc.root(), key)?.text()?.trim().to_string();
             (!text.is_empty()).then_some(text)
         };
@@ -579,6 +587,15 @@ impl Reader<'_> {
             let first = on(child(*node, "titlePg"))
                 .unwrap_or(false)
                 .then(|| parts.get("first").cloned().unwrap_or_default());
+            // The next sections get copies of these blocks.
+            let copied = [
+                Some((&header, &footer)),
+                first.as_ref().map(|(h, f)| (h, f)),
+            ];
+            let copied = copied.into_iter().flatten();
+            if !(self.package).count(copied.map(|(h, f)| weight(h) + weight(f)).sum()) {
+                break;
+            }
             sections.push(Section {
                 page,
                 header,
@@ -609,7 +626,8 @@ impl Reader<'_> {
             sections[index].blocks.extend(blocks);
             let ends = element
                 .descendants()
-                .any(|n| properties.contains(&n) && n.parent() != Some(body));
+                .filter(|n| n.has_tag_name_local("sectPr") && n.parent() != Some(body))
+                .any(|n| properties.contains(&n));
             if ends && index + 1 < sections.len() {
                 let next = properties[index + 1];
                 let kind = child(next, "type").and_then(|n| attr(n, "val"));
@@ -629,7 +647,7 @@ impl Reader<'_> {
             return Vec::new();
         };
         let rels = relations(self.package, target);
-        let Ok(doc) = Document::parse(&xml) else {
+        let Ok(doc) = self.package.parse(&xml) else {
             return Vec::new();
         };
         self.blocks(doc.root_element(), &rels)
@@ -644,6 +662,9 @@ impl Reader<'_> {
     }
 
     fn block(&mut self, node: Node, rels: &Rels) -> Vec<Block> {
+        if self.package.refused.is_some() {
+            return Vec::new();
+        }
         match node.tag_name().name() {
             "p" => self.paragraph(node, rels),
             "tbl" => vec![Block::Table(self.table(node, rels))],
@@ -693,6 +714,8 @@ impl Reader<'_> {
             .descendants()
             .filter(|n| n.has_tag_name_local("t"))
             .filter_map(|n| n.text())
+            .flat_map(str::chars)
+            .take(MAX_VALUE)
             .collect();
         self.values.push((field.to_string(), text));
     }
@@ -706,6 +729,7 @@ impl Reader<'_> {
             .unwrap_or_else(|| self.default_par.clone());
         let (text, mut style) = self.style(&id);
         style.merge(&par_style(properties));
+        self.package.count(style.tabs.len());
         let mut mark = text.clone();
         mark.merge(&self.text_style(properties.and_then(|p| child(p, "rPr"))));
         let mut line = Inline {
@@ -1060,6 +1084,7 @@ impl Reader<'_> {
                     number(attr(n, "pos")).unwrap_or(0.0) / 100_000.0,
                 ))
             })
+            .take(MAX_STOPS)
             .collect();
         let angle = child(gradient, "lin")
             .and_then(|n| number(attr(n, "ang")))
@@ -1303,6 +1328,7 @@ impl Reader<'_> {
             }
             table.rows.push(line);
         }
+        self.images.check_table(&mut table);
         if self.in_body && self.table.is_none() && table.rows.len() > 1 {
             if let Some(first) = table.rows[0].first() {
                 look.header_fill = first.fill.clone();
@@ -1540,7 +1566,7 @@ fn luminance(rgb: [u8; 3], change: impl Fn(f64) -> f64) -> [u8; 3] {
 
 /// Fonts embedded in the document. Their first 32 bytes are masked with a key.
 fn embedded_fonts(package: &mut Package, xml: &str, rels: &Rels) -> Vec<(String, Vec<u8>)> {
-    let Ok(doc) = Document::parse(xml) else {
+    let Ok(doc) = package.parse(xml) else {
         return Vec::new();
     };
     let mut fonts = Vec::new();
