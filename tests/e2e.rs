@@ -853,3 +853,82 @@ fn columns_of_the_tables_are_chosen_in_yaml() {
         "{out}"
     );
 }
+
+/// Pieces of text of each page: (text, left, right, baseline).
+fn positions_of(dir: &Path, md: &str, extra: &[&str]) -> Vec<Vec<(String, f64, f64, f64)>> {
+    fn walk(frame: &typst::layout::Frame, x: f64, y: f64, out: &mut Vec<(String, f64, f64, f64)>) {
+        for (point, item) in frame.items() {
+            let (x, y) = (x + point.x.to_pt(), y + point.y.to_pt());
+            match item {
+                typst::layout::FrameItem::Group(group) => walk(&group.frame, x, y, out),
+                typst::layout::FrameItem::Text(text) => {
+                    out.push((text.text.to_string(), x, x + text.width().to_pt(), y));
+                }
+                _ => {}
+            }
+        }
+    }
+    let input = dir.join("doc.md");
+    std::fs::write(&input, md).unwrap();
+    let mut argv = vec!["md2pdf", input.to_str().unwrap()];
+    argv.extend(extra);
+    let doc = prepare(&Args::parse_from(argv)).unwrap();
+    let compiled = compile_doc(&doc.source, &doc.base_dir, &doc.template).unwrap();
+    let pages = compiled.pages().iter();
+    pages
+        .map(|page| {
+            let mut out = Vec::new();
+            walk(&page.frame, 0.0, 0.0, &mut out);
+            out
+        })
+        .collect()
+}
+
+/// No text runs over another one on the same line.
+fn assert_no_overlap(pages: &[Vec<(String, f64, f64, f64)>]) {
+    for page in pages {
+        for (i, a) in page.iter().enumerate() {
+            for b in &page[i + 1..] {
+                let same_line = (a.3 - b.3).abs() < 2.0;
+                let overlap = a.2.min(b.2) - a.1.max(b.1);
+                assert!(!same_line || overlap < 0.1, "{a:?} overlaps {b:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn words_never_run_over_the_next_column() {
+    let dir = tempfile::tempdir().unwrap();
+    let md = "---\njustify: true\n---\n\n\
+        | Name | Serial | Model | Role | Start of the identifier |\n|---|---|---|---|---|\n\
+        | sda | X7KQ2MNP | ABC204080XYZ700 | Pool | 11aa22bb |\n\
+        | sdb | T0P1R2QA0000Z55555AB | **ZZ8002CLJH-44E2** | Pool, shown as `sdf2` | 22bb33cc |\n\
+        | sdc | 098765432109 | Hypervisor (USB, 256 GB) | Startup, `boot-pool` | 33cc44dd |\n";
+    for template in ["default", "report"] {
+        let pages = positions_of(dir.path(), md, &["-t", template, "--no-toc"]);
+        assert_no_overlap(&pages);
+        // The other columns give enough room: the words stay whole.
+        for word in ["T0P1R2QA0000Z55555AB", "ABC204080XYZ700", "ZZ8002CLJH-44E2"] {
+            let mut texts = pages.iter().flatten().map(|t| &t.0);
+            assert!(texts.any(|t| t == word), "{template}: {word} is split");
+        }
+    }
+}
+
+#[test]
+fn words_too_long_for_the_page_are_split() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hash, code) = ("A1B2C3D4".repeat(8), "e5f6".repeat(11));
+    let md = format!(
+        "---\nauto-landscape: false\n---\n\n\
+         | Hash | Code | Note |\n|---|---|---|\n| {hash} | `{code}` | plain text |\n"
+    );
+    for template in ["default", "report"] {
+        let pages = positions_of(dir.path(), &md, &["-t", template, "--no-toc"]);
+        assert_no_overlap(&pages);
+        let all: String = pages.iter().flatten().map(|t| t.0.as_str()).collect();
+        let all = all.replace('\u{200b}', "");
+        assert!(all.contains(&hash) && all.contains(&code), "{all}");
+    }
+}

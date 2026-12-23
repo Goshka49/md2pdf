@@ -3,6 +3,7 @@
 use crate::directives::{self, Directive, Zone};
 use crate::escape::{escape_string, escape_text};
 use crate::layout::BlockLayout;
+use icu_segmenter::LineSegmenter;
 use pulldown_cmark::{
     Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd, TextMergeStream,
 };
@@ -1118,28 +1119,11 @@ impl<'a, 'e> TypstWriter<'a> {
         if ncols == 0 {
             return;
         }
-        // Cells wrap between words, so the minimum width is that of a table
-        // reduced to the longest word of each column, in the header (bold) and
-        // in the body.
-        let longest = |rows: &[Vec<Cell>]| -> String {
-            (0..ncols)
-                .map(|c| {
-                    let words = rows.iter().filter_map(|r| r.get(c));
-                    words
-                        .map(|cell| &cell.longest_word)
-                        .max_by_key(|w| w.chars().count())
-                        .map_or(String::new(), |w| format!("[{}], ", escape_text(w)))
-                })
-                .collect()
-        };
-        let words = format!(
-            "table(columns: {ncols}, {}{})",
-            longest(&rows[..1]),
-            longest(&rows[1..])
-        );
+        let words = table_words(&rows, ncols);
         let table = table_call(&rows, ncols, alignments);
         let layout = self.measure(format!("table-probe({words}, {table})"));
         self.orient(layout.wide);
+        let table = format!("md2pdf-table({words}, {table})");
 
         let landscape = self.landscape_open || self.zone == Some(Zone::Landscape);
         let breakable = if landscape {
@@ -1167,17 +1151,12 @@ impl<'a, 'e> TypstWriter<'a> {
             }
             events.push(ev);
         }
-        let text = visible_text(&events);
+        let words = cell_words(&events);
         let saved = std::mem::take(&mut self.out);
         self.inline(&mut events.into_iter().peekable());
         Cell {
             markup: std::mem::replace(&mut self.out, saved),
-            longest_word: text
-                .split_inclusive(|c: char| c.is_whitespace() || c == '-' || c == '/')
-                .map(str::trim)
-                .max_by_key(|w| w.chars().count())
-                .unwrap_or("")
-                .to_string(),
+            words,
         }
     }
 }
@@ -1185,7 +1164,97 @@ impl<'a, 'e> TypstWriter<'a> {
 /// Table cell.
 struct Cell {
     markup: String,
-    longest_word: String,
+    words: Vec<Word>,
+}
+
+/// Part of a cell that stays on one line.
+#[derive(Clone, PartialEq, Eq)]
+struct Word {
+    /// Typst markup, with the style of the text: bold and code are wider.
+    markup: String,
+    chars: usize,
+}
+
+/// Words of a cell, cut where Typst can break a line.
+fn cell_words(events: &[Event]) -> Vec<Word> {
+    // Text and its style, in pieces: (text, bold, italic, code).
+    let mut pieces: Vec<(&str, bool, bool, bool)> = Vec::new();
+    let (mut bold, mut italic, mut images) = (0usize, 0usize, 0usize);
+    for ev in events {
+        match ev {
+            Event::Start(Tag::Strong) => bold += 1,
+            Event::End(TagEnd::Strong) => bold = bold.saturating_sub(1),
+            Event::Start(Tag::Emphasis) => italic += 1,
+            Event::End(TagEnd::Emphasis) => italic = italic.saturating_sub(1),
+            Event::Start(Tag::Image { .. }) => images += 1,
+            Event::End(TagEnd::Image) => images = images.saturating_sub(1),
+            Event::Text(t) if images == 0 => pieces.push((t, bold > 0, italic > 0, false)),
+            Event::Code(t) if images == 0 => pieces.push((t, bold > 0, italic > 0, true)),
+            Event::InlineHtml(h) if is_br(h) => pieces.push(("\n", false, false, false)),
+            Event::SoftBreak => pieces.push((" ", false, false, false)),
+            _ => {}
+        }
+    }
+    let text: String = pieces.iter().map(|p| p.0).collect();
+    let segmenter = LineSegmenter::new_for_non_complex_scripts(Default::default());
+    let mut words = Vec::new();
+    let mut start = 0;
+    for end in segmenter.segment_str(&text).filter(|end| *end > 0) {
+        let end_of_word = start + text[start..end].trim_end().len();
+        let mut markup = String::new();
+        let mut offset = 0;
+        for (piece, bold, italic, code) in &pieces {
+            let from = start.max(offset);
+            let to = end_of_word.min(offset + piece.len());
+            if from < to {
+                let part = &piece[from - offset..to - offset];
+                let mut part = if *code {
+                    format!("#raw(\"{}\");", escape_string(part))
+                } else {
+                    escape_text(part)
+                };
+                if *italic {
+                    part = format!("#emph[{part}];");
+                }
+                if *bold {
+                    part = format!("#strong[{part}];");
+                }
+                markup.push_str(&part);
+            }
+            offset += piece.len();
+        }
+        if !markup.is_empty() {
+            words.push(Word {
+                markup,
+                chars: text[start..end_of_word].chars().count(),
+            });
+        }
+        start = end;
+    }
+    words
+}
+
+/// Longest words of each column, in the header (bold) and in the body, as a
+/// Typst array. Their real width depends on the font, so several are kept.
+fn table_words(rows: &[Vec<Cell>], ncols: usize) -> String {
+    const MAX: usize = 20;
+    let longest = |rows: &[Vec<Cell>], column: usize| -> String {
+        let cells = rows.iter().filter_map(|r| r.get(column));
+        let mut words: Vec<&Word> = cells.flat_map(|c| &c.words).collect();
+        words.sort_by(|a, b| (b.chars, &a.markup).cmp(&(a.chars, &b.markup)));
+        words.dedup();
+        let min = words.first().map_or(0, |w| w.chars / 2);
+        let words = words.iter().take(MAX).filter(|w| w.chars >= min);
+        let words: Vec<&str> = words.map(|w| w.markup.as_str()).collect();
+        words.join(" \\ ")
+    };
+    let columns: Vec<String> = (0..ncols)
+        .map(|c| {
+            let (head, body) = (longest(&rows[..1], c), longest(&rows[1..], c));
+            format!("([{head}], [{body}])")
+        })
+        .collect();
+    format!("({},)", columns.join(", "))
 }
 
 /// Full `table(...)` call.
@@ -1615,7 +1684,7 @@ mod tests {
     fn simple_table() {
         assert_eq!(
             conv("| A | B |\n|---|---|\n| 1 | 2 |").body,
-            "#block(breakable: false)[#table(\n  columns: 2,\n  table.header([A], [B]),\n  [1], [2],\n)]\n"
+            "#block(breakable: false)[#md2pdf-table((([A], [1]), ([B], [2]),), table(\n  columns: 2,\n  table.header([A], [B]),\n  [1], [2],\n))]\n"
         );
     }
 
@@ -1626,7 +1695,7 @@ mod tests {
         let r = conv("| a\\|b \\*x\\* | ok |\n|---|---|\n| y | z |");
         assert_eq!(
             r.body,
-            "#block(breakable: false)[#table(\n  columns: 2,\n  table.header([a|b \\*x\\*], [ok]),\n  [y], [z],\n)]\n"
+            "#block(breakable: false)[#md2pdf-table((([\\*x\\* \\ a| \\ b], [y]), ([ok], [z]),), table(\n  columns: 2,\n  table.header([a|b \\*x\\*], [ok]),\n  [y], [z],\n))]\n"
         );
     }
 
@@ -1634,7 +1703,7 @@ mod tests {
     fn table_empty_cell() {
         assert_eq!(
             conv("|  |  |\n|---|---|\n| y | z |").body,
-            "#block(breakable: false)[#table(\n  columns: 2,\n  table.header([], []),\n  [y], [z],\n)]\n"
+            "#block(breakable: false)[#md2pdf-table((([], [y]), ([], [z]),), table(\n  columns: 2,\n  table.header([], []),\n  [y], [z],\n))]\n"
         );
     }
 
@@ -1643,8 +1712,28 @@ mod tests {
         let r = conv("| **gras** | [lien](u) |\n|---|---|\n| y | z |");
         assert_eq!(
             r.body,
-            "#block(breakable: false)[#table(\n  columns: 2,\n  table.header([*gras*], [#link(\"u\")[lien]]),\n  [y], [z],\n)]\n"
+            "#block(breakable: false)[#md2pdf-table((([#strong[gras];], [y]), ([lien], [z]),), table(\n  columns: 2,\n  table.header([*gras*], [#link(\"u\")[lien]]),\n  [y], [z],\n))]\n"
         );
+    }
+
+    #[test]
+    fn words_of_a_cell_follow_the_line_breaks_and_the_style() {
+        let md = "| A |\n|---|\n| ZZ80-44 pre-fix **bo**ld `a_b c` |";
+        let events: Vec<Event> = Parser::new_ext(md, Options::ENABLE_TABLES)
+            .skip_while(|e| !matches!(e, Event::Text(t) if t.starts_with("ZZ")))
+            .take_while(|e| !matches!(e, Event::End(TagEnd::TableCell)))
+            .collect();
+        let words: Vec<String> = cell_words(&events).into_iter().map(|w| w.markup).collect();
+        // No break between a hyphen and a digit.
+        let expected = [
+            "ZZ80\\-44",
+            "pre-",
+            "fix",
+            "#strong[bo];ld",
+            "#raw(\"a_b\");",
+            "#raw(\"c\");",
+        ];
+        assert_eq!(words, expected);
     }
 
     #[test]
@@ -1668,7 +1757,7 @@ mod tests {
         let long = "c".repeat(100);
         let md = format!("| {long} |\n|---|\n| y |");
         let expected = format!(
-            "#page(flipped: true)[\n#block(breakable: false)[#table(\n  columns: 1,\n  table.header([{long}]),\n  [y],\n)]\n]\n"
+            "#page(flipped: true)[\n#block(breakable: false)[#md2pdf-table((([{long}], [y]),), table(\n  columns: 1,\n  table.header([{long}]),\n  [y],\n))]\n]\n"
         );
         assert_eq!(conv_wide(&md, &[true, true]).body, expected);
     }
@@ -1678,7 +1767,7 @@ mod tests {
         let long = "c".repeat(100);
         let md = format!("| {long} |\n|---|\n| y |\n\n```x\n{long}\n```");
         let expected = format!(
-            "#page(flipped: true)[\n#block(breakable: false)[#table(\n  columns: 1,\n  table.header([{long}]),\n  [y],\n)]\n\n```x\n{long}\n```\n]\n"
+            "#page(flipped: true)[\n#block(breakable: false)[#md2pdf-table((([{long}], [y]),), table(\n  columns: 1,\n  table.header([{long}]),\n  [y],\n))]\n\n```x\n{long}\n```\n]\n"
         );
         assert_eq!(conv_wide(&md, &[true, true]).body, expected);
     }
