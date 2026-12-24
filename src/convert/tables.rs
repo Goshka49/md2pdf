@@ -353,6 +353,9 @@ pub(super) fn cell_words(items: &[Item]) -> Vec<Word> {
                 style = std::array::from_fn(|i| style[i] - change[i]);
             }
             Event::Text(t) => pieces.push((Cow::Borrowed(t), bold, italic, code)),
+            Event::Cite(citation) => {
+                pieces.push((Cow::Borrowed(&*citation.source), bold, italic, false));
+            }
             Event::Code(t) => pieces.push((Cow::Borrowed(t), bold, italic, true)),
             Event::Math { latex, .. } => {
                 pieces.push((formula_text(latex).into(), false, false, false));

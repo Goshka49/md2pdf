@@ -1711,6 +1711,7 @@ dependencies = [
  "biblatex",
  "clap",
  "clap_complete",
+ "flate2",
  "hayagriva",
  "icu_segmenter",
  "image",

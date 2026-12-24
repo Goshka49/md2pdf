@@ -479,7 +479,10 @@ fn html_images_carry_a_width() {
         "#align(center, image(\"i.png\", alt: \"A b\", width: 50%))\n"
     );
     let r = conv_in("un <img src='i.png' width=20 /> icône", base.path());
-    assert_eq!(r.body, "un #box(image(\"i.png\", width: 15pt)); icône\n");
+    assert_eq!(
+        r.body,
+        "un #box(pdf.artifact(image(\"i.png\", width: 15pt))); icône\n"
+    );
     assert!(r.warnings.is_empty());
 }
 
