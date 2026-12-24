@@ -520,9 +520,14 @@ mod tests {
             ("docs/a.md", "---\nlogo: ../secret.png\n---\n"),
             ("secret.png", ""),
         ]);
-        assert!(!sources(&root, &[]).contains(&"docs/../secret.png".to_string()));
+        // `docs/../secret.png`, or `secret.png` on Windows.
+        let looks = |options: &[&str]| {
+            let names = sources(&root, options);
+            names.iter().any(|name| name.ends_with("secret.png"))
+        };
+        assert!(!looks(&[]));
         let allow = root.to_string_lossy().into_owned();
-        assert!(sources(&root, &["--allow", &allow]).contains(&"docs/../secret.png".to_string()));
+        assert!(looks(&["--allow", &allow]));
     }
 
     #[test]
