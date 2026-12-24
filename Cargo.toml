@@ -17,6 +17,10 @@ typst-kit = { version = "0.15", features = ["embedded-fonts", "scan-fonts"] }
 yaml-rust2 = { version = "0.13.2", default-features = false }
 imagesize = "0.15"
 percent-encoding = "2.3.2"
+# The sources of the citations are read, and cleaned, before Typst: the same
+# versions as Typst.
+hayagriva = "0.10"
+biblatex = "0.12"
 # Same line breaks as Typst.
 icu_segmenter = "2.2"
 whatlang = "0.18.0"

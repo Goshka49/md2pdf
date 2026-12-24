@@ -1,8 +1,8 @@
 //! Layout markers, written as HTML comments.
 //!
 //! `<!-- page-break -->`, `<!-- landscape -->` … `<!-- /landscape -->` and
-//! `<!-- portrait -->` … `<!-- /portrait -->`, `<!-- list-of-figures -->` and
-//! `<!-- list-of-tables -->`. A comment is invisible in other
+//! `<!-- portrait -->` … `<!-- /portrait -->`, `<!-- list-of-figures -->`,
+//! `<!-- list-of-tables -->` and `<!-- bibliography -->`. A comment is invisible in other
 //! tools (Git hosting, editors), so the document stays clean there.
 
 /// Orientation forced on part of the document.
@@ -53,6 +53,8 @@ pub enum Directive {
     Close(Zone),
     PageBreak,
     List(List),
+    /// List of the sources.
+    Bibliography,
 }
 
 impl std::fmt::Display for Directive {
@@ -60,6 +62,7 @@ impl std::fmt::Display for Directive {
         match self {
             Directive::PageBreak => write!(f, "<!-- page-break -->"),
             Directive::List(list) => write!(f, "<!-- {} -->", list.marker()),
+            Directive::Bibliography => write!(f, "<!-- bibliography -->"),
             Directive::Open(zone) => write!(f, "<!-- {} -->", zone.name()),
             Directive::Close(zone) => write!(f, "<!-- /{} -->", zone.name()),
         }
@@ -76,6 +79,7 @@ pub fn parse(html: &str) -> Option<Directive> {
         .to_lowercase();
     match name.as_str() {
         "page-break" => Some(Directive::PageBreak),
+        "bibliography" => Some(Directive::Bibliography),
         "landscape" => Some(Directive::Open(Zone::Landscape)),
         "/landscape" => Some(Directive::Close(Zone::Landscape)),
         "portrait" => Some(Directive::Open(Zone::Portrait)),
@@ -102,6 +106,10 @@ mod tests {
             Some(Directive::Close(Zone::Portrait))
         );
         assert_eq!(parse("<!-- page-break -->"), Some(Directive::PageBreak));
+        assert_eq!(
+            parse("<!-- bibliography -->"),
+            Some(Directive::Bibliography)
+        );
         assert_eq!(
             parse("<!-- list-of-tables -->"),
             Some(Directive::List(List::Tables))

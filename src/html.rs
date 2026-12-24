@@ -7,6 +7,7 @@
 //! inside a line, and nothing is nested deeper than Typst accepts. Each step
 //! reads its input once.
 
+use crate::convert::Citation;
 use crate::directives::{self, Directive};
 use pulldown_cmark::{
     Alignment, BlockQuoteKind, CodeBlockKind, CowStr, Event as Md, LinkType, Options, Parser,
@@ -37,6 +38,8 @@ pub enum Event<'e> {
     Image(Image),
     FootnoteReference(CowStr<'e>),
     TaskListMarker(bool),
+    /// Citation of the sources. The converter finds them in the texts.
+    Cite(Citation),
     /// Target of internal links: name in the document, then Typst label.
     Anchor(String),
     Directive(Directive),
@@ -139,6 +142,17 @@ pub struct Reading<'e> {
     pub items: Vec<Item<'e>>,
     /// Line and message.
     pub warnings: Vec<(usize, String)>,
+}
+
+/// Stands for an `@` that was escaped, which does not start a citation. No
+/// document holds this character: the converter replaces it.
+pub const ESCAPED_AT: char = '\0';
+
+/// Whether the `@` at the start of a text was written `\@` or `&#64;`.
+fn is_escaped_at(markdown: &str, text: &str, start: usize) -> bool {
+    let before = &markdown.as_bytes()[..start];
+    let backslashes = before.iter().rev().take_while(|b| **b == b'\\').count();
+    text.starts_with('@') && (backslashes % 2 == 1 || !markdown[start..].starts_with('@'))
 }
 
 /// Lines of a text, to find the one of an offset.
@@ -289,6 +303,13 @@ pub fn read(markdown: &str, definitions: bool, math: bool) -> Reading<'_> {
     let lines = Lines::new(markdown);
     let mut parts: Vec<(Part, usize)> = Vec::new();
     let parser = Parser::new_ext(markdown, options(definitions, math)).into_offset_iter();
+    let parser = parser.map(|(event, range)| match event {
+        Md::Text(text) if is_escaped_at(markdown, &text, range.start) => {
+            let text = format!("{ESCAPED_AT}{}", &text[1..]);
+            (Md::Text(text.into()), range)
+        }
+        event => (event, range),
+    });
     // HTML block: its text, and where each piece of it starts in the document.
     let mut block: Option<(String, Vec<(usize, usize)>)> = None;
     // Text of a ```math block.
