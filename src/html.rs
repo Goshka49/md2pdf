@@ -14,6 +14,7 @@ use pulldown_cmark::{
 };
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 /// Event and its line, counted from 1 in the Markdown.
 pub type Item<'e> = (Event<'e>, usize);
@@ -193,10 +194,84 @@ fn false_definitions(markdown: &str, math: bool) -> Vec<usize> {
     found
 }
 
-/// The text of a document, where a `:` that is not a definition is escaped, and
-/// whether it can hold definition lists.
+/// Whether `$latex$` is not a formula but text with two `$`: prices, as in
+/// `$5-$10`, and names of variables, as in `$HOME/$USER`.
+fn is_false_formula(markdown: &str, range: &Range<usize>, latex: &str) -> bool {
+    let before = markdown[..range.start].chars().next_back();
+    let after = markdown[range.end..].chars().next();
+    // The rule of Pandoc.
+    if after.is_some_and(|c| c.is_ascii_digit()) {
+        return true;
+    }
+    // `$10, US$ 5` and `5$/day and 10$/week`: words next to a number, without any
+    // sign of a formula.
+    let next_to_number = latex.starts_with(|c: char| c.is_ascii_digit())
+        || before.is_some_and(char::is_alphanumeric);
+    // `\$` is a price too, here or in the document.
+    let latex = latex.replace("\\$", "");
+    let signs = ['\\', '^', '_', '=', '+', '<', '>'];
+    let mut words = latex.split(|c: char| !c.is_alphabetic());
+    if next_to_number
+        && latex.contains(' ')
+        && !latex.contains(signs)
+        && words.any(|word| word.chars().count() > 1)
+    {
+        return true;
+    }
+    let name = latex
+        .bytes()
+        .take_while(|b| b.is_ascii_uppercase() || *b == b'_');
+    name.count() > 1 && after.is_some_and(|c| c.is_ascii_uppercase() || c == '_')
+}
+
+/// Places of the `$` that open false formulas.
+fn false_formulas(markdown: &str) -> Vec<usize> {
+    if !markdown.contains('$') {
+        return Vec::new();
+    }
+    let events = Parser::new_ext(markdown, options(true, true)).into_offset_iter();
+    events
+        .filter_map(|(event, range)| match event {
+            Md::InlineMath(latex) if is_false_formula(markdown, &range, &latex) => {
+                Some(range.start)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Adds a backslash before each of these places.
+fn escape_at(text: &str, places: Vec<usize>) -> String {
+    let mut out = String::with_capacity(text.len() + places.len());
+    let mut start = 0;
+    for at in places {
+        out.push_str(&text[start..at]);
+        out.push('\\');
+        start = at;
+    }
+    out.push_str(&text[start..]);
+    out
+}
+
+/// The text of a document, where a `:` that is not a definition and a `$` that
+/// is not the one of a formula are escaped, and whether it can hold definition
+/// lists.
 pub fn prepare(markdown: &str, math: bool) -> (Cow<'_, str>, bool) {
     let mut text = Cow::Borrowed(markdown);
+    // Once escaped, the next `$` can open a formula with another one. What is
+    // left after some rounds is read as text.
+    for _ in 0..8 {
+        let found = if math {
+            false_formulas(&text)
+        } else {
+            Vec::new()
+        };
+        if found.is_empty() {
+            break;
+        }
+        text = escape_at(&text, found).into();
+    }
+    let markdown = text.clone();
     // Once escaped, a line belongs to the paragraph before, and the next one can
     // then follow several lines.
     for _ in 0..8 {
@@ -204,17 +279,9 @@ pub fn prepare(markdown: &str, math: bool) -> (Cow<'_, str>, bool) {
         if found.is_empty() {
             return (text, true);
         }
-        let mut out = String::with_capacity(text.len() + found.len());
-        let mut start = 0;
-        for at in found {
-            out.push_str(&text[start..at]);
-            out.push('\\');
-            start = at;
-        }
-        out.push_str(&text[start..]);
-        text = out.into();
+        text = escape_at(&text, found).into();
     }
-    (Cow::Borrowed(markdown), false)
+    (markdown, false)
 }
 
 /// Reads a document.
@@ -224,9 +291,36 @@ pub fn read(markdown: &str, definitions: bool, math: bool) -> Reading<'_> {
     let parser = Parser::new_ext(markdown, options(definitions, math)).into_offset_iter();
     // HTML block: its text, and where each piece of it starts in the document.
     let mut block: Option<(String, Vec<(usize, usize)>)> = None;
+    // Text of a ```math block.
+    let mut formula: Option<String> = None;
     for (event, range) in TextMergeWithOffset::new(parser) {
         let line = lines.at(range.start);
         match event {
+            Md::Start(MdTag::CodeBlock(CodeBlockKind::Fenced(info)))
+                if math && info.split([' ', ',']).next() == Some("math") =>
+            {
+                formula = Some(String::new());
+            }
+            Md::Text(text) if formula.is_some() => {
+                if let Some(formula) = &mut formula {
+                    formula.push_str(&text);
+                }
+            }
+            Md::End(TagEnd::CodeBlock) if formula.is_some() => {
+                let latex = formula.take().unwrap_or_default();
+                if !latex.trim().is_empty() {
+                    let events = [
+                        Md::Start(MdTag::Paragraph),
+                        Md::DisplayMath(latex.into()),
+                        Md::End(TagEnd::Paragraph),
+                    ];
+                    parts.extend(events.map(|event| (Part::Markdown(event), line)));
+                }
+            }
+            Md::InlineMath(latex) if is_false_formula(markdown, &range, &latex) => {
+                let text = Md::Text(markdown[range].to_string().into());
+                parts.push((Part::Markdown(text), line));
+            }
             Md::Start(MdTag::HtmlBlock) => block = Some(Default::default()),
             Md::Html(html) => match &mut block {
                 Some((text, pieces)) => {
@@ -813,6 +907,7 @@ fn build(parts: Vec<(Part<'_>, usize)>) -> Reading<'_> {
                         Part::Markdown(Md::Start(_)) => depth += 1,
                         Part::Markdown(Md::End(_)) => depth -= 1,
                         Part::Markdown(Md::Text(t) | Md::Code(t)) => alt.push_str(&t),
+                        Part::Markdown(Md::InlineMath(t) | Md::DisplayMath(t)) => alt.push_str(&t),
                         Part::Markdown(Md::SoftBreak | Md::HardBreak) => alt.push(' '),
                         _ => {}
                     }
@@ -1191,6 +1286,8 @@ impl<'e> Builder<'e> {
         };
         match event {
             Md::Text(t) | Md::Code(t) => capture.text.push_str(t),
+            Md::InlineMath(t) => capture.text.push_str(&format!("${t}$")),
+            Md::DisplayMath(t) => capture.text.push_str(&format!("$${t}$$")),
             Md::SoftBreak | Md::HardBreak => capture.text.push('\n'),
             Md::FootnoteReference(name) => capture.text.push_str(&format!("[^{name}]")),
             Md::Start(

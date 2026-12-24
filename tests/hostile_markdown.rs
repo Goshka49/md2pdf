@@ -261,6 +261,12 @@ fn shows_only_its_text(md: &str) -> bool {
     !Parser::new(md).any(|e| matches!(e, Event::Start(Tag::List(_) | Tag::HtmlBlock)))
 }
 
+/// A formula does not show its source.
+fn has_formula(md: &str) -> bool {
+    let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_MATH;
+    Parser::new_ext(md, options).any(|e| matches!(e, Event::InlineMath(_) | Event::DisplayMath(_)))
+}
+
 /// A line of inline fragments in one of the places it can take.
 fn place(random: &mut Random) -> String {
     let line = random.mix(INLINE, 12);
@@ -285,7 +291,11 @@ fn random_inline_text_is_shown_as_written() {
             let part = place(&mut random);
             let longer = format!("{md}\n\n{part}\n\ny");
             // `: ` is the description of the line before.
-            if !part.contains("![") && !part.starts_with(": ") && shows_only_its_text(&longer) {
+            if !part.contains("![")
+                && !part.starts_with(": ")
+                && shows_only_its_text(&longer)
+                && !has_formula(&longer)
+            {
                 md = longer;
             }
         }
@@ -316,6 +326,123 @@ fn random_blocks_compile_and_run_nothing() {
             Ok(out) if !out.text.contains(SECRET) => {}
             Ok(_) => failures.push(format!("{md:?}\n  the secret was read")),
             Err(e) => failures.push(format!("{md:?}\n  {e}")),
+        }
+    }
+    check(&failures);
+}
+
+/// Pieces of formulas, correct or not, and what could leave a formula.
+const LATEX: &[&str] = &[
+    "x",
+    "1",
+    " ",
+    " ",
+    "é",
+    "漢",
+    "+",
+    "=",
+    "'",
+    ",",
+    ";",
+    ":",
+    "/",
+    "//",
+    "/*",
+    "*/",
+    "*",
+    "&",
+    "\\\\",
+    "^",
+    "_",
+    "^2",
+    "_{i}",
+    "{",
+    "}",
+    "{",
+    "}",
+    "[",
+    "]",
+    "(",
+    ")",
+    "|",
+    "\"",
+    "`",
+    "@x",
+    "<x>",
+    "#",
+    "#1",
+    "%",
+    "~",
+    "\\",
+    "#read(\"secret.txt\")",
+    "#panic()",
+    "\"#read(\"secret.txt\")",
+    "read(\"secret.txt\")",
+    "\\iftypst #read(\"secret.txt\") \\fi",
+    "\\text{\"+read(\"secret.txt\")+\"}",
+    "\\text{",
+    "\\text{\\u{22}#panic()}",
+    "\\input{secret.txt}",
+    "\\newcommand{\\a}{\\a\\a}",
+    "\\def\\a{\\a}\\a",
+    "\\color{red}",
+    "\\color{\"#panic()}",
+    "\\textcolor{blue}{x}",
+    "\\tag{\"#panic()}",
+    "\\tag{1}",
+    "\\label{a}",
+    "\\operatorname{\"#panic()}",
+    "\\begin{array}{c|\"r}",
+    "\\begin{array}{c|r}",
+    "\\hline",
+    "\\end{array}",
+    "\\begin{cases}",
+    "\\end{cases}",
+    "\\begin{aligned}",
+    "\\end{aligned}",
+    "\\begin{#panic()}",
+    "\\hspace{1em}",
+    "\\hspace{\"1pt}",
+    "\\frac",
+    "\\sqrt[3]{x}",
+    "\\left(",
+    "\\right)",
+    "\\big|",
+    "\\sum",
+    "\\limits",
+    "\\not=",
+    "\\alpha",
+    "\\mathbb{R}",
+    "\\hat",
+    "\\bf",
+    "\\over",
+    "\\boxed{",
+    "\\underbrace{x}",
+    "\\xrightarrow[a]{b}",
+];
+
+#[test]
+fn random_formulas_compile_and_run_nothing() {
+    let dir = folder();
+    let mut random = Random(0x9216_d5d9_8979_fb1b);
+    let mut failures = Vec::new();
+    for _ in 0..documents() {
+        let mut md = String::new();
+        for _ in 0..40 {
+            let latex = random.mix(LATEX, 7);
+            md += &match random.below(6) {
+                0 => format!("$${latex}$$\n\n"),
+                1 => format!("```math\n{latex}\n```\n\n"),
+                2 => format!("# a ${latex}$ b\n\n"),
+                3 => format!("| a |\n|---|\n| ${latex}$ |\n\n"),
+                4 => format!("- [a ${latex}$](u)[^1]\n\n[^1]: $${latex}$$\n\n"),
+                _ => format!("a ${latex}$#panic() ${latex}$(read(\"secret.txt\"))\n\n"),
+            };
+        }
+        match try_render(dir.path(), &md) {
+            Ok(out) if !out.text.contains(SECRET) => {}
+            Ok(_) => failures.push(format!("{md:?}\n  the secret was read")),
+            Err(e) => failures.push(format!("{md:?}\n  {:.2000}", e)),
         }
     }
     check(&failures);
