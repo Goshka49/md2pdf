@@ -224,7 +224,7 @@ fn a_failure_does_not_stop_the_other_files() {
     ]);
     let out = folder.run(&["a.md", "b.md", "none.md", "c.md"]);
     assert_eq!(out.code, Some(1));
-    assert!(out.err.contains("warning: a.md: "), "{}", out.err);
+    assert!(out.err.contains("warning: a.md:1: "), "{}", out.err);
     assert!(out.err.contains("error: b.md: "), "{}", out.err);
     assert!(out.err.contains("does not exist: none.md"), "{}", out.err);
     assert!(
@@ -397,8 +397,67 @@ fn a_file_name_does_not_control_the_terminal() {
     assert!(!out.err.contains('\u{1b}'), "{}", out.err);
     assert!(
         out.err
-            .contains("warning: a\u{fffd}[2J\u{fffd}error: b.md: "),
+            .contains("warning: a\u{fffd}[2J\u{fffd}error: b.md:1: "),
         "{}",
         out.err
     );
+}
+
+#[test]
+fn warnings_and_errors_give_the_line_of_the_markdown() {
+    let md = "---\nauthor: A\n---\n# T\n\ntext\n\n![](no.png)\n";
+    let folder = Folder::new(&[
+        ("a.md", md),
+        ("b.md", "b\n"),
+        (
+            "bad/template.typ",
+            "#let template(meta, body) = {\n  show heading: it => panic(\"no\")\n  body\n}\n",
+        ),
+        (
+            "c.md",
+            "---\ntoc: false\n---\n# T\n\n| a |\n|---|\n| b |\n\n## Here\n",
+        ),
+    ]);
+    let out = folder.run(&["a.md", "b.md"]);
+    assert_eq!(out.code, Some(0), "{}", out.err);
+    assert_eq!(out.err, "warning: a.md:8: missing image: no.png\n");
+    let out = folder.run(&["c.md", "-t", "./bad"]);
+    assert_eq!(out.code, Some(1));
+    assert!(out.err.contains("c.md:10: "), "{}", out.err);
+}
+
+#[test]
+fn an_image_is_checked_for_each_document() {
+    let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'>\
+               <image href='../x.png' width='9' height='9'/></svg>";
+    let folder = Folder::new(&[
+        ("sub/in.svg", svg),
+        ("sub/a.md", "![](in.svg)\n"),
+        ("b.md", "![](sub/in.svg)\n"),
+    ]);
+    fs::copy("tests/fixtures/1x1.png", folder.path("x.png")).unwrap();
+    // Only `b.md` can read the image that the SVG shows.
+    for args in [["sub/a.md", "b.md"], ["b.md", "sub/a.md"]] {
+        let out = folder.run(&args);
+        assert_eq!(out.code, Some(0), "{}", out.err);
+        assert_eq!(out.err.matches("warning").count(), 1, "{}", out.err);
+        assert!(out.err.contains("a.md:1: "), "{}", out.err);
+    }
+}
+
+#[test]
+fn a_document_can_use_all_the_markdown() {
+    let kinds = ["NOTE", "TIP", "IMPORTANT", "WARNING", "CAUTION"];
+    let alerts: String = kinds
+        .iter()
+        .map(|kind| format!("> [!{kind}]\n> Text with `code`.\n\n"))
+        .collect();
+    let md = format!(
+        "# T\n\n{alerts}<details>\n\nInside <kbd>Ctrl</kbd>\n\n</details>\n\nTerm\n: Meaning\n"
+    );
+    let folder = Folder::new(&[("a.md", &md)]);
+    for template in ["default", "report"] {
+        let out = folder.run(&["a.md", "-t", template, "--strict"]);
+        assert_eq!(out.code, Some(0), "{}", out.err);
+    }
 }

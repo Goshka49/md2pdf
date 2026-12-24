@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.2.0
+
+### Added
+
+- Alerts (`> [!NOTE]`, `TIP`, `IMPORTANT`, `WARNING`, `CAUTION`), with a translated
+  title and a look set by `alerts`.
+- Common HTML: `<details>`, `<kbd>`, `<sub>`, `<sup>`, headings, lists, links, aligned
+  blocks and tables, merged cells included.
+- Definition lists, and images written in the document (`data:`).
+- Several files at once (`md2pdf *.md`), one PDF for each, with a folder for `-o`.
+- Standard input and output (`-`).
+- `--strict`: any warning is an error.
+- The `default` template uses `color`, `font`, `font-size`, `logo`, `watermark`,
+  `header`, `footer`, `page`, `headings`, `table` and other keys that it ignored.
+
+### Changed
+
+- Warnings and layout errors give the line of the Markdown, such as `report.md:12:`.
+- A key that looks like a typing mistake gives a warning. A wrong value, such as a
+  color, is an error that names its key and its file.
+- The title of the metadata replaces the one of the Markdown. Both were shown.
+- Other HTML tags are left out and their text is kept. The tags were shown as text.
+- A one-line paragraph followed by a line that starts with `: ` is a definition.
+- A repeated reference to a footnote shows its number, with a link, without
+  parentheses.
+- The documentation is split into guides, in `docs/`.
+
+### Fixed
+
+- The title and the author are in the properties of the PDF with every template.
+- An address such as `<name@example.com>` opens the mail program.
+- A footnote inside another footnote is no longer lost.
+
 ## 0.1.1
 
 A corrective release: upgrading is recommended for everyone.

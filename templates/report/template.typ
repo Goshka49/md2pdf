@@ -2,7 +2,7 @@
 // revision history tables, last page.
 //
 // Everything is set through metadata, in a template folder (template.yaml), in
-// md2pdf.yaml or in the document. The keys are listed in the README and in the
+// md2pdf.yaml or in the document. The keys are listed in docs/templates.md and in the
 // starter template created by `md2pdf --new-template`.
 //
 // To go further, a template.typ can build on this one:

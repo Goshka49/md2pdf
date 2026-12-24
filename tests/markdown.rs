@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use clap::Parser as _;
-use md2pdf::compile::{compile_doc, compile_pdf};
+use md2pdf::compile::{compile_doc, Compiler};
 use md2pdf::convert::{convert, ConvertOptions, ConvertResult};
 use md2pdf::{prepare, Args, Document};
 use typst::layout::{Frame, FrameItem};
@@ -165,7 +165,7 @@ fn details_hold_markdown() {
     );
     assert_eq!(
         body("<details>\na\n</details>"),
-        "#md2pdf-details([Details])[a]\n"
+        "#md2pdf-details(none)[a]\n"
     );
     // A heading in the summary, in Markdown too.
     for summary in ["<h3>S</h3>", "\n\n### S\n\n"] {
@@ -591,7 +591,8 @@ fn images_written_in_the_document_are_shown() {
         let doc = document(dir.path(), &md);
         assert!(doc.warnings.is_empty(), "{md:.60}: {:?}", doc.warnings);
         assert!(doc.source.contains("image(bytes("), "{md:.60}");
-        compile_pdf(&doc.source, &doc.access, &doc.template).unwrap();
+        let compiler = Compiler::new(&doc, "a.md");
+        compiler.pdf(&compiler.compile().0.unwrap()).unwrap();
     }
 }
 

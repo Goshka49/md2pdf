@@ -317,6 +317,19 @@ struct Run<'a> {
 }
 
 impl Run<'_> {
+    /// Warning with its place, written as in the errors: `report.md:12: ...`.
+    fn place(&self, name: &str, warning: &str) -> String {
+        let at_line = warning
+            .strip_prefix("line ")
+            .and_then(|rest| rest.split_once(": "))
+            .filter(|(line, _)| line.parse::<usize>().is_ok());
+        match at_line {
+            Some((line, message)) => format!("{name}:{line}: {message}"),
+            None if self.several => format!("{name}: {warning}"),
+            None => warning.to_string(),
+        }
+    }
+
     /// Converts one document. The error names it if there are several.
     fn convert(&mut self, job: &Job) -> Result<()> {
         let name = &job.name;
@@ -329,11 +342,7 @@ impl Run<'_> {
             }
         })?;
         for warning in &document.warnings {
-            if self.several {
-                say(&format!("warning: {name}: {warning}"));
-            } else {
-                say(&format!("warning: {warning}"));
-            }
+            say(&format!("warning: {}", self.place(name, warning)));
         }
         if let Some(config) = &document.config {
             if self.configs.insert(config.clone()) {

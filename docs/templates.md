@@ -6,6 +6,7 @@ last page, fonts and colors.
 - [Choose a template](#choose-a-template)
 - [Create your company template](#create-your-company-template)
 - [Keys of a template](#keys-of-a-template)
+- [Alerts and small elements](#alerts-and-small-elements)
 - [Start from a Word or LibreOffice document](#start-from-a-word-or-libreoffice-document)
 - [Cover and last page](#cover-and-last-page)
 - [Recipients and revisions tables](#recipients-and-revisions-tables)
@@ -58,10 +59,33 @@ page (`last-page.md`). No code is needed: see the [keys](#keys-of-a-template).
 | `recipients-table`, `revisions-table` | Columns and look of these tables ([details](#recipients-and-revisions-tables)). |
 | `choices` | Predefined choices offered to the documents ([details](#offer-predefined-choices)). |
 | `watermark` | Text across the pages, such as `DRAFT`. |
+| `alerts`, `elements` | Look of the alerts, `<details>` and `<kbd>` ([details](#alerts-and-small-elements)). |
 | `labels` | Fixed texts (see [Language](settings.md#language)). |
 
-These are the keys of the `report` template. They also work in `md2pdf.yaml` or
-in the header of a document, which takes precedence over the template.
+They also work in `md2pdf.yaml` or in the header of a document, which takes precedence
+over the template.
+
+The `report` template uses all of them. The `default` template uses those of the text,
+headings, tables, page, header, footer, table of contents, `logo`, `color`,
+`watermark`, `alerts`, `elements` and `labels`. It has no cover, last page, side band,
+recipients or revisions. Its logo goes to the header, on the left, unless `header` is
+set: place it then with `$logo$`.
+
+## Alerts and small elements
+
+```yaml
+alerts:
+  icon: true               # color, background and icon can be set for all kinds
+  note: { color: "#1f5fa8", background: "#eef4fb", title: Info }
+  warning: { icon: false }
+elements:
+  details: { color: "#1a365d", background: "#f8f8f8", border: false }
+  kbd: { background: "#ffffff", border: "#888888" }
+```
+
+The kinds are `note`, `tip`, `important`, `warning` and `caution`. `background`,
+`title`, `icon` and `border` accept `false`. Without a setting, a note takes the
+`color` of the template, and `labels: { note: Info }` also changes a title.
 
 ## Start from a Word or LibreOffice document
 

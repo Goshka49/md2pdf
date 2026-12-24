@@ -371,7 +371,7 @@ fn a_document_does_not_read_the_folder_of_another_one() {
             assert!(err.contains("1 of 3 files failed"), "{err}");
             assert!(err.contains("could not validate two/doc.md"), "{err}");
             assert!(
-                err.contains("warning: two/image.md: image outside"),
+                err.contains("warning: two/image.md:1: image outside"),
                 "{err}"
             );
         }

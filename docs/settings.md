@@ -5,6 +5,7 @@ PDF. The keys of the templates (logo, colors, fonts, page, header, footer...) al
 work in these files: see [Templates](templates.md#keys-of-a-template).
 
 - [Title and metadata](#title-and-metadata)
+- [Checks](#checks)
 - [Shared settings: `md2pdf.yaml`](#shared-settings-md2pdfyaml)
 - [Files that a document can read](#files-that-a-document-can-read)
 - [Storage folder](#storage-folder)
@@ -40,6 +41,27 @@ revisions:                 # reference and page count are filled in
 All keys, including those unknown to md2pdf, are passed to the template. Values
 are kept as written: `1.10` stays `1.10`, and a date keeps your format. Full
 example: [`examples/report.md`](../examples/report.md).
+
+The title and the author are also written in the properties of the PDF, with any
+template. `false` removes a value that comes from a template or from shared settings,
+such as `logo: false`.
+
+## Checks
+
+A key that looks like a mistake gives a warning, with the place where it is written:
+
+```text
+warning: unknown key "titel" in the header of the document: did you mean "title"?
+```
+
+Your own keys are accepted: a template can show them as `$name$`. In groups such as
+`page` or `table`, any unknown key gives a warning. So does a key that the chosen
+template does not use, such as `cover` with the `default` template.
+
+A wrong value is an error that names its key: `color: "rouge" is not a color`. Write
+colors with quotes, `"#1f5fa8"`: without them, YAML reads a comment.
+
+With `--strict`, warnings are errors too.
 
 ## Shared settings: `md2pdf.yaml`
 
@@ -112,7 +134,7 @@ follow the document: "Contents" becomes "Table des matières" or
 
 The most common languages are detected from the text; English is used when
 unsure. Set `lang` for a document of one or two sentences, or for any other
-language. The report template has its own texts in English, French,
+language. The built-in templates have their own texts in English, French,
 German, Spanish, Italian, Portuguese and Dutch, in
 [`labels.yaml`](../templates/report/labels.yaml). The `labels` key changes them or
 adds another language:

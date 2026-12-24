@@ -7,9 +7,8 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use anyhow::{anyhow, Result};
-use typst::diag::{EcoVec, FileError, FileResult, SourceDiagnostic, Warned};
+use typst::diag::{FileError, FileResult, SourceDiagnostic, Warned};
 use typst::foundations::{Bytes, Datetime, Duration as TypstDuration};
-use typst::model::DocumentInfo;
 use typst::syntax::{DiagSpan, FileId, RootedPath, Source, VirtualPath, VirtualRoot};
 use typst::text::{Font, FontBook, FontInfo};
 use typst::utils::LazyHash;
@@ -21,7 +20,6 @@ use typst_pdf::{pdf, PdfOptions};
 use crate::access::{Access, Refusal};
 use crate::disk;
 use crate::document::Document;
-use crate::layout;
 use crate::template::{embedded_fonts, Template};
 
 /// Fonts of the program and of the system. They are the same for all the
@@ -368,17 +366,6 @@ pub fn clear_cache() {
     typst::comemo::evict(0);
 }
 
-/// Compilation before the final one, to measure the blocks of a document or to
-/// check an image. When the measure fails, nothing is measured and there is no
-/// error: the final compilation gives it, with its line in the Markdown.
-pub fn compile_quiet(source: &str, access: &Access, template: &Template) -> Result<PagedDocument> {
-    let result = compile_doc(source, access, template);
-    if result.is_err() && layout::has_probes(source) {
-        return Ok(PagedDocument::new(EcoVec::new(), DocumentInfo::default()));
-    }
-    result
-}
-
 /// Compiles Typst source to a paged document, without its warnings.
 pub fn compile_doc(source: &str, access: &Access, template: &Template) -> Result<PagedDocument> {
     let compiler = Compiler {
@@ -504,18 +491,6 @@ mod tests {
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         let expected = "report.md:7: unknown font family: no such font";
         assert!(warnings[0].starts_with(expected), "{warnings:?}");
-    }
-
-    #[test]
-    fn a_failed_measure_is_not_an_error() {
-        let dir = tempfile::tempdir().unwrap();
-        let access = Access::new(dir.path());
-        let template = Template::default();
-        let source = format!("#nope{}", layout::probe_markup(&["a".to_string()]));
-        let doc = compile_quiet(&source, &access, &template).unwrap();
-        assert!(layout::read(&doc).is_empty());
-        // Unlike an image that cannot be read.
-        assert!(compile_quiet("#image(\"no.png\")", &access, &template).is_err());
     }
 
     #[test]

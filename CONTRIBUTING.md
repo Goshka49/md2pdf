@@ -46,6 +46,9 @@ known vulnerabilities and unexpected licenses in the dependencies (`deny.toml`).
 
 ## Code map
 
+- `src/lib.rs`: command line.
+- `src/document.rs`: settings, template and Markdown in one Typst source.
+- `src/settings.rs`: checks of the settings.
 - `src/access.rs`: files that a document can read.
 - `src/meta.rs`: YAML metadata.
 - `src/storage.rs`: storage folder of each OS.
@@ -56,6 +59,7 @@ known vulnerabilities and unexpected licenses in the dependencies (`deny.toml`).
 - `src/directives.rs`: layout markers.
 - `src/layout.rs`: block measurement in the real layout.
 - `src/convert.rs`: Markdown to Typst markup.
+- `src/html.rs`: HTML and Markdown in one stream of events.
 - `src/escape.rs`: Typst escaping.
 - `src/compile.rs`: Typst world (files, fonts) and PDF output.
 - `assets/style.typ`: default style, identical to `examples/style.typ`.

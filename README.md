@@ -14,6 +14,8 @@ binary, with no LaTeX and no browser to install.
 - **Automatic landscape**: each table and code block is measured in the real
   layout (font, margins, page size). If it does not fit in portrait, it moves to
   landscape with the heading above it, then the document returns to portrait.
+- **Everyday Markdown**: alerts, footnotes, definition lists and the HTML of an
+  ordinary README are laid out, without visible tags.
 - **Clean page breaks**: short tables are kept whole, long ones continue on the
   next page and repeat their header.
 
@@ -51,6 +53,8 @@ from source and the completion of options and template names in your shell.
 ```bash
 md2pdf input.md                      # writes input.pdf
 md2pdf input.md -o output.pdf
+md2pdf *.md -o pdf/                  # one PDF per file, in the folder pdf
+md2pdf - < input.md > output.pdf     # standard input and output
 md2pdf input.md --template report    # cover, contents, revision history
 md2pdf input.md -t my-brand          # your own template, by its name
 md2pdf input.md -t ./my-brand        # template in a folder of your choice
@@ -98,8 +102,8 @@ Full example: [`examples/report.md`](examples/report.md).
 
 | Option | Description |
 | --- | --- |
-| `INPUT.md` | Markdown file to convert. |
-| `-o, --output <FILE>` | Output PDF (default: `<input>.pdf`). |
+| `INPUT.md...` | Markdown files to convert, one PDF for each. `-` reads the standard input. |
+| `-o, --output <FILE\|FOLDER>` | Output PDF (default: `<input>.pdf`), or folder of the PDFs. `-` writes to the standard output. |
 | `--new-template <NAME\|FOLDER>` | Creates a template to customize, in the storage folder (name) or at a path. |
 | `--from <FILE>` | With `--new-template`: copies the look of a Word or LibreOffice document. |
 | `-t, --template <NAME\|FOLDER>` | Template to use: a stored or built-in (`default`, `report`) one by its name, or a path. |
@@ -108,11 +112,27 @@ Full example: [`examples/report.md`](examples/report.md).
 | `--allow <FOLDER>` | Folder that the document can read, besides its own (repeatable, see [Files that a document can read](docs/settings.md#files-that-a-document-can-read)). |
 | `--toc`, `--no-toc` | Adds or removes the table of contents. |
 | `--dry-run` | Checks the document without writing the PDF. |
+| `--strict` | Any warning is an error: no PDF is written for that file. |
 | `--completions <SHELL>` | Prints the completion script for `bash`, `zsh`, `fish`, `powershell` or `elvish`. |
 
 Exit codes: `0` success, `1` error (missing file, failed compilation, output not
 writable), `2` invalid arguments. A missing image gives a warning and a visible
-placeholder, without failing.
+placeholder, without failing, unless `--strict` is set. Messages give the line of the
+Markdown: `report.md:12: missing image: view.png`.
+
+### Several files
+
+`-o` is then a folder: an existing one, or a name that ends with `/`, which is
+created. A file that fails does not stop the others, and the exit code is `1`. Nothing
+is written if two files would give the same PDF, or if a PDF would replace one of the
+files to convert.
+
+### Standard input and output
+
+`md2pdf -` writes the PDF to the standard output, unless `-o` names a file. Images and
+`md2pdf.yaml` are looked up from the current folder. `md2pdf input.md -o -` writes to
+the standard output too. In Windows PowerShell, which can change the data sent through
+`>` or `|`, prefer `-o output.pdf`.
 
 ## Guides
 

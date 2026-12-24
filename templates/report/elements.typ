@@ -105,7 +105,7 @@
           set text(fill: color) if color != none
           context box(baseline: -0.1em, polygon(fill: text.fill, (0em, 0em), (0.6em, 0em), (0.3em, 0.45em)))
           h(0.45em)
-          summary
+          if summary == none { labels.details } else { summary }
         })
         body
       },

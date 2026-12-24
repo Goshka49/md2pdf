@@ -1435,7 +1435,8 @@ fn settings(
 ) -> String {
     let mut out = String::from(
         "# md2pdf template created from an office document. Every setting can be changed\n\
-         # here, or in the header of a document. The README of md2pdf lists them all.\n\n",
+         # here, or in the header of a document. docs/templates.md, in the\n\
+         # repository of md2pdf, lists them all.\n\n",
     );
     let mut line = |key: &str, value: String| {
         let _ = writeln!(out, "{key}: {value}");

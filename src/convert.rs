@@ -903,10 +903,10 @@ impl<'a, 'e> TypstWriter<'a, 'e> {
         let body = self.apart(|w| w.blocks(it));
         self.line = line;
         self.sep();
-        // The name that browsers give.
-        let summary = summary.unwrap_or_else(|| "Details".to_string());
+        // Without a summary, the title is in the language of the document.
+        let summary = summary.map_or_else(|| "none".to_string(), |s| format!("[{s}]"));
         self.out
-            .push_str(&format!("#md2pdf-details([{summary}])[{body}]"));
+            .push_str(&format!("#md2pdf-details({summary})[{body}]"));
         self.pending_sep = true;
     }
 
@@ -2074,7 +2074,7 @@ fn encode_base64(data: &[u8]) -> String {
 /// document is converted twice, and can repeat an image: each file is checked
 /// once.
 fn check_image(source: &str, path: &Path, access: &Access) -> Result<(), &'static str> {
-    type File = (PathBuf, u64, Option<SystemTime>);
+    type File = (PathBuf, u64, Option<SystemTime>, Access);
     static CHECKED: Mutex<BTreeMap<File, Result<(), &'static str>>> = Mutex::new(BTreeMap::new());
 
     let info = path.metadata().ok();
@@ -2082,6 +2082,8 @@ fn check_image(source: &str, path: &Path, access: &Access) -> Result<(), &'stati
         path.to_path_buf(),
         info.as_ref().map_or(0, |i| i.len()),
         info.and_then(|i| i.modified().ok()),
+        // An SVG can use files that another document cannot read.
+        access.clone(),
     );
     let checked = || CHECKED.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(result) = checked().get(&file) {
@@ -2109,7 +2111,7 @@ fn load_image(source: &str, path: &Path, access: &Access) -> Result<(), &'static
     // A PDF, or the files an SVG links to, can only be read by a compilation.
     let compiles = || {
         let image = format!("#image(\"{}\")", escape_string(source));
-        compile::compile_quiet(&image, access, &Template::default()).is_ok()
+        compile::compile_doc(&image, access, &Template::default()).is_ok()
     };
     let readable = match format {
         ImageFormat::Raster(RasterFormat::Exchange(format)) => RasterImage::plain(data, format)

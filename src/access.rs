@@ -16,7 +16,7 @@ pub enum Refusal {
 }
 
 /// Folders and files that can be read, by their canonical path.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Access {
     /// Folder of the document: the root of the relative paths.
     base: PathBuf,

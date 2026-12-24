@@ -452,8 +452,10 @@ pub fn build(args: &Args, input: &Input) -> Result<Document> {
 
     if !result.probes.is_empty() {
         let probed = format!("{}{}", result.body, layout::probe_markup(&result.probes));
-        let doc = compile::compile_quiet(&build(&probed), &access, &template)?;
-        result = convert_with(markdown, &opts, &layout::read(&doc));
+        // A failure is left to the final compilation, which knows its line.
+        if let Ok(doc) = compile::compile_doc(&build(&probed), &access, &template) {
+            result = convert_with(markdown, &opts, &layout::read(&doc));
+        }
     }
     let mut warnings = result.warnings;
     warnings.extend(meta_warnings);
