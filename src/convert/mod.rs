@@ -20,6 +20,7 @@ use typst::visualize::{
 };
 
 mod anchors;
+mod bibliography;
 mod chapters;
 mod code;
 mod images;
@@ -28,6 +29,8 @@ mod mermaid;
 mod tables;
 
 use anchors::*;
+pub use bibliography::Citation;
+use bibliography::{cited, drop_broken, has_citation, limit_citations, read_citations, SourceList};
 pub use chapters::{convert_chapters, Chapter};
 use code::*;
 use images::*;
@@ -404,10 +407,16 @@ struct TypstWriter<'a, 'e> {
     in_link: bool,
     /// Inside a heading, a line break in the markup would end it.
     in_heading: bool,
+    /// List of the sources, if it is not written yet.
+    source_list: &'a mut SourceList,
 }
 
 impl<'a, 'e> TypstWriter<'a, 'e> {
-    fn new(opts: &'a ConvertOptions, targets: HashMap<String, Option<Target>>) -> Self {
+    fn new(
+        opts: &'a ConvertOptions,
+        targets: HashMap<String, Option<Target>>,
+        source_list: &'a mut SourceList,
+    ) -> Self {
         Self {
             opts,
             out: String::new(),
@@ -439,6 +448,7 @@ impl<'a, 'e> TypstWriter<'a, 'e> {
             anchors: None,
             in_link: false,
             in_heading: false,
+            source_list,
         }
     }
 
@@ -617,6 +627,7 @@ impl<'a, 'e> TypstWriter<'a, 'e> {
                 self.out.push_str(&format!("#md2pdf-list(\"{name}\")"));
                 self.pending_sep = true;
             }
+            Directive::Bibliography => self.source_list(),
             Directive::Open(zone) => {
                 self.close_zone();
                 self.zone = Some((zone, self.line));
@@ -892,7 +903,7 @@ impl<'a, 'e> TypstWriter<'a, 'e> {
             self.pending_sep = true;
             return;
         };
-        self.images(images);
+        self.cited_images(images);
     }
 
     /// Running text: escaped, with clickable web addresses.
@@ -1070,6 +1081,7 @@ impl<'a, 'e> TypstWriter<'a, 'e> {
         match event {
             Some(Event::Text(t)) => self.text(&t),
             Some(Event::Code(c)) => self.raw_inline(&c),
+            Some(Event::Cite(citation)) => self.cite(&citation),
             Some(Event::Math { latex, display }) => {
                 self.math(&latex, display);
                 for label in before_math.iter().filter(|_| display) {
@@ -1299,7 +1311,7 @@ const MAX_URL: usize = 8000;
 
 /// Why an address cannot be a link of the PDF, if so. A PDF reader could run
 /// `javascript:`, or open a program or a network share.
-fn link_problem(url: &str) -> Option<&'static str> {
+pub fn link_problem(url: &str) -> Option<&'static str> {
     const SCHEMES: [&str; 5] = ["http", "https", "mailto", "tel", "ftp"];
     let trimmed = url.trim();
     if trimmed.is_empty() {

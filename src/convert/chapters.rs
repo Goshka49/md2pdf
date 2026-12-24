@@ -94,6 +94,28 @@ pub fn convert_chapters(chapters: &[Chapter], layouts: &[BlockLayout]) -> Vec<Co
         .map(|((text, definitions), chapter)| Part::read(text, *definitions, chapter))
         .collect();
 
+    let mut source_list = SourceList::Off;
+    let mut too_many = None;
+    let mut rules = String::new();
+    if let Some(opts) = chapters.first().map(|chapter| &chapter.opts) {
+        let sources = &opts.bibliography;
+        let mut count = 0;
+        for part in &mut parts {
+            limit_citations(&mut part.items, sources, &mut count, &mut part.warnings);
+        }
+        let keys = parts.iter().flat_map(|part| cited(&part.items, sources));
+        let keys: HashSet<String> = keys.collect();
+        // A source that cannot be shown would stop Typst.
+        let broken = sources.broken(&keys);
+        for part in &mut parts {
+            drop_broken(&mut part.items, &broken, &mut part.warnings);
+        }
+        let documents: Vec<&[Item]> = parts.iter().map(|part| part.items.as_slice()).collect();
+        source_list = SourceList::new(&documents, &keys, sources, !opts.extract_title);
+        too_many = sources.too_many(&keys);
+        rules = sources.rules(&keys);
+    }
+
     // Names that the links need, in each chapter and in all of them.
     let mut wanted: Vec<Wanted> = chapters.iter().map(|_| Wanted::default()).collect();
     let mut anywhere = Wanted::default();
@@ -137,9 +159,19 @@ pub fn convert_chapters(chapters: &[Chapter], layouts: &[BlockLayout]) -> Vec<Co
             })
             .collect();
         let layouts = layouts.get(start..).unwrap_or_default();
-        let result = part.write(&chapter.opts, targets, layouts);
+        let result = part.write(&chapter.opts, targets, layouts, &mut source_list);
         start += result.probes.len();
         results.push(result);
+    }
+    if let Some(first) = results.first_mut() {
+        first.body.insert_str(0, &rules);
+    }
+    let (code, warning) = source_list.end();
+    if let Some(last) = results.last_mut() {
+        if let Some(code) = code {
+            last.body.push_str(&format!("\n{code}\n"));
+        }
+        last.warnings.extend(warning.into_iter().chain(too_many));
     }
     results
 }
@@ -161,12 +193,22 @@ impl<'e> Part<'e> {
             mut items,
             mut warnings,
         } = html::read(markdown, definitions, opts.math);
+        read_citations(&mut items, &opts.bibliography, &mut warnings);
+        let cited_title = first_heading(&items)
+            .filter(|(place, _)| has_citation(&items[place.clone()]))
+            .map(|(_, text)| text);
         let heading = opening_title(&items).map(|(_, text)| text);
         let title = if opts.extract_title {
             extract_title(&mut items, opts.title.as_deref(), opts.keep_heading)
         } else {
             None
         };
+        if title.is_some() && title == cited_title {
+            warnings.push((
+                1,
+                "citation in the title of the document: not shown".to_string(),
+            ));
+        }
         if let Some(title) = &chapter.title {
             warnings.extend(add_title(&mut items, title).map(|warning| (1, warning)));
         }
@@ -192,8 +234,9 @@ impl<'e> Part<'e> {
         opts: &ConvertOptions,
         targets: HashMap<String, Option<Target>>,
         layouts: &[BlockLayout],
+        source_list: &mut SourceList,
     ) -> ConvertResult {
-        let mut w = TypstWriter::new(opts, targets);
+        let mut w = TypstWriter::new(opts, targets, source_list);
         w.numbered = self.numbered;
         w.layouts = layouts;
         w.warnings = self.warnings;
