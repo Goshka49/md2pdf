@@ -32,6 +32,11 @@ pub(super) fn number(value: Option<&str>) -> Option<f64> {
     (number.abs() < 1e12).then_some(number)
 }
 
+/// Length of Word in points: it is in twentieths of a point.
+pub(super) fn twips(value: Option<&str>) -> Option<f64> {
+    number(value).map(|v| v / 20.0)
+}
+
 /// Font size in points. Word stops at 1638.
 pub(super) fn font_size(size: f64) -> Option<f64> {
     (0.5..=2000.0).contains(&size).then_some(size)

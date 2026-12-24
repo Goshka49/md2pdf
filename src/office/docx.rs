@@ -7,15 +7,20 @@ use roxmltree::{Document, Node};
 
 use super::fields::{property, slug, KNOWN};
 use super::images::Images;
+use super::lists::{Choice, List};
 use super::model::{
     weight, Block, Cell, Fill, Heading, Image, Line, Model, Page, Par, ParStyle, Placed, Point,
     Role, Run, Section, Segment, Shape, Stroke, Table, TableStyle, TextStyle,
 };
+use super::numbering::{indents, Numbering};
 use super::package::{Package, MAX_STOPS, MAX_TABS};
 use super::read::{
-    align, chain, has_look, is_drawn, known_shape, line, table_look, valign, whole_image, Inline,
+    align, chain, describe, description, has_look, is_drawn, known_shape, line, table_look, valign,
+    whole_image, Inline,
 };
-use super::xml::{attr, child, find, font_name, font_size, hex, language, length, number, path};
+use super::xml::{
+    attr, child, find, font_name, font_size, hex, language, length, number, path, twips,
+};
 
 /// Drawing unit: 12700 per point.
 const EMU: f64 = 12700.0;
@@ -30,7 +35,12 @@ struct Style {
     text: TextStyle,
     par: ParStyle,
     level: Option<usize>,
-    numbering: Option<(String, usize)>,
+    /// List of the paragraphs, and their level in it.
+    numbering: Option<(String, Option<usize>)>,
+    /// Space before the text and from the bullet to the text.
+    indents: (Option<f64>, Option<f64>),
+    /// No space between paragraphs of this style.
+    contextual: Option<bool>,
     table: TableStyle,
     borders: [Stroke; 6],
 }
@@ -54,6 +64,8 @@ struct Reader<'p> {
     values: Vec<(String, String)>,
     /// First table of the body: its look is the one of the template.
     table: Option<TableStyle>,
+    /// Lists of the body, each with the style of its paragraphs.
+    lists: Choice<(String, String)>,
     in_body: bool,
     page: Page,
 }
@@ -91,10 +103,12 @@ pub fn read(package: &mut Package) -> Result<Model> {
     let styles_xml = part(package, "styles").unwrap_or_else(|| "<styles/>".to_string());
     let numbering_xml = part(package, "numbering");
     let fonts_xml = part(package, "fontTable");
+    let mut even_pages = false;
     if let Some(xml) = part(package, "settings") {
         let settings = package.parse(&xml)?;
-        model.adds_spaces = find(settings.root(), "doNotUseHTMLParagraphAutoSpacing")
-            .is_some_and(|n| !matches!(attr(n, "val"), Some("0" | "false" | "off")));
+        let is_on = |name: &str| on(find(settings.root(), name)) == Some(true);
+        model.adds_spaces = is_on("doNotUseHTMLParagraphAutoSpacing");
+        even_pages = is_on("evenAndOddHeaders");
     }
 
     let mut reader = Reader {
@@ -108,6 +122,7 @@ pub fn read(package: &mut Package) -> Result<Model> {
         watermark: None,
         values: Vec::new(),
         table: None,
+        lists: Choice::default(),
         in_body: false,
         page: Page::default(),
     };
@@ -121,7 +136,7 @@ pub fn read(package: &mut Package) -> Result<Model> {
 
     let document = reader.package.parse(&xml)?;
     let body = find(document.root(), "body").context("the document has no body")?;
-    model.sections = reader.sections(body, &rels);
+    model.sections = reader.sections(body, &rels, even_pages);
 
     let (text, par) = reader.style(&reader.default_par.clone());
     model.text = text;
@@ -142,10 +157,13 @@ pub fn read(package: &mut Package) -> Result<Model> {
         let (text, par) = reader.style(&id);
         Heading { text, par }
     });
-    model.numbering = numbering_xml.and_then(|xml| {
-        let doc = reader.package.parse(&xml).ok()?;
-        reader.heading_numbering(&doc)
-    });
+    if let Some(xml) = numbering_xml {
+        if let Ok(doc) = reader.package.parse(&xml) {
+            let numbering = Numbering::new(&doc);
+            model.numbering = reader.heading_numbering(&numbering);
+            model.lists = reader.lists(&numbering, model.adds_spaces);
+        }
+    }
     model.table = reader.table.take().unwrap_or_else(|| {
         let custom = reader
             .styles
@@ -249,10 +267,6 @@ fn on(node: Option<Node>) -> Option<bool> {
     node.map(|n| !matches!(attr(n, "val"), Some("0" | "false" | "none" | "off")))
 }
 
-fn twips(value: Option<&str>) -> Option<f64> {
-    number(value).map(|v| v / 20.0)
-}
-
 fn border(node: Option<Node>) -> Stroke {
     let node = node?;
     if matches!(attr(node, "val"), None | Some("nil" | "none")) {
@@ -302,6 +316,23 @@ fn par_style(node: Option<Node>) -> ParStyle {
     }
     style.page_break = on(child(p, "pageBreakBefore"));
     style
+}
+
+/// List of a paragraph or of a style, and the level in it.
+fn list_of(properties: Node) -> Option<(String, Option<usize>)> {
+    let list = child(properties, "numPr")?;
+    let value = |key| child(list, key).and_then(|n| attr(n, "val"));
+    let level = value("ilvl").and_then(|v| v.parse().ok());
+    Some((value("numId").unwrap_or("").to_string(), level))
+}
+
+/// Description of a drawing. `None` when it is marked as decorative.
+fn alt_of(properties: Option<Node>) -> Option<String> {
+    let node = properties?;
+    if find(node, "decorative").is_some_and(|n| attr(n, "val") == Some("1")) {
+        return None;
+    }
+    description(attr(node, "descr")).or_else(|| description(attr(node, "title")))
 }
 
 /// Name of a `$name$` field for a Word field instruction.
@@ -403,13 +434,6 @@ impl Reader<'_> {
             if kind == "paragraph" && matches!(attr(node, "default"), Some("1" | "true")) {
                 self.default_par = id.to_string();
             }
-            let numbering = p.and_then(|p| child(p, "numPr")).map(|n| {
-                let value = |key| child(n, key).and_then(|n| attr(n, "val"));
-                (
-                    value("numId").unwrap_or("").to_string(),
-                    value("ilvl").and_then(|v| v.parse().ok()).unwrap_or(0),
-                )
-            });
             let mut style = Style {
                 name: child(node, "name")
                     .and_then(|n| attr(n, "val"))
@@ -424,7 +448,9 @@ impl Reader<'_> {
                     .and_then(|p| child(p, "outlineLvl"))
                     .and_then(|n| attr(n, "val"))
                     .and_then(|v| v.parse().ok()),
-                numbering,
+                numbering: p.and_then(list_of),
+                indents: indents(p.and_then(|p| child(p, "ind"))),
+                contextual: on(p.and_then(|p| child(p, "contextualSpacing"))),
                 ..Default::default()
             };
             if kind == "table" {
@@ -490,7 +516,7 @@ impl Reader<'_> {
     }
 
     /// Typst pattern of the numbering attached to heading styles.
-    fn heading_numbering(&self, doc: &Document) -> Option<String> {
+    fn heading_numbering(&self, numbering: &Numbering) -> Option<String> {
         let id = (0..2).find_map(|level| {
             self.styles
                 .values()
@@ -498,13 +524,7 @@ impl Reader<'_> {
                 .and_then(|s| s.numbering.clone())
         });
         let (num, _) = id?;
-        let num = doc
-            .descendants()
-            .find(|n| n.has_tag_name_local("num") && attr(*n, "numId") == Some(&num))?;
-        let list = attr(child(num, "abstractNumId")?, "val")?;
-        let list = doc.descendants().find(|n| {
-            n.has_tag_name_local("abstractNum") && attr(*n, "abstractNumId") == Some(list)
-        })?;
+        let list = numbering.definition(&num, |style| self.linked_list(style))?;
         let level = |i: usize| {
             list.children()
                 .find(|n| attr(*n, "ilvl") == Some(&i.to_string()))
@@ -534,7 +554,80 @@ impl Reader<'_> {
         })
     }
 
-    fn sections(&mut self, body: Node, rels: &Rels) -> Vec<Section> {
+    /// List held by a numbering style.
+    fn linked_list(&self, style: &str) -> Option<String> {
+        let (num, _) = self.styles.get(style)?.numbering.as_ref()?;
+        Some(num.clone())
+    }
+
+    /// Bullets and numbers of the usual list styles, or else of the lists of
+    /// the body.
+    fn lists(&self, numbering: &Numbering, adds_spaces: bool) -> [Option<List>; 2] {
+        let styled = ["list bullet", "list number"]
+            .map(|name| self.styled_list(numbering, name, adds_spaces));
+        self.lists.finish(styled, |(num, style)| {
+            self.list(numbering, num, 0, style, adds_spaces)
+        })
+    }
+
+    /// List of a built-in style. Word stores its English name whatever the
+    /// language.
+    fn styled_list(&self, numbering: &Numbering, name: &str, adds_spaces: bool) -> Option<List> {
+        let read = |name: &str| {
+            let named = self.styles.iter().filter(|(_, s)| s.name == name);
+            let id = named.map(|(id, _)| id).min()?;
+            let (num, level) = self.chain(id).iter().find_map(|s| s.numbering.clone())?;
+            let level = level.unwrap_or_else(|| {
+                let definition = numbering.definition(&num, |style| self.linked_list(style));
+                definition.map_or(0, |node| numbering.level_of(node, id))
+            });
+            self.list(numbering, &num, level, id, adds_spaces)
+        };
+        let mut list = read(name)?;
+        if list.levels.len() == 1 {
+            // The next levels have their own styles.
+            let next = (2..=5).map_while(|level| read(&format!("{name} {level}")));
+            list.levels
+                .extend(next.map(|mut list| list.levels.swap_remove(0)));
+        }
+        Some(list)
+    }
+
+    /// Levels of a list from the one of paragraphs of this style.
+    fn list(
+        &self,
+        numbering: &Numbering,
+        num: &str,
+        level: usize,
+        style: &str,
+        adds_spaces: bool,
+    ) -> Option<List> {
+        let linked = |style: &str| self.linked_list(style);
+        let mut levels = numbering.levels(num, linked, |node| self.text_style(node));
+        levels.drain(..level.min(levels.len()));
+        let first = levels.first_mut()?;
+        let chain = self.chain(style);
+        // The indents of a style that brings its list replace those of the list.
+        if let Some(own) = chain.iter().find(|s| s.numbering.is_some()) {
+            if own.numbering.as_ref().is_some_and(|(n, _)| n == num) {
+                first.left = own.indents.0.unwrap_or(first.left);
+                first.hanging = own.indents.1.unwrap_or(first.hanging);
+            }
+        }
+        let contextual = chain.iter().find_map(|s| s.contextual) == Some(true);
+        let (_, par) = self.style(style);
+        let spacing = if contextual {
+            0.0
+        } else {
+            par.between(adds_spaces)
+        };
+        Some(List {
+            levels,
+            spacing: Some(spacing),
+        })
+    }
+
+    fn sections(&mut self, body: Node, rels: &Rels, even_pages: bool) -> Vec<Section> {
         let properties: Vec<Node> = body
             .descendants()
             .filter(|n| {
@@ -570,10 +663,12 @@ impl Reader<'_> {
             let first = on(child(*node, "titlePg"))
                 .unwrap_or(false)
                 .then(|| parts.get("first").cloned().unwrap_or_default());
+            let even = even_pages.then(|| parts.get("even").cloned().unwrap_or_default());
             // The next sections get copies of these blocks.
             let copied = [
                 Some((&header, &footer)),
                 first.as_ref().map(|(h, f)| (h, f)),
+                even.as_ref().map(|(h, f)| (h, f)),
             ];
             let copied = copied.into_iter().flatten();
             if !(self.package).count(copied.map(|(h, f)| weight(h) + weight(f)).sum()) {
@@ -584,6 +679,7 @@ impl Reader<'_> {
                 header,
                 footer,
                 first,
+                even,
                 valign: valign(child(*node, "vAlign").and_then(|n| attr(n, "val"))),
                 blocks: Vec::new(),
             });
@@ -709,6 +805,14 @@ impl Reader<'_> {
         let (text, mut style) = self.style(&id);
         style.merge(&par_style(properties));
         self.package.count(style.tabs.len());
+        if self.in_body && self.role(&id) == Role::Text {
+            let list = properties.and_then(list_of);
+            let list = list.or_else(|| self.chain(&id).iter().find_map(|s| s.numbering.clone()));
+            // A paragraph leaves the list of its style with the number 0.
+            if let Some((num, _)) = list.filter(|(num, _)| num != "0") {
+                self.lists.count((num, id.clone()), 1);
+            }
+        }
         let mut mark = text.clone();
         mark.merge(&self.text_style(properties.and_then(|p| child(p, "rPr"))));
         let mut line = Inline {
@@ -854,6 +958,7 @@ impl Reader<'_> {
         for content in graphic.children().filter(Node::is_element) {
             self.shapes(content, rels, (0.0, 0.0, width, height), &mut shapes);
         }
+        describe(&mut shapes, alt_of(child(holder, "docPr")));
         if holder.has_tag_name_local("inline") {
             for shape in shapes {
                 line.push_shape(shape);
@@ -937,6 +1042,7 @@ impl Reader<'_> {
                     crop: crop.unwrap_or_default(),
                     flip: (mirrored("flipH"), mirrored("flipV")),
                     fade: 1.0 - number(alpha).unwrap_or(100_000.0) / 100_000.0,
+                    alt: alt_of(path(node, &["nvPicPr", "cNvPr"])),
                 };
                 let mut placed = Placed::new(Shape::Image(image), x, y, width, height);
                 placed.rotation = rotation(path(node, &["spPr", "xfrm"]));
@@ -1149,7 +1255,10 @@ impl Reader<'_> {
             let Some(file) = self.images.add(self.package, target) else {
                 continue;
             };
-            let image = Placed::new(whole_image(file, width, height), 0.0, 0.0, width, height);
+            let shape_of = whole_image(file, width, height);
+            let mut image = Placed::new(shape_of, 0.0, 0.0, width, height);
+            let alt = description(attr(shape, "alt"));
+            describe(std::slice::from_mut(&mut image), alt);
             if css.get("position") != Some(&"absolute") {
                 line.push_shape(image);
                 continue;

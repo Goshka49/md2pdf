@@ -1,6 +1,7 @@
 //! What the readers find in an office document, and `write` turns into a
 //! template.
 
+use super::lists::List;
 use super::package::{MAX_COLUMNS, MAX_TABS};
 
 /// Lengths are in points.
@@ -85,6 +86,16 @@ pub struct ParStyle {
 }
 
 impl ParStyle {
+    /// Space between two paragraphs with this look.
+    pub(super) fn between(&self, adds_spaces: bool) -> f64 {
+        let (above, below) = (self.above.unwrap_or(0.0), self.below.unwrap_or(0.0));
+        if adds_spaces {
+            above + below
+        } else {
+            above.max(below)
+        }
+    }
+
     pub(super) fn merge(&mut self, over: &ParStyle) {
         fn set<T: Clone>(to: &mut Option<T>, from: &Option<T>) {
             if from.is_some() {
@@ -190,6 +201,8 @@ pub struct Image {
     pub flip: (bool, bool),
     /// From 0 to 1 (invisible).
     pub fade: f64,
+    /// Text that describes the image to those who cannot see it.
+    pub alt: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -280,6 +293,9 @@ impl Placed {
     }
 }
 
+/// Header and footer.
+pub type Bands = (Vec<Block>, Vec<Block>);
+
 /// Part of the document with its own page settings.
 #[derive(Debug, Clone, Default)]
 pub struct Section {
@@ -288,7 +304,9 @@ pub struct Section {
     pub header: Vec<Block>,
     pub footer: Vec<Block>,
     /// Header and footer of the first page, when they differ.
-    pub first: Option<(Vec<Block>, Vec<Block>)>,
+    pub first: Option<Bands>,
+    /// Header and footer of the even pages, when they differ.
+    pub even: Option<Bands>,
     /// `top`, `horizon` or `bottom`.
     pub valign: &'static str,
 }
@@ -324,6 +342,8 @@ pub struct Model {
     pub title_style: Option<Heading>,
     /// Typst numbering pattern of the headings.
     pub numbering: Option<String>,
+    /// Bullets, then numbers of the lists.
+    pub lists: [Option<List>; 2],
     pub table: TableStyle,
     pub sections: Vec<Section>,
     pub watermark: Option<String>,

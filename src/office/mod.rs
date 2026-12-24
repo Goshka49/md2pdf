@@ -6,8 +6,10 @@
 mod docx;
 mod fields;
 mod images;
+mod lists;
 mod metafile;
 mod model;
+mod numbering;
 mod odt;
 mod package;
 mod read;

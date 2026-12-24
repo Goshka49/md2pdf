@@ -7,13 +7,15 @@ use roxmltree::{Document, Node};
 
 use super::fields::{property, KNOWN};
 use super::images::Images;
+use super::lists::{bullet, number as list_number, Choice, Level, List, Mark, MAX_LEVELS};
 use super::model::{
     height, plain, Align, Block, Cell, Fill, Heading, Line, Model, Page, Par, ParStyle, Placed,
     Point, Role, Run, Section, Segment, Shape, Stroke, Table, TableStyle, TextStyle,
 };
 use super::package::{Package, MAX_COLUMNS, MAX_STOPS, MAX_TABS};
 use super::read::{
-    align, chain, has_look, is_drawn, known_shape, line, table_look, valign, whole_image, Inline,
+    align, chain, describe, description, has_look, is_drawn, known_shape, line, table_look, valign,
+    whole_image, Inline,
 };
 use super::xml::{attr, child, find, font_name, font_size, hex, language, length, number, path};
 
@@ -46,6 +48,8 @@ struct Style {
     scale: Option<f64>,
     par: ParStyle,
     break_after: bool,
+    /// No space between paragraphs of this style.
+    contextual: Option<bool>,
     /// Properties of tables, cells, columns and drawings.
     props: Props,
     master: Option<String>,
@@ -74,6 +78,9 @@ struct Reader<'p, 'd, 'i> {
     layouts: HashMap<String, Layout>,
     masters: HashMap<String, Node<'d, 'i>>,
     gradients: HashMap<String, Fill>,
+    list_styles: HashMap<(Scope, String), Node<'d, 'i>>,
+    /// Lists of the body, each with the style of its paragraphs.
+    lists: Choice<(String, String)>,
     fill_images: HashMap<String, String>,
     watermark: Option<String>,
     /// First table of the body: its look is the one of the template.
@@ -115,6 +122,8 @@ pub fn read(package: &mut Package) -> Result<Model> {
         layouts: HashMap::new(),
         masters: HashMap::new(),
         gradients: HashMap::new(),
+        list_styles: HashMap::new(),
+        lists: Choice::default(),
         fill_images: HashMap::new(),
         watermark: None,
         table: None,
@@ -174,6 +183,7 @@ pub fn read(package: &mut Package) -> Result<Model> {
         model.title_style = Some(Heading { text, par });
     }
     model.numbering = reader.heading_numbering(&styles);
+    model.lists = reader.lists(model.adds_spaces);
     model.table = reader.table.take().unwrap_or_default();
     model.sections = std::mem::take(&mut reader.sections);
     model.watermark = reader.watermark.take();
@@ -205,6 +215,21 @@ fn read_properties(package: &mut Package, model: &mut Model) {
         is(*n, "user-defined")
             && attr(*n, "name").and_then(property).as_deref() == Some("organization")
     }));
+}
+
+/// Description of a drawing.
+fn alt_of(node: Node) -> Option<String> {
+    let text = |name: &str| description(child(node, name)?.text());
+    text("desc").or_else(|| text("title"))
+}
+
+/// Where a style is defined. `automatic` is the place of the automatic ones.
+fn scope_of(node: Node, automatic: Scope) -> Scope {
+    if node.ancestors().any(|n| is(n, "automatic-styles")) {
+        automatic
+    } else {
+        Scope::Common
+    }
 }
 
 /// `0.5pt solid #000000`.
@@ -375,7 +400,7 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
         }
     }
 
-    fn read_styles(&mut self, doc: &Document, automatic: Scope) {
+    fn read_styles(&mut self, doc: &'d Document<'i>, automatic: Scope) {
         for node in doc.descendants().filter(Node::is_element) {
             match node.tag_name().name() {
                 "style" | "default-style" => {
@@ -386,11 +411,7 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
                         attr(node, "name").unwrap_or("")
                     };
                     let family = attr(node, "family").unwrap_or("");
-                    let scope = if node.ancestors().any(|n| is(n, "automatic-styles")) {
-                        automatic
-                    } else {
-                        Scope::Common
-                    };
+                    let scope = scope_of(node, automatic);
                     let text = child(node, "text-properties");
                     let par = child(node, "paragraph-properties");
                     let mut all = Props::new();
@@ -406,6 +427,9 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
                         text: self.text_style(text),
                         scale: text.and_then(|n| attr(n, "font-size")).and_then(percent),
                         par: par_style(par),
+                        contextual: par
+                            .and_then(|n| attr(n, "contextual-spacing"))
+                            .map(|v| v == "true"),
                         break_after: par.and_then(|n| attr(n, "break-after")) == Some("page"),
                         props: all,
                         master: own("master-page-name").map(str::to_string),
@@ -414,6 +438,12 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
                     };
                     self.styles
                         .insert((scope, family.to_string(), name.to_string()), style);
+                }
+                "list-style" => {
+                    if let Some(name) = attr(node, "name") {
+                        let key = (scope_of(node, automatic), name.to_string());
+                        self.list_styles.insert(key, node);
+                    }
                 }
                 "gradient" => {
                     if let Some((name, fill)) = gradient(node) {
@@ -550,6 +580,129 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
         Some(format!("{prefix}{numbers}{suffix}"))
     }
 
+    /// Bullets and numbers of the usual list styles, or else of the lists of
+    /// the body.
+    fn lists(&self, adds_spaces: bool) -> [Option<List>; 2] {
+        let styled = |names: [&str; 2]| {
+            names.iter().find_map(|name| {
+                let list = self.style_list(name)?;
+                self.list(&list, name, adds_spaces)
+            })
+        };
+        let bullets = styled(["List_20_Bullet", "List_20_1"]);
+        let numbers = styled(["List_20_Number", "Numbering_20_1"]);
+        self.lists.finish([bullets, numbers], |(list, style)| {
+            self.list(list, style, adds_spaces)
+        })
+    }
+
+    /// List that a paragraph style gives.
+    fn style_list(&self, style: &str) -> Option<String> {
+        self.chain("paragraph", style)
+            .iter()
+            .find_map(|s| s.list.clone())
+    }
+
+    fn list(&self, name: &str, style: &str, adds_spaces: bool) -> Option<List> {
+        let get = |scope| self.list_styles.get(&(scope, name.to_string()));
+        let node = get(Scope::Content).or_else(|| get(Scope::Common))?;
+        let levels: Vec<Level> = (0..MAX_LEVELS)
+            .map_while(|level| self.level(*node, level))
+            .collect();
+        if levels.is_empty() {
+            return None;
+        }
+        let contextual = self
+            .chain("paragraph", style)
+            .iter()
+            .find_map(|s| s.contextual);
+        let (_, par) = self.style("paragraph", style);
+        let spacing = match contextual {
+            Some(true) => 0.0,
+            _ => par.between(adds_spaces),
+        };
+        Some(List {
+            levels,
+            spacing: Some(spacing),
+        })
+    }
+
+    /// Level of a list style, from 0. `None` when it shows nothing.
+    fn level(&self, list: Node, level: usize) -> Option<Level> {
+        let find = |level: usize| {
+            let number = (level + 1).to_string();
+            let mut levels = list.children();
+            levels.find(|n| attr(*n, "level") == Some(number.as_str()))
+        };
+        let node = find(level)?;
+        let mut text = match attr(node, "style-name") {
+            Some(name) => self.style("text", name).0,
+            None => TextStyle::default(),
+        };
+        text.merge(&self.text_style(child(node, "text-properties")));
+        let counter = |level: usize| {
+            let format = find(level).and_then(|n| attr(n, "num-format"));
+            ["1", "a", "A", "i", "I"]
+                .into_iter()
+                .find(|known| format == Some(known))
+                .unwrap_or("1")
+        };
+        let mark = match node.tag_name().name() {
+            // An image: the usual bullet replaces it.
+            "list-level-style-image" => Mark::Bullet("•".to_string()),
+            "list-level-style-bullet" => {
+                Mark::Bullet(bullet(attr(node, "bullet-char")?, text.font.as_deref()))
+            }
+            _ => {
+                attr(node, "num-format").filter(|f| !f.is_empty())?;
+                let shown = number(attr(node, "display-levels")).unwrap_or(1.0) as usize;
+                let first = (level + 1).saturating_sub(shown.max(1));
+                let numbers: Vec<String> = (first..=level).map(|i| format!("%{}", i + 1)).collect();
+                let part = |key| attr(node, key).unwrap_or("");
+                let (prefix, suffix) = (part("num-prefix"), part("num-suffix"));
+                let shown = format!("{prefix}{}{suffix}", numbers.join("."));
+                list_number(&shown, level, counter)
+            }
+        };
+        if mark == Mark::Bullet(String::new()) {
+            return None;
+        }
+        let place = child(node, "list-level-properties");
+        let get = |node: Option<Node>, key: &str| node.and_then(|n| attr(n, key)).and_then(length);
+        let label = place.and_then(|n| child(n, "list-level-label-alignment"));
+        let (left, hanging) = match label {
+            Some(_) => (
+                get(label, "margin-left").unwrap_or(0.0),
+                -get(label, "text-indent").unwrap_or(0.0),
+            ),
+            None => {
+                let hanging = get(place, "min-label-width").unwrap_or(0.0);
+                let before = get(place, "space-before").unwrap_or(0.0);
+                (before + hanging, hanging)
+            }
+        };
+        Some(Level {
+            mark,
+            text,
+            left,
+            hanging,
+        })
+    }
+
+    /// Counts the items of a list of the body, with those of the lists inside.
+    fn count_list(&mut self, node: Node) {
+        let first = node.descendants().find(|n| is(*n, "p") || is(*n, "h"));
+        let Some(first) = first.filter(|n| is(*n, "p")) else {
+            return;
+        };
+        let style = attr(first, "style-name").unwrap_or("Standard").to_string();
+        let own = attr(node, "style-name").map(str::to_string);
+        if let Some(list) = own.or_else(|| self.style_list(&style)) {
+            let items = node.descendants().filter(|n| is(*n, "list-item")).count();
+            self.lists.count((list, style), items);
+        }
+    }
+
     /// Starts a section that uses a master page.
     fn open_section(&mut self, master: &str) {
         let mut section = Section {
@@ -610,11 +763,20 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
             read = bands(self, &page, "");
         }
         let first = bands(self, &page, "-first");
+        let left = bands(self, &page, "-left");
         (self.scope, self.in_body) = (scope, in_body);
         let [header, footer] = read.map(Option::unwrap_or_default);
         section.first = first.iter().any(Option::is_some).then(|| {
             let [header, footer] = first.map(Option::unwrap_or_default);
             (header, footer)
+        });
+        section.even = left.iter().any(Option::is_some).then(|| {
+            // One of them can be the same on all the pages.
+            let [own_header, own_footer] = left;
+            (
+                own_header.unwrap_or_else(|| header.clone()),
+                own_footer.unwrap_or_else(|| footer.clone()),
+            )
         });
         section.header = header;
         section.footer = footer;
@@ -641,8 +803,11 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
             ))));
         }
         section.header.splice(0..0, back.clone());
-        if let Some((header, _)) = &mut section.first {
-            header.splice(0..0, back);
+        for (header, _) in [&mut section.first, &mut section.even]
+            .into_iter()
+            .flatten()
+        {
+            header.splice(0..0, back.clone());
         }
         self.page = page.clone();
         section.page = page;
@@ -658,6 +823,9 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
             node.tag_name().name(),
             "section" | "list" | "list-item" | "list-header" | "numbered-paragraph"
         ) {
+            if is(node, "list") && !node.parent().is_some_and(|n| is(n, "list-item")) {
+                self.count_list(node);
+            }
             for n in node.children().filter(Node::is_element) {
                 self.body(n);
             }
@@ -919,6 +1087,7 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
         let shape_text = self.shape_text.take();
         self.shapes(node, &mut shapes);
         self.shape_text = shape_text;
+        describe(&mut shapes, alt_of(node));
         if attr(node, "name").is_some_and(|n| n.contains("PowerPlusWaterMarkObject")) {
             let text: String = shapes.iter().map(|s| plain(&s.text)).collect();
             if !text.trim().is_empty() {
@@ -1077,6 +1246,7 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
             _ => return,
         };
         let mut placed = Placed::new(shape, x, y, width, height);
+        describe(std::slice::from_mut(&mut placed), alt_of(node));
         placed.rotation = rotation;
         placed.inset = padding(&style);
         placed.valign = valign(get("textarea-vertical-align"));

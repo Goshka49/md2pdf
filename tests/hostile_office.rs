@@ -92,6 +92,10 @@ fn refused(dir: &Path, model: &Path, expected: &str) {
 
 /// Text of a small document rendered with the template.
 fn render(dir: &Path) -> String {
+    render_text(dir, "# Plan\n\n## A\n\nText.\n")
+}
+
+fn render_text(dir: &Path, body: &str) -> String {
     fn walk(frame: &typst::layout::Frame, out: &mut String) {
         for (_, item) in frame.items() {
             match item {
@@ -102,11 +106,7 @@ fn render(dir: &Path) -> String {
         }
     }
     let input = dir.join("doc.md");
-    std::fs::write(
-        &input,
-        "---\ntemplate: ./brand\n---\n# Plan\n\n## A\n\nText.\n",
-    )
-    .unwrap();
+    std::fs::write(&input, format!("---\ntemplate: ./brand\n---\n{body}")).unwrap();
     let doc = prepare(&Args::parse_from(["md2pdf".as_ref(), input.as_os_str()])).unwrap();
     let pdf = md2pdf::compile::compile_doc(&doc.source, &doc.access, &doc.template);
     let mut text = String::new();
@@ -415,4 +415,136 @@ fn damaged_drawings_still_give_a_valid_template() {
     let model = word(dir.path(), &format!("{BODY}{PAGE_BREAK}{last}"));
     try_import(dir.path(), &model).unwrap();
     assert!(render(dir.path()).contains("Shape"));
+}
+
+fn numbered(dir: &Path, body: &str, styles: &str, numbering: &str) -> PathBuf {
+    let numbering = format!("<w:numbering {W}>{numbering}</w:numbering>");
+    let link = "<Relationship Id=\"n\" Type=\"x/numbering\" Target=\"numbering.xml\"/>";
+    let parts: [(&str, &[u8]); 1] = [("word/numbering.xml", numbering.as_bytes())];
+    word_with(dir, &format!("{BODY}{body}"), styles, link, &parts)
+}
+
+const ITEM: &str =
+    "<w:p><w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr></w:pPr>\
+     <w:r><w:t>Item</w:t></w:r></w:p>";
+
+/// A document with lists rendered with the template.
+fn render_lists(dir: &Path) -> String {
+    render_text(dir, "- one\n  - two\n\n1. a\n   1. b\n")
+}
+
+#[test]
+fn lists_that_lead_to_themselves_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let styles = "<w:style w:type=\"numbering\" w:styleId=\"A\"><w:name w:val=\"List Bullet\"/>\
+         <w:basedOn w:val=\"A\"/><w:pPr><w:numPr><w:numId w:val=\"1\"/></w:numPr></w:pPr></w:style>";
+    let numbering =
+        "<w:abstractNum w:abstractNumId=\"0\"><w:numStyleLink w:val=\"A\"/></w:abstractNum>\
+         <w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>";
+    let model = numbered(dir.path(), ITEM, styles, numbering);
+    let folder = try_import(dir.path(), &model).unwrap();
+    assert!(!read(&folder, "template.yaml").contains("lists:"));
+    render_lists(dir.path());
+}
+
+/// Bullets and numbers of the model are never Typst or YAML code.
+#[test]
+fn odd_marks_of_lists_stay_texts() {
+    let evil = "&quot;]&#10;evil: true&#8232;#{panic(1)}\\";
+    let level = |at: usize, format: &str, text: &str| {
+        format!(
+            "<w:lvl w:ilvl=\"{at}\"><w:numFmt w:val=\"{format}\"/><w:lvlText w:val=\"{text}\"/>\
+             <w:pPr><w:ind w:left=\"1e300\" w:hanging=\"NaN\"/></w:pPr>\
+             <w:rPr><w:color w:val=\"&quot;)#p\"/></w:rPr></w:lvl>"
+        )
+    };
+    let list = |levels: &str| {
+        format!(
+            "<w:abstractNum w:abstractNumId=\"0\">{levels}</w:abstractNum>\
+             <w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>"
+        )
+    };
+    for levels in [
+        level(0, "bullet", evil) + &level(1, "bullet", "\\&quot;, #x"),
+        level(0, "decimal", &format!("%1{evil}")) + &level(1, "decimal", "%1&quot;\\%2"),
+        level(0, "decimal", &"%1".repeat(100_000)),
+        level(0, "bullet", &"x".repeat(1_000_000)),
+        level(0, "&quot;", "%9%8%7"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let model = numbered(dir.path(), ITEM, "", &list(&levels));
+        let folder = try_import(dir.path(), &model).unwrap();
+        let settings = read(&folder, "template.yaml");
+        assert!(!settings.contains("\nevil"), "{settings}");
+        assert!(settings.len() < 5000, "{}", settings.len());
+        render_lists(dir.path());
+    }
+}
+
+#[test]
+fn many_lists_are_read_in_a_short_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let count = 20_000;
+    let numbering: String = (0..count)
+        .map(|i| {
+            format!(
+                "<w:abstractNum w:abstractNumId=\"{i}\"/><w:num w:numId=\"{i}\">\
+                 <w:abstractNumId w:val=\"{i}\"/></w:num>"
+            )
+        })
+        .collect();
+    let body: String = (1..count)
+        .map(|i| ITEM.replace("numId w:val=\"1\"", &format!("numId w:val=\"{i}\"")))
+        .collect();
+    let model = numbered(dir.path(), &body, "", &numbering);
+    let start = std::time::Instant::now();
+    try_import(dir.path(), &model).unwrap();
+    assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
+}
+
+#[test]
+fn damaged_libreoffice_lists_are_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let styles = "<text:list-style style:name=\"B\"><text:list-level-style-bullet text:level=\"1\" \
+         text:bullet-char=\"&quot;&#10;evil: true\"><style:list-level-properties \
+         text:space-before=\"infcm\" text:min-label-width=\"-9e11cm\"/></text:list-level-style-bullet>\
+         <text:list-level-style-number text:level=\"2\" style:num-format=\"1\" \
+         text:display-levels=\"4000000000\" style:num-prefix=\"&quot;]\"/></text:list-style>\
+         <text:list-style style:name=\"N\"><text:list-level-style-number text:level=\"1\" \
+         style:num-format=\"1\" text:display-levels=\"-5\" style:num-suffix=\"&quot;&#10;evil: 1\"/>\
+         </text:list-style>";
+    let nested = nested(
+        40,
+        "<text:list text:style-name=\"B\"><text:list-item>",
+        "<text:p>a</text:p>",
+        "</text:list-item></text:list>",
+    );
+    let body = format!(
+        "<text:h text:outline-level=\"1\">A</text:h>{nested}<text:list text:style-name=\"N\">\
+         <text:list-item><text:p>b</text:p></text:list-item></text:list><text:list/>\
+         <text:list text:style-name=\"missing\"><text:list-item><text:p/></text:list-item></text:list>"
+    );
+    let model = libre(dir.path(), styles, &body, &[]);
+    let folder = try_import(dir.path(), &model).unwrap();
+    let settings = read(&folder, "template.yaml");
+    assert!(!settings.contains("\nevil"), "{settings}");
+    render_lists(dir.path());
+}
+
+#[test]
+fn descriptions_of_images_stay_texts() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"9\" height=\"9\"/>";
+    let last = format!(
+        "<text:p>End<draw:frame text:anchor-type=\"as-char\" svg:width=\"1cm\" svg:height=\"1cm\">\
+         <draw:image xlink:href=\"Pictures/a.svg\"/><svg:desc>{EVIL} {}</svg:desc></draw:frame></text:p>",
+        "long ".repeat(100_000)
+    );
+    let body = format!("<text:h text:outline-level=\"1\">A</text:h><text:soft-page-break/>{last}");
+    let model = libre(dir.path(), "", &body, &[("Pictures/a.svg", image)]);
+    let folder = try_import(dir.path(), &model).unwrap();
+    let page = read(&folder, "last-page.typ");
+    assert!(page.contains("alt: \"#panic(1)"), "{page}");
+    assert!(page.len() < 5000);
+    assert!(render(dir.path()).contains("End"));
 }

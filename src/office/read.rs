@@ -3,6 +3,7 @@
 use super::model::{
     Align, Block, Image, Par, Placed, Point, Run, Segment, Shape, Stroke, Table, TableStyle,
 };
+use super::xml::clean;
 
 /// Paragraph being read. A page break splits it.
 #[derive(Default)]
@@ -82,7 +83,32 @@ pub fn whole_image(file: String, width: f64, height: f64) -> Shape {
         crop: [0.0; 4],
         flip: (false, false),
         fade: 0.0,
+        alt: None,
     })
+}
+
+/// Longest description of an image, in characters.
+const MAX_ALT: usize = 1000;
+
+/// Description of an image, on one line.
+pub fn description(text: Option<&str>) -> Option<String> {
+    let text: String = clean(text?).trim().chars().take(MAX_ALT).collect();
+    (!text.is_empty()).then_some(text)
+}
+
+/// Gives the description of a drawing to its first image, unless one of them
+/// has its own.
+pub fn describe(shapes: &mut [Placed], alt: Option<String>) {
+    let images = shapes.iter_mut().filter_map(|s| match &mut s.shape {
+        Shape::Image(image) => Some(image),
+        _ => None,
+    });
+    let images: Vec<&mut Image> = images.collect();
+    if images.iter().all(|image| image.alt.is_none()) {
+        if let Some(first) = images.into_iter().next() {
+            first.alt = alt;
+        }
+    }
 }
 
 /// Whether a shape shows something.
