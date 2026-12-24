@@ -47,6 +47,14 @@ const EMBEDDED: &[(&str, Files)] = &[
                 include_bytes!("../templates/report/template.typ"),
             ),
             (
+                "common.typ",
+                include_bytes!("../templates/report/common.typ"),
+            ),
+            (
+                "elements.typ",
+                include_bytes!("../templates/report/elements.typ"),
+            ),
+            (
                 "office.typ",
                 include_bytes!("../templates/report/office.typ"),
             ),
@@ -188,14 +196,20 @@ impl Template {
         self.name == "default" && self.dir.is_none()
     }
 
+    /// Whether it brings its own Typst code, unlike the built-in templates and
+    /// those made of settings.
+    pub fn has_code(&self) -> bool {
+        matches!(&self.dir, Some(dir) if dir.join("template.typ").is_file())
+    }
+
     /// Typst path of the main file. A template without code uses the one from
     /// `report`.
     pub fn entry(&self) -> String {
-        let has_code = match &self.dir {
-            Some(dir) => dir.join("template.typ").is_file(),
-            None => true,
+        let name = if self.has_code() || self.dir.is_none() {
+            &self.name
+        } else {
+            "report"
         };
-        let name = if has_code { &self.name } else { "report" };
         format!("/{VIRTUAL_DIR}/{name}/template.typ")
     }
 

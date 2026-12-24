@@ -2,9 +2,10 @@
 
 use crate::access::Access;
 use crate::convert::{self, convert, convert_with, ConvertOptions};
-use crate::escape::escape_string;
+use crate::escape::{escape_string, escape_text};
 use crate::meta::{self, Metadata, Value};
 use crate::pages::{self, Origin, Place};
+use crate::settings::{self, Source};
 use crate::template::{self, Template};
 use crate::{choices, compile, layout, storage, Args};
 
@@ -72,10 +73,6 @@ const PRELUDE: &str = r#"#set smartquote(enabled: false)
   }
   table(..options, columns: widths, ..children)
 })
-// Parts of the Markdown that Typst has no element for.
-#let md2pdf-alert(kind, body) = block(stroke: (left: 3pt), inset: (left: 10pt, y: 4pt), width: 100%)[*#kind*\ #body]
-#let md2pdf-details(summary, body) = block[*#summary*\ #body]
-#let md2pdf-kbd(body) = box(stroke: 0.5pt, inset: (x: 3pt), outset: (y: 3pt), radius: 2pt, body)
 #show raw: it => {
   show regex("[^\s\u{200b}]{50,}"): word => word.text.clusters().join("\u{200b}")
   it
@@ -84,12 +81,15 @@ const PRELUDE: &str = r#"#set smartquote(enabled: false)
 
 /// Assembles the full Typst source.
 ///
-/// `style` replaces the default style. With another template, which brings its
+/// `head` holds the Typst code that comes before the template: the properties
+/// of the PDF, and what the converted Markdown calls. `style` replaces the
+/// default style. With another template, which brings its
 /// own layout, it is applied afterwards to adjust it.
 pub fn assemble(
     template: &Template,
     style: Option<&str>,
     lang: &str,
+    head: &str,
     meta: &str,
     body: &str,
 ) -> String {
@@ -97,7 +97,7 @@ pub fn assemble(
         "#import \"{}\": template\n#show: template.with({meta})",
         template.entry()
     );
-    let head = if template.is_default() {
+    let layout = if template.is_default() {
         format!("{}\n\n{apply}", style.unwrap_or(DEFAULT_STYLE))
     } else {
         format!("{apply}\n\n{}", style.unwrap_or(""))
@@ -111,7 +111,53 @@ pub fn assemble(
         ),
         None => format!("#set text(lang: \"{}\")\n", escape_string(lang)),
     };
-    format!("{PRELUDE}{set_lang}{head}\n\n{body}\n")
+    format!("{PRELUDE}{set_lang}{head}{layout}\n\n{body}\n")
+}
+
+/// Title and author of the PDF. They are set here, and not only by the template,
+/// so that they are there with any of them and for a title that stays in the
+/// text (`heading`).
+fn properties(meta: &Metadata, heading: Option<&str>) -> String {
+    let line = |text: &str| {
+        // A text over several lines is Markdown.
+        let text = match text.trim() {
+            text if text.contains('\n') => convert::plain_text(text),
+            text => text.to_string(),
+        };
+        let words: Vec<&str> = text.split_whitespace().collect();
+        escape_string(&words.join(" "))
+    };
+    let mut out = String::new();
+    if let Some(title) = meta.text("title").or(heading) {
+        out.push_str(&format!("#set document(title: \"{}\")\n", line(title)));
+    }
+    let authors = match meta.get("author") {
+        Some(Value::List(authors)) => authors.as_slice(),
+        Some(author) => std::slice::from_ref(author),
+        None => &[],
+    };
+    let authors: String = authors
+        .iter()
+        .filter_map(|author| match author {
+            Value::Text(name) => Some(format!("\"{}\", ", line(name))),
+            _ => None,
+        })
+        .collect();
+    if !authors.is_empty() {
+        out.push_str(&format!("#set document(author: ({authors}))\n"));
+    }
+    out
+}
+
+/// Functions that draw the parts of the Markdown that Typst has no element for,
+/// with their settings. They come before the template, whose settings can hold
+/// Markdown too.
+fn elements(meta: &Metadata) -> String {
+    let look = settings::elements(meta).to_typst(&mut |text| escape_text(text));
+    format!(
+        "#import \"/@templates/report/elements.typ\": elements\n\
+         #let (alert: md2pdf-alert, details: md2pdf-details, kbd: md2pdf-kbd) = elements({look})\n"
+    )
 }
 
 /// Name of the settings file shared by a folder of documents.
@@ -242,6 +288,26 @@ pub fn build(args: &Args, input: &Input) -> Result<Document> {
             ));
         }
     }
+    // Kept as written, to tell where a wrong value is.
+    let has_template = |settings: &Metadata| settings.text("template").is_some();
+    let mut sources = vec![
+        Source {
+            place: "the header of the document".to_string(),
+            own: true,
+            settings: meta.clone(),
+        },
+        Source {
+            place: config_dir.join(CONFIG_FILE).display().to_string(),
+            // Shared settings can be meant for another template.
+            own: args.template.is_none() && !has_template(&meta),
+            settings: config.clone(),
+        },
+        Source {
+            place: user_dir.join(CONFIG_FILE).display().to_string(),
+            own: false,
+            settings: user_config.clone(),
+        },
+    ];
     let open = |folder: &Path| {
         let mut access = Access::new(folder);
         allowed.iter().for_each(|f| access.allow_folder(f));
@@ -292,6 +358,11 @@ pub fn build(args: &Args, input: &Input) -> Result<Document> {
     meta.add_defaults(config);
     meta.add_defaults(user_config);
     let (mut settings, template_dir) = template.settings()?;
+    sources.push(Source {
+        place: template_dir.join(template::SETTINGS).display().to_string(),
+        own: false,
+        settings: settings.clone(),
+    });
     let origin = open(&template_dir);
     let place = Place {
         dir: template_dir,
@@ -316,6 +387,7 @@ pub fn build(args: &Args, input: &Input) -> Result<Document> {
         None => detect_language(markdown).to_string(),
     };
     meta.set("lang", Value::Text(lang.clone()));
+    settings::check(&sources, &meta, &template, &access, &mut meta_warnings)?;
     let style = match &args.style {
         Some(path) => Some(
             std::fs::read_to_string(path)
@@ -325,10 +397,13 @@ pub fn build(args: &Args, input: &Input) -> Result<Document> {
     };
 
     let title = meta.text("title").map(str::to_string);
+    // The default template leaves the title in the text, unless something is
+    // asked about it: a title is not numbered as the sections are.
+    let is_set = |key| !settings::is_false(meta.get(key)) && meta.get(key).is_some();
+    let takes_title = title.is_some() || is_set("numbering") || is_set("title-style");
     let opts = ConvertOptions {
-        auto_landscape: meta.get("auto-landscape") != Some(&Value::Bool(false)),
-        // Without metadata, the default template leaves the title in place.
-        extract_title: title.is_some() || !template.is_default(),
+        auto_landscape: !settings::is_false(meta.get("auto-landscape")),
+        extract_title: takes_title || !template.is_default(),
         title,
         base_dir: base_dir.clone(),
         absolute_images: false,
@@ -339,6 +414,8 @@ pub fn build(args: &Args, input: &Input) -> Result<Document> {
     if let (Some(title), None) = (&result.title, meta.get("title")) {
         meta.set("title", Value::Text(title.clone()));
     }
+    let title = result.heading.as_deref();
+    let head = properties(&meta, title) + &elements(&meta);
     let texts = ConvertOptions {
         base_dir: opts.base_dir.clone(),
         access: opts.access.clone(),
@@ -352,7 +429,7 @@ pub fn build(args: &Args, input: &Input) -> Result<Document> {
         &mut meta_warnings,
     )?;
     let meta = meta_to_typst(&meta, &texts, &mut meta_warnings);
-    let build = |body: &str| assemble(&template, style.as_deref(), &lang, &meta, body);
+    let build = |body: &str| assemble(&template, style.as_deref(), &lang, &head, &meta, body);
 
     if !result.probes.is_empty() {
         let probed = format!("{}{}", result.body, layout::probe_markup(&result.probes));
@@ -436,10 +513,10 @@ mod tests {
 
     #[test]
     fn style_replaces_the_default_one_but_follows_a_template() {
-        let default = assemble(&Template::default(), Some("STYLE"), "en", "(:)", "BODY");
+        let default = assemble(&Template::default(), Some("STYLE"), "en", "", "(:)", "BODY");
         assert!(default.find("STYLE") < default.find("#import"));
         let report = Template::find("report", Path::new("."), None).unwrap();
-        let layered = assemble(&report, Some("STYLE"), "en", "(:)", "BODY");
+        let layered = assemble(&report, Some("STYLE"), "en", "", "(:)", "BODY");
         assert!(layered.find("#import") < layered.find("STYLE"));
         assert!(layered.ends_with("BODY\n"));
     }
@@ -469,7 +546,7 @@ mod tests {
 
     #[test]
     fn language_and_region_reach_typst() {
-        let source = assemble(&Template::default(), None, "pt-BR", "(:)", "");
+        let source = assemble(&Template::default(), None, "pt-BR", "", "(:)", "");
         assert!(source.contains("lang: \"pt\", region: \"BR\""));
     }
 }

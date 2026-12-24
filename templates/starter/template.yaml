@@ -8,11 +8,29 @@ color: "#1a365d"
 # font: Calibri            # installed font, or placed in a fonts/ subfolder
 # font-size: 11pt
 # justify: true
-# headings: { color: "#1a365d", underline: false }
+# text-color: "#222222"
+# line-spacing: 1.15
+# paragraph-spacing: 6pt
+# headings: { color: "#1a365d", underline: false, level-1: { size: 18pt, bold: true } }
+# table: { header-color: "#1a365d", header-text-color: "#ffffff", border: "#999999" }
 # numbering: true          # headings numbered 1, 1.1, 1.1.1
 # watermark: DRAFT
 # lang: en                 # detected from the text when not set
 sidebar: true              # colored band on the left
+
+# Alerts of the Markdown: `> [!NOTE]`, tip, important, warning and caution. The
+# note takes `color` when nothing else is set. `background`, `title` and `icon`
+# can be `false`. The first line below is for all of them.
+# alerts:
+#   icon: true
+#   note: { color: "#1f5fa8", background: "#eef4fb", title: Info }
+#   caution: { color: "#b3261e" }
+# Foldable blocks (<details>) and keys (<kbd>):
+# elements:
+#   details: { color: "#1a365d", background: "#fafafa", border: "#cccccc" }
+#   kbd: { color: "#222222", background: "#f8f8f8", border: false }
+# Fixed texts, translated when not set:
+# labels: { note: Information, warning: Beware }
 
 page:
   format: a4               # a4, a5, letter, legal...

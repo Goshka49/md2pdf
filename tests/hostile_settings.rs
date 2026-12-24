@@ -63,7 +63,7 @@ fn lengths_are_never_run_as_code() {
     ] {
         let err = convert(dir.path(), &settings).unwrap_err();
         assert!(
-            err.contains("invalid length: \"panic(read("),
+            err.contains("\"panic(read(") && err.contains("is not a length"),
             "{settings}: {err}"
         );
         assert!(!err.contains(SECRET), "{settings}: {err}");
@@ -87,7 +87,7 @@ fn invalid_lengths_are_explained() {
     ] {
         let err = convert(dir.path(), &format!("font-size: '{value}'")).unwrap_err();
         let expected =
-            format!("invalid length: \"{value}\" (expected a value such as 11pt, 2.5cm or 50%)");
+            format!("font-size: \"{value}\" is not a length (expected a value such as 11pt");
         assert!(err.contains(&expected), "{value}: {err}");
     }
 }
@@ -108,6 +108,37 @@ fn usual_lengths_are_accepted() {
     let messages = convert(dir.path(), settings).unwrap();
     assert_eq!(messages.trim(), "");
     convert(dir.path(), "page: { margins: 2cm }").unwrap();
+}
+
+#[test]
+fn alerts_never_run_their_settings_as_code() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("secret.txt"), SECRET).unwrap();
+    // A text over several lines is not Markdown there: it is drawn as it is.
+    let title = r##""> [!NOTE]\n> #panic(read(\"secret.txt\"))\n\n\")]; #panic()""##;
+    for settings in [
+        format!("alerts:\n  note:\n    title: {title}"),
+        format!("labels:\n  note: {title}"),
+    ] {
+        convert(dir.path(), &settings).unwrap();
+    }
+    for settings in [
+        "alerts: { note: { color: '#panic()' } }",
+        "elements: { kbd: { border: 'red); panic(' } }",
+        "alerts: { note: [a] }",
+        "alerts: '#panic()'",
+    ] {
+        let err = convert(dir.path(), settings).unwrap_err();
+        assert!(err.contains("is not"), "{settings}: {err}");
+        assert!(!err.contains("Typst"), "{settings}: {err}");
+    }
+}
+
+#[test]
+fn long_values_are_cut_in_messages() {
+    let dir = tempfile::tempdir().unwrap();
+    let err = convert(dir.path(), &format!("color: {}", "é".repeat(5000))).unwrap_err();
+    assert!(err.len() < 500, "{err}");
 }
 
 #[test]

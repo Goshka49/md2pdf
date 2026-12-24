@@ -13,6 +13,7 @@ pub mod layout;
 pub mod meta;
 mod office;
 pub mod pages;
+mod settings;
 mod storage;
 pub mod template;
 
