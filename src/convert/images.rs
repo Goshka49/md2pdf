@@ -1,6 +1,7 @@
 //! Images: search, checks and markup.
 
 use super::*;
+use crate::watch;
 
 impl<'e> TypstWriter<'_, 'e> {
     pub(super) fn images(&mut self, images: Vec<(Image, usize)>) {
@@ -23,7 +24,7 @@ impl<'e> TypstWriter<'_, 'e> {
             let source = match found {
                 Ok(found) => found.source,
                 Err(problem) => {
-                    self.no_image("block", &image.dest, problem);
+                    self.no_image("block", &image, problem);
                     self.pending_sep = true;
                     continue;
                 }
@@ -64,7 +65,7 @@ impl<'e> TypstWriter<'_, 'e> {
         let source = match self.find_image(&mut image) {
             Ok(found) => found.source,
             Err(problem) => {
-                self.no_image("box", &image.dest, problem);
+                self.no_image("box", &image, problem);
                 return;
             }
         };
@@ -79,7 +80,7 @@ impl<'e> TypstWriter<'_, 'e> {
     }
 
     /// Image that Typst can read, or what is wrong with it.
-    pub(super) fn find_image(&mut self, image: &mut Image) -> Result<Found, &'static str> {
+    pub(super) fn find_image(&mut self, image: &mut Image) -> Result<Found, Problem> {
         if let Some(width) = image.bad_width.take() {
             self.warn(format!(
                 "image width ignored: {width} ({})",
@@ -87,7 +88,19 @@ impl<'e> TypstWriter<'_, 'e> {
             ));
         }
         if let Some(data) = strip_scheme(&image.dest, "data:") {
-            return data_image(data);
+            return Ok(data_image(data)?);
+        }
+        if ["https://", "http://"]
+            .iter()
+            .any(|scheme| strip_scheme(&image.dest, scheme).is_some())
+        {
+            let found = self.opts.remote.image(&image.dest, check_content);
+            return found
+                .map(|found| Found {
+                    source: format!("\"{}\"", escape_string(&found.path)),
+                    size: found.size,
+                })
+                .map_err(Problem::Remote);
         }
         let access = self.opts.access.with(&self.opts.base_dir);
         let (source, path) = self.image_path(&image.dest, &access)?;
@@ -108,7 +121,12 @@ impl<'e> TypstWriter<'_, 'e> {
         for candidate in [dest.to_string(), decode(dest)] {
             // `join` keeps an absolute path as is.
             let path = self.opts.base_dir.join(&candidate);
-            let full = match access.resolve(&path) {
+            let resolved = access.resolve(&path);
+            if resolved != Err(Refusal::Outside) {
+                // A missing image can appear later.
+                watch::note(&path);
+            }
+            let full = match resolved {
                 Ok(full) if full.is_file() => full,
                 Err(Refusal::Outside) => {
                     problem = OUTSIDE;
@@ -134,18 +152,46 @@ impl<'e> TypstWriter<'_, 'e> {
 
     /// Visible placeholder of an image that cannot be shown, in a `block` or a
     /// `box`.
-    pub(super) fn no_image(&mut self, element: &str, dest: &str, problem: &str) {
-        let dest = short_url(dest);
-        self.out.push_str(&format!(
-            "#{element}(stroke: 0.5pt, inset: 8pt)[⚠ {problem}: {}]",
-            escape_text(&dest)
-        ));
-        let hint = if problem == OUTSIDE {
-            " (to accept it, add --allow with its folder)"
-        } else {
-            ""
+    pub(super) fn no_image(&mut self, element: &str, image: &Image, problem: Problem) {
+        let dest = short_url(&image.dest);
+        let (shown, warning) = match problem {
+            Problem::Local(problem) => {
+                let hint = if problem == OUTSIDE {
+                    " (to accept it, add --allow with its folder)"
+                } else {
+                    ""
+                };
+                let text = format!("{problem}: {dest}");
+                (text.clone(), format!("{text}{hint}"))
+            }
+            // The reader of the PDF needs what the image says, and not what the
+            // network of its author answered.
+            Problem::Remote(reason) => {
+                let shown = match image.alt.trim() {
+                    "" => dest.to_string(),
+                    alt => alt.to_string(),
+                };
+                let warning = format!("remote image not downloaded: {dest} ({reason})");
+                (shown, warning)
+            }
         };
-        self.warn(format!("{problem}: {dest}{hint}"));
+        self.out.push_str(&format!(
+            "#{element}(stroke: 0.5pt, inset: 8pt)[⚠ {}]",
+            escape_text(&shown)
+        ));
+        self.warn(warning);
+    }
+}
+
+/// Why an image is not shown.
+pub(super) enum Problem {
+    Local(&'static str),
+    Remote(String),
+}
+
+impl From<&'static str> for Problem {
+    fn from(problem: &'static str) -> Self {
+        Self::Local(problem)
     }
 }
 
@@ -230,6 +276,8 @@ pub(super) fn short_url(url: &str) -> Cow<'_, str> {
 
 pub(super) const UNREADABLE: &str = "unreadable image";
 
+pub(super) const TOO_LARGE: &str = "image too large";
+
 pub(super) const UNSUPPORTED: &str = "unsupported image format";
 
 /// The size limit of a JPEG only appears when the PDF is written.
@@ -237,11 +285,7 @@ pub(super) const MAX_JPEG: u32 = 16_384;
 
 /// Image written in its address, after `data:`.
 pub(super) fn data_image(url: &str) -> Result<Found, &'static str> {
-    /// Largest image, in bytes.
-    pub(super) const MAX: usize = 20 * 1024 * 1024;
-    /// Largest image, in pixels: a small file can hold a huge one.
-    pub(super) const MAX_PIXELS: usize = 100_000_000;
-    pub(super) const TOO_LARGE: &str = "image too large";
+    const MAX: usize = remote::MAX_SIZE;
 
     let (kind, content) = url.split_once(',').ok_or(UNREADABLE)?;
     let base64 = kind.trim_end().to_ascii_lowercase().ends_with(";base64");
@@ -256,51 +300,102 @@ pub(super) fn data_image(url: &str) -> Result<Found, &'static str> {
     if data.len() > MAX {
         return Err(TOO_LARGE);
     }
-    match ImageFormat::detect(&data) {
+    let data = Bytes::new(data);
+    let checked = check_content(&data)?;
+    let Some(ImageFormat::Raster(RasterFormat::Exchange(format))) = ImageFormat::detect(&data)
+    else {
+        let svg = std::str::from_utf8(&data).map_err(|_| UNREADABLE)?;
+        let source = format!("bytes(\"{}\")", escape_string(&svg.replace(MARK, "")));
+        return Ok(Found { source, size: None });
+    };
+    let encoded = encode_base64(&data);
+    let image = RasterImage::plain(data, format).map_err(|_| UNREADABLE)?;
+    let mime = match format {
+        ExchangeFormat::Jpg => "jpeg",
+        _ => checked.extension,
+    };
+    // Typst does not decode Base64, and a list of numbers would be far longer. An
+    // SVG file can hold the image as it is. Its unit is 1/96 inch, and Typst shows
+    // an image at 72 pixels per inch by default.
+    let scale = 96.0 / image.dpi().unwrap_or(72.0);
+    let width = f64::from(image.width()) * scale;
+    let height = f64::from(image.height()) * scale;
+    let svg = format!(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='{width}' height='{height}'>\
+         <image width='{width}' height='{height}' \
+         href='data:image/{mime};base64,{encoded}'/></svg>"
+    );
+    Ok(Found {
+        source: format!("bytes(\"{svg}\")"),
+        size: checked.size,
+    })
+}
+
+/// Checks an image that is not a file of the disk. Its format comes from its
+/// content, whatever its name or its server says.
+pub(super) fn check_content(data: &Bytes) -> Result<remote::Checked, &'static str> {
+    /// Largest image, in pixels: a small file can hold a huge one.
+    const MAX_PIXELS: usize = 100_000_000;
+
+    match ImageFormat::detect(data) {
         Some(ImageFormat::Raster(RasterFormat::Exchange(format))) => {
-            let size = imagesize::blob_size(&data).map_err(|_| UNREADABLE)?;
+            let size = imagesize::blob_size(data).map_err(|_| UNREADABLE)?;
             if size.width.saturating_mul(size.height) > MAX_PIXELS {
                 return Err(TOO_LARGE);
             }
-            let encoded = encode_base64(&data);
-            let image = RasterImage::plain(Bytes::new(data), format).map_err(|_| UNREADABLE)?;
+            let image = RasterImage::plain(data.clone(), format).map_err(|_| UNREADABLE)?;
             if format == ExchangeFormat::Jpg && image.width().max(image.height()) > MAX_JPEG {
                 return Err(UNREADABLE);
             }
-            let mime = match format {
-                ExchangeFormat::Png => "png",
-                ExchangeFormat::Jpg => "jpeg",
-                ExchangeFormat::Gif => "gif",
-                ExchangeFormat::Webp => "webp",
-            };
-            // Typst does not decode Base64, and a list of numbers would be far
-            // longer. An SVG file can hold the image as it is. Its unit is 1/96
-            // inch, and Typst shows an image at 72 pixels per inch by default.
-            let scale = 96.0 / image.dpi().unwrap_or(72.0);
-            let width = f64::from(image.width()) * scale;
-            let height = f64::from(image.height()) * scale;
-            let svg = format!(
-                "<svg xmlns='http://www.w3.org/2000/svg' width='{width}' height='{height}'>\
-                 <image width='{width}' height='{height}' \
-                 href='data:image/{mime};base64,{encoded}'/></svg>"
-            );
-            Ok(Found {
-                source: format!("bytes(\"{svg}\")"),
+            Ok(remote::Checked {
+                extension: match format {
+                    ExchangeFormat::Png => "png",
+                    ExchangeFormat::Jpg => "jpg",
+                    ExchangeFormat::Gif => "gif",
+                    ExchangeFormat::Webp => "webp",
+                },
                 size: Some((image.width() as usize, image.height() as usize)),
             })
         }
         Some(ImageFormat::Vector(VectorFormat::Svg)) => {
-            let svg = String::from_utf8(data).map_err(|_| UNREADABLE)?;
+            let svg = std::str::from_utf8(data).map_err(|_| UNREADABLE)?;
             // It has no folder: it cannot show any file.
-            if links_images(svg.as_bytes()) {
+            if !is_self_contained(svg) {
                 return Err(UNREADABLE);
             }
-            let source = format!("bytes(\"{}\")", escape_string(&svg.replace(MARK, "")));
-            SvgImage::new(Bytes::from_string(svg)).map_err(|_| UNREADABLE)?;
-            Ok(Found { source, size: None })
+            SvgImage::new(data.clone()).map_err(|_| UNREADABLE)?;
+            Ok(remote::Checked {
+                extension: "svg",
+                size: None,
+            })
         }
         _ => Err(UNSUPPORTED),
     }
+}
+
+/// Whether an SVG only shows what it holds. A link that a reader can click is
+/// not a file that it shows.
+fn is_self_contained(svg: &str) -> bool {
+    // Entities can hide an address, or make a small file huge.
+    if svg.contains("<!ENTITY") {
+        return false;
+    }
+    let options = roxmltree::ParsingOptions {
+        allow_dtd: true,
+        ..Default::default()
+    };
+    let Ok(document) = roxmltree::Document::parse_with_options(svg, options) else {
+        return false;
+    };
+    let shows_file = |node: roxmltree::Node| {
+        matches!(node.tag_name().name(), "image" | "feImage" | "use")
+            && node
+                .attributes()
+                .filter(|attribute| attribute.name() == "href")
+                .map(|attribute| attribute.value().trim_start())
+                .any(|to| !to.starts_with('#') && strip_scheme(to, "data:").is_none())
+    };
+    !document.descendants().any(shows_file)
 }
 
 pub(super) const BASE64: &[u8; 64] =
@@ -354,7 +449,10 @@ pub(super) fn encode_base64(data: &[u8]) -> String {
 /// once.
 pub(super) fn check_image(source: &str, path: &Path, access: &Access) -> Result<(), &'static str> {
     type File = (PathBuf, u64, Option<SystemTime>, Access);
-    static CHECKED: Mutex<BTreeMap<File, Result<(), &'static str>>> = Mutex::new(BTreeMap::new());
+    type Results = BTreeMap<File, Result<(), &'static str>>;
+    /// Results, and when they were found: a file that an SVG shows can change
+    /// between two conversions.
+    static CHECKED: Mutex<(usize, Results)> = Mutex::new((0, BTreeMap::new()));
 
     let info = path.metadata().ok();
     let file = (
@@ -364,12 +462,19 @@ pub(super) fn check_image(source: &str, path: &Path, access: &Access) -> Result<
         // An SVG can use files that another document cannot read.
         access.clone(),
     );
-    let checked = || CHECKED.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(result) = checked().get(&file) {
+    let checked = || {
+        let mut checked = CHECKED.lock().unwrap_or_else(|e| e.into_inner());
+        let now = compile::generation();
+        if checked.0 != now {
+            *checked = (now, BTreeMap::new());
+        }
+        checked
+    };
+    if let Some(result) = checked().1.get(&file) {
         return *result;
     }
     let result = load_image(source, path, access);
-    checked().insert(file, result);
+    checked().1.insert(file, result);
     result
 }
 

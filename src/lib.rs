@@ -15,12 +15,14 @@ mod math;
 mod mermaid;
 pub mod meta;
 mod office;
+mod output;
 pub mod pages;
 mod refs;
 pub mod remote;
 mod settings;
 mod storage;
 pub mod template;
+mod tls;
 mod watch;
 
 pub use document::{assemble, Document, Input, CONFIG_FILE, DEFAULT_STYLE};
@@ -189,6 +191,13 @@ fn output_folder(args: &Args) -> Option<&Path> {
     (ends || output.is_dir()).then_some(output)
 }
 
+fn create_output_folder(args: &Args) -> Result<()> {
+    let Some(folder) = output_folder(args) else {
+        return Ok(());
+    };
+    std::fs::create_dir_all(folder).with_context(|| format!("cannot create {}", shown(folder)))
+}
+
 /// Documents of the command line. All that can be refused before the first
 /// conversion is refused here.
 fn plan(args: &Args) -> Result<Vec<Job>> {
@@ -306,16 +315,10 @@ pub fn run(args: Args) -> Result<()> {
         return watch::run(&args);
     }
     let jobs = plan(&args)?;
-    if let (Some(folder), false) = (output_folder(&args), args.dry_run) {
-        std::fs::create_dir_all(folder)
-            .with_context(|| format!("cannot create {}", shown(folder)))?;
+    if !args.dry_run {
+        create_output_folder(&args)?;
     }
-    let mut run = Run {
-        args: &args,
-        several: jobs.len() > 1,
-        pdf_on_stdout: jobs.iter().any(|job| job.output == Output::Standard),
-        configs: HashSet::new(),
-    };
+    let mut run = Run::new(&args, &jobs);
     if let [job] = &jobs[..] {
         return run.convert(job);
     }
@@ -327,6 +330,7 @@ pub fn run(args: Args) -> Result<()> {
         }
         // Nothing of a document is kept for the next one.
         compile::clear_cache();
+        remote::trim();
     }
     if failed > 0 {
         bail!("{failed} of {} files failed", jobs.len());
@@ -344,7 +348,16 @@ struct Run<'a> {
     configs: HashSet<PathBuf>,
 }
 
-impl Run<'_> {
+impl<'a> Run<'a> {
+    fn new(args: &'a Args, jobs: &[Job]) -> Self {
+        Self {
+            args,
+            several: jobs.len() > 1,
+            pdf_on_stdout: jobs.iter().any(|job| job.output == Output::Standard),
+            configs: HashSet::new(),
+        }
+    }
+
     /// Warning with its place, written as in the errors: `report.md:12: ...`.
     fn place(&self, name: &str, warning: &str) -> String {
         let at_line = warning
@@ -412,6 +425,13 @@ impl Run<'_> {
         }
         let bytes = compiler.pdf(&doc).context(failure)?;
         match &job.output {
+            // With --watch, the PDF can be open in a reader, and the last good one
+            // is kept.
+            Output::File(path) if self.args.watch => {
+                output::replace(path, &bytes).with_context(|| {
+                    format!("cannot write {} (next try at the next change)", shown(path))
+                })
+            }
             Output::File(path) => std::fs::write(path, &bytes)
                 .with_context(|| format!("cannot write {}", shown(path))),
             Output::Standard => {

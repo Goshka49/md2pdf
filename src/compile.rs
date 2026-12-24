@@ -1,10 +1,11 @@
 //! Compiles Typst source to PDF with the typst, typst-pdf and typst-kit crates.
 
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::ops::Range;
-use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::OnceLock;
 
 use anyhow::{anyhow, Result};
 use typst::diag::{FileError, FileResult, SourceDiagnostic, Warned};
@@ -21,6 +22,7 @@ use crate::access::{Access, Refusal};
 use crate::disk;
 use crate::document::Document;
 use crate::template::{embedded_fonts, Template};
+use crate::{remote, watch};
 
 /// Fonts of the program and of the system. They are the same for all the
 /// documents, and searching the system takes time: this is done once.
@@ -58,8 +60,6 @@ struct MdWorld {
     template: Template,
     fonts: FontStore,
     library: LazyHash<Library>,
-    /// Files of the disk asked by Typst, found or not.
-    asked: Mutex<BTreeSet<PathBuf>>,
 }
 
 impl MdWorld {
@@ -78,7 +78,6 @@ impl MdWorld {
             template: template.clone(),
             fonts,
             library: LazyHash::new(Library::default()),
-            asked: Mutex::default(),
         }
     }
 
@@ -91,8 +90,8 @@ impl MdWorld {
         .intern()
     }
 
-    /// Content of a virtual file: template, file of the disk, file from the
-    /// document folder, or else absolute path on disk (such as `/tmp/x.png`).
+    /// Content of a virtual file: template, downloaded image, file of the disk,
+    /// file from the document folder, or else absolute path on disk (such as `/tmp/x.png`).
     /// Typst code also goes through here: this is what limits the files it reads.
     fn read(&self, id: FileId) -> FileResult<Bytes> {
         let vpath = id.get().vpath();
@@ -103,6 +102,9 @@ impl MdWorld {
                 Ok(Cow::Owned(data)) => Ok(Bytes::new(data)),
                 Err(e) => Err(FileError::from_io(e, Path::new(raw))),
             };
+        }
+        if let Some(data) = remote::file(raw) {
+            return Ok(data);
         }
         let asked = match disk::real_path(raw) {
             Some(path) => path,
@@ -115,9 +117,7 @@ impl MdWorld {
             Err(refusal) => match self.access.resolve(Path::new(raw)) {
                 Ok(path) => path,
                 Err(_) if refusal == Refusal::Missing => {
-                    if let Ok(mut files) = self.asked.lock() {
-                        files.insert(asked.clone());
-                    }
+                    watch::note(&asked);
                     return Err(FileError::NotFound(asked));
                 }
                 Err(_) => {
@@ -127,9 +127,7 @@ impl MdWorld {
                 }
             },
         };
-        if let Ok(mut files) = self.asked.lock() {
-            files.insert(path.clone());
-        }
+        watch::note(&path);
         match std::fs::read(&path) {
             Ok(data) => Ok(Bytes::new(data)),
             Err(e) => Err(FileError::from_io(e, &path)),
@@ -268,15 +266,6 @@ impl Compiler {
         }
     }
 
-    /// Files of the disk that the compilations asked for, found or not.
-    pub fn files(&self) -> BTreeSet<PathBuf> {
-        self.world
-            .asked
-            .lock()
-            .map(|f| f.clone())
-            .unwrap_or_default()
-    }
-
     /// Laid out document, and the warnings of Typst.
     pub fn compile(&self) -> (Result<PagedDocument>, Vec<String>) {
         let Warned { output, warnings } = compile::<PagedDocument>(&self.world);
@@ -398,9 +387,19 @@ fn excerpt(text: &str, range: Range<usize>) -> String {
     short
 }
 
+/// Number of times that `clear_cache` was called.
+static CLEARED: AtomicUsize = AtomicUsize::new(0);
+
 /// Forgets the results that Typst keeps in memory for the next compilation.
 pub fn clear_cache() {
     typst::comemo::evict(0);
+    CLEARED.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Changes each time the results are forgotten: what is known about the files has
+/// to be forgotten too.
+pub fn generation() -> usize {
+    CLEARED.load(Ordering::Relaxed)
 }
 
 /// Compiles Typst source to a paged document, without its warnings.
