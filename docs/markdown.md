@@ -18,7 +18,9 @@ Headings, paragraphs, bold, italic, strikethrough, inline code, nested lists
 (`[text](#heading)`), local images, GFM tables with alignment, footnotes and
 rules.
 
-Not supported: remote images and math formulas.
+See also the [formulas](math.md), the [diagrams](diagrams.md), the [references to figures
+and tables](references.md) and the [remote images](remote-images.md), which are not
+downloaded unless you ask for it.
 
 ## Alerts
 

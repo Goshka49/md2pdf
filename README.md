@@ -16,6 +16,8 @@ binary, with no LaTeX and no browser to install.
   landscape with the heading above it, then the document returns to portrait.
 - **Everyday Markdown**: alerts, footnotes, definition lists and the HTML of an
   ordinary README are laid out, without visible tags.
+- **Technical documents**: LaTeX formulas, Mermaid diagrams drawn without a browser,
+  numbered figures and tables with references to them.
 - **Clean page breaks**: short tables are kept whole, long ones continue on the
   next page and repeat their header.
 
@@ -54,6 +56,8 @@ from source and the completion of options and template names in your shell.
 md2pdf input.md                      # writes input.pdf
 md2pdf input.md -o output.pdf
 md2pdf *.md -o pdf/                  # one PDF per file, in the folder pdf
+md2pdf --merge a.md b.md -o all.pdf  # a single PDF from several files
+md2pdf input.md --watch              # again at each change of the file
 md2pdf - < input.md > output.pdf     # standard input and output
 md2pdf input.md --template report    # cover, contents, revision history
 md2pdf input.md -t my-brand          # your own template, by its name
@@ -92,9 +96,15 @@ md2pdf document.md --template my-brand
 [markers](docs/markdown.md#layout-markers) take over: `<!-- page-break -->`,
 `<!-- landscape -->` and `<!-- portrait -->`.
 
+**Formulas, diagrams, references.** `$E = mc^2$` is a [formula](docs/math.md), a
+`mermaid` code block becomes a [diagram](docs/diagrams.md), and `[](#sales)` shows
+"Table 3" with a [link to it](docs/references.md). See
+[`examples/technical.md`](examples/technical.md).
+
 **Safe to share.** A document only reads the files of its own folder. To use
 others, such as shared images, [allow their
-folder](docs/settings.md#files-that-a-document-can-read).
+folder](docs/settings.md#files-that-a-document-can-read). It never uses the network,
+unless you ask for its [remote images](docs/remote-images.md).
 
 Full example: [`examples/report.md`](examples/report.md).
 
@@ -111,6 +121,9 @@ Full example: [`examples/report.md`](examples/report.md).
 | `-l, --lang <LANG>` | Document language, such as `fr` or `pt-BR` (default: detected). |
 | `--allow <FOLDER>` | Folder that the document can read, besides its own (repeatable, see [Files that a document can read](docs/settings.md#files-that-a-document-can-read)). |
 | `--toc`, `--no-toc` | Adds or removes the table of contents. |
+| `--merge` | Makes a single PDF from all the inputs, in their order (see [One PDF from several files](docs/merge.md)). |
+| `--watch` | Converts again each time a file of the document changes, until Ctrl+C (see [Convert at each change](docs/watch.md)). |
+| `--remote-images` | Downloads the images in `https://` (see [Remote images](docs/remote-images.md)). |
 | `--dry-run` | Checks the document without writing the PDF. |
 | `--strict` | Any warning is an error: no PDF is written for that file. |
 | `--completions <SHELL>` | Prints the completion script for `bash`, `zsh`, `fish`, `powershell` or `elvish`. |
@@ -140,6 +153,12 @@ the standard output too. In Windows PowerShell, which can change the data sent t
 | --- | --- |
 | [Installation](docs/installation.md) | Blocked first run, Nix, source, shell completion. |
 | [Markdown](docs/markdown.md) | Supported Markdown, images, tables, links, layout markers. |
+| [Formulas](docs/math.md) | LaTeX formulas, numbers, look. |
+| [Diagrams](docs/diagrams.md) | Mermaid diagrams, themes, size. |
+| [References](docs/references.md) | Numbers of figures, tables, sections and formulas, lists of figures and tables. |
+| [Merge](docs/merge.md) | One PDF from several files. |
+| [Watch](docs/watch.md) | PDF converted again at each change. |
+| [Remote images](docs/remote-images.md) | Images of the web, on request. |
 | [Settings](docs/settings.md) | Metadata, `md2pdf.yaml`, files a document can read, storage folder, language. |
 | [Templates](docs/templates.md) | Built-in and company templates, all the keys, import from Word or LibreOffice, choices, Typst, style. |
 | [Contributing](CONTRIBUTING.md) | Development, tests, releases, proposing a change, reporting a security problem. |
@@ -149,4 +168,6 @@ the standard output too. In Windows PowerShell, which can change the data sent t
 md2pdf is released under the MIT license, see [`LICENSE`](LICENSE). The embedded
 IBM Plex Sans fonts are under the OFL, see
 [`templates/report/fonts/LICENSE.txt`](templates/report/fonts/LICENSE.txt). The
-release archives also carry the licenses of the embedded fonts.
+release archives also carry the licenses of the embedded fonts. The commands of the
+formulas come from [MiTeX](https://github.com/mitex-rs/mitex), under the Apache 2.0
+license, see [`templates/math/LICENSE`](templates/math/LICENSE).

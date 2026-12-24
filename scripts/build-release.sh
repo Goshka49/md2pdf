@@ -129,6 +129,7 @@ for target in "${targets[@]}"; do
   chmod 644 "$staging/$name/README.md"
   install -m 644 LICENSE "$staging/$name/"
   install -m 644 templates/report/fonts/LICENSE.txt "$staging/$name/LICENSE-IBM-Plex.txt"
+  install -m 644 templates/math/LICENSE "$staging/$name/LICENSE-MiTeX.txt"
   install -m 644 "$assets_notice" "$staging/$name/LICENSE-typst-assets.txt"
   find "$staging/$name" -exec touch -d "@$epoch" {} +
 
