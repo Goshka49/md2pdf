@@ -59,8 +59,10 @@ impl<'e> TypstWriter<'_, 'e> {
     fn diagram_as_code(&mut self, source: &str, info: &str, caption: Option<String>) {
         self.write_code(source, info);
         if let Some(caption) = caption {
-            self.out
-                .push_str(&format!("\n#figure([], kind: image, caption: [{caption}])"));
+            let nothing = images::NOTHING;
+            self.out.push_str(&format!(
+                "\n#figure({nothing}, kind: image, caption: [{caption}])"
+            ));
         }
     }
 }

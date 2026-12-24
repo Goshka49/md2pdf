@@ -4,7 +4,7 @@
 //! own thread, with limits on its size, its time and its stack, and the image
 //! is checked before Typst sees it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::str::FromStr;
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
@@ -201,11 +201,13 @@ impl Options {
         let dark = drawing.dark.then(|| "#1f2020".to_string());
         let background = self.background.clone().unwrap_or(dark);
         format!(
-            "md2pdf-diagram(bytes(\"{}\"), {}, {}, \"{}\", {}, {}, {})",
+            // The image is written here so that an error about it gives this line.
+            "md2pdf-diagram(width => image(bytes(\"{}\"), format: \"svg\", width: width, \
+             alt: \"{}\"), {}, {}, {}, {}, {})",
             crate::escape::escape_string(&drawing.svg),
+            crate::escape::escape_string(&drawing.alt),
             drawing.width / TEXT,
             drawing.height / TEXT,
-            crate::escape::escape_string(&drawing.alt),
             self.font_size,
             self.width.as_deref().unwrap_or("none"),
             match background {
@@ -235,11 +237,12 @@ impl Options {
 /// Typst code that the diagrams need, before the template.
 ///
 /// `md2pdf-diagram` shows an image at the size where its text has the size
-/// `size`, or at the width asked, and never larger than the page. `across` and
+/// `size`, or at the width asked, and never larger than the page. `picture`
+/// gives the image from its width, `across` and
 /// `down` are its dimensions, in heights of text. Some height is kept for a
 /// caption.
 pub fn head(_meta: &Metadata) -> String {
-    r#"#let md2pdf-diagram(data, across, down, alt, size, width, fill) = layout(area => {
+    r#"#let md2pdf-diagram(picture, across, down, size, width, fill) = layout(area => {
   let inset = if fill == none { 0pt } else { 8pt }
   let wide = if width in (none, auto) { across * size.to-absolute() } else {
     let width = width + 0% + 0pt
@@ -247,11 +250,13 @@ pub fn head(_meta: &Metadata) -> String {
   }
   let tall = calc.max(area.height - 5em.to-absolute(), area.height / 2) - 2 * inset
   let wide = calc.max(1pt, calc.min(wide, area.width - 2 * inset, tall * across / down))
-  box(fill: fill, inset: inset, radius: 3pt, image(data, format: "svg", width: wide, alt: alt))
+  box(fill: fill, inset: inset, radius: 3pt, picture(wide))
 })
 "#
     .to_string()
 }
+
+const SVG: &str = "http://www.w3.org/2000/svg";
 
 /// Time for one diagram.
 const TIME: Duration = Duration::from_secs(5);
@@ -280,10 +285,10 @@ impl Look {
             match self.render(&source, compact, &faces, &control) {
                 Ok(svg) => {
                     return finish(&svg, &self.font_family()).map(|(svg, width, height)| Drawing {
+                        alt: alt(&source, &svg),
                         svg,
                         width,
                         height,
-                        alt: alt(&source),
                         dark: self.dark,
                     })
                 }
@@ -829,8 +834,36 @@ fn with_fonts(style: &str, fonts: &str) -> String {
     out + rest
 }
 
-/// Description of a diagram: the one it gives, its title, or else its kind.
-fn alt(source: &str) -> String {
+/// Texts written in a diagram, in the order of the drawing, once each.
+fn labels(svg: &str) -> String {
+    const MAX: usize = 600;
+    let Ok(xml) = roxmltree::Document::parse(svg) else {
+        return String::new();
+    };
+    let mut seen = HashSet::new();
+    let mut out = String::new();
+    for text in xml.descendants().filter(|n| n.has_tag_name((SVG, "text"))) {
+        let mut words = Vec::new();
+        for part in text.descendants().filter(|n| n.is_text()) {
+            words.extend(part.text().unwrap_or_default().split_whitespace());
+        }
+        let label = words.join(" ");
+        if !label.contains(char::is_alphanumeric) || !seen.insert(label.clone()) {
+            continue;
+        }
+        if out.chars().count() + label.chars().count() > MAX {
+            out.push_str(if out.is_empty() { "" } else { ", ..." });
+            break;
+        }
+        out.push_str(if out.is_empty() { "" } else { ", " });
+        out.push_str(&label);
+    }
+    out
+}
+
+/// Description of a diagram: the one it gives, its title, or else its kind and
+/// the texts that it shows.
+fn alt(source: &str, svg: &str) -> String {
     let lines: Vec<&str> = source.lines().map(str::trim).collect();
     let value = |key: &str| {
         lines.iter().find_map(|line| {
@@ -859,7 +892,10 @@ fn alt(source: &str) -> String {
         .chain(value("accDescr").or_else(block))
         .collect();
     if texts.is_empty() {
-        return format!("Mermaid diagram: {}", kind(source));
+        return match labels(svg) {
+            labels if labels.is_empty() => format!("Mermaid diagram: {}", kind(source)),
+            labels => format!("Mermaid diagram: {}. Labels: {labels}", kind(source)),
+        };
     }
     texts.join(". ")
 }

@@ -71,19 +71,20 @@
 // The same lines several times.
 #let repeated(count, body) = for _ in range(count) { body }
 
-// Image seen through a white veil, from 0% to 100%.
-#let faded(veil, body) = box({
+// Image seen through a white veil, from 0% to 100%. As the other images of these
+// files, it is a decoration, which screen readers skip.
+#let faded(veil, body) = pdf.artifact(box({
   body
   place(top + left, rect(width: 100%, height: 100%, fill: white.transparentize(100% - veil)))
-})
+}))
 
 // Part of an image: fractions removed on the left, top, right and bottom.
 #let cropped(source, width, height, crop) = {
   let (l, t, r, b) = crop
   let (w, h) = (width / (1 - l - r), height / (1 - t - b))
-  box(width: width, height: height, clip: true, place(
+  pdf.artifact(box(width: width, height: height, clip: true, place(
     dx: -l * w,
     dy: -t * h,
     image(source, width: w, height: h, fit: "stretch"),
-  ))
+  )))
 }
