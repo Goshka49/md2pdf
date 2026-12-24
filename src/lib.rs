@@ -9,6 +9,7 @@ pub mod directives;
 mod disk;
 mod document;
 pub mod escape;
+mod html;
 pub mod layout;
 pub mod meta;
 mod office;

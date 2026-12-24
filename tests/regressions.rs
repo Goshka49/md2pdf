@@ -100,7 +100,7 @@ fn footnote_reference_twice_defines_once() {
         result.body
     );
     assert!(
-        result.body.contains("#super["),
+        result.body.contains("query(<footnote-1>)"),
         "missing note reference: {}",
         result.body
     );
