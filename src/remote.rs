@@ -22,7 +22,7 @@ use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 use ureq::{http::Uri, Agent, Proxy};
 
 use crate::meta::{Metadata, Value};
-use crate::{tls, Args};
+use crate::Args;
 
 /// Settings key, read in the storage folder only.
 pub const KEY: &str = "remote-images";
@@ -542,7 +542,7 @@ impl Http {
         };
         let tls = TlsConfig::builder()
             .root_certs(roots)
-            .unversioned_rustls_crypto_provider(tls::provider())
+            .unversioned_rustls_crypto_provider(cryptography())
             .build();
         let config = Agent::config_builder()
             .https_only(https)
@@ -644,6 +644,15 @@ fn resolve_names(name: String) -> Vec<IpAddr> {
         Ok(Ok(addresses)) => addresses,
         _ => Vec::new(),
     }
+}
+
+/// Cryptography of the downloads. The other choice of rustls is a large C library,
+/// hard to build for all the systems of the releases. This one is deprecated only
+/// because it has no post-quantum algorithm: those protect a secret for the years
+/// to come, and an image of a public page is not one.
+#[allow(deprecated)]
+fn cryptography() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
 }
 
 #[cfg(test)]

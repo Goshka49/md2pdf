@@ -321,7 +321,7 @@ pub(super) struct Word {
 /// Words of a cell, cut where Typst can break a line.
 pub(super) fn cell_words(items: &[Item]) -> Vec<Word> {
     // Text and its style, in pieces: (text, bold, italic, code).
-    let mut pieces: Vec<(&str, bool, bool, bool)> = Vec::new();
+    let mut pieces: Vec<(Cow<str>, bool, bool, bool)> = Vec::new();
     // Open elements: whether each one changes the style.
     let mut open: Vec<[usize; 3]> = Vec::new();
     let mut style = [0usize; 3];
@@ -334,7 +334,7 @@ pub(super) fn cell_words(items: &[Item]) -> Vec<Word> {
                     is_blank(&content[..end_of(content).unwrap_or(0)])
                 } {
                     // About the width of the reference that this link shows.
-                    pieces.push(("Equation\u{a0}00", true, italic, false));
+                    pieces.push(("Equation\u{a0}00".into(), true, italic, false));
                 }
                 let change = [
                     matches!(tag, Tag::Strong | Tag::Heading { .. }),
@@ -345,21 +345,24 @@ pub(super) fn cell_words(items: &[Item]) -> Vec<Word> {
                 style = std::array::from_fn(|i| style[i] + change[i]);
                 open.push(change);
                 if !tag.is_inline() {
-                    pieces.push(("\n", false, false, false));
+                    pieces.push(("\n".into(), false, false, false));
                 }
             }
             Event::End => {
                 let change = open.pop().unwrap_or_default();
                 style = std::array::from_fn(|i| style[i] - change[i]);
             }
-            Event::Text(t) => pieces.push((t, bold, italic, code)),
-            Event::Code(t) => pieces.push((t, bold, italic, true)),
-            Event::HardBreak => pieces.push(("\n", false, false, false)),
-            Event::SoftBreak => pieces.push((" ", false, false, false)),
+            Event::Text(t) => pieces.push((Cow::Borrowed(t), bold, italic, code)),
+            Event::Code(t) => pieces.push((Cow::Borrowed(t), bold, italic, true)),
+            Event::Math { latex, .. } => {
+                pieces.push((formula_text(latex).into(), false, false, false));
+            }
+            Event::HardBreak => pieces.push(("\n".into(), false, false, false)),
+            Event::SoftBreak => pieces.push((" ".into(), false, false, false)),
             _ => {}
         }
     }
-    let text: String = pieces.iter().map(|p| p.0).collect();
+    let text: String = pieces.iter().map(|p| p.0.as_ref()).collect();
     let segmenter = LineSegmenter::new_for_non_complex_scripts(Default::default());
     let mut words = Vec::new();
     let mut start = 0;
@@ -416,4 +419,23 @@ pub(super) fn caption_of<'e>(name: &str, items: &[Item<'e>]) -> Option<Vec<Item<
     let mut caption = vec![(Event::Text(rest.trim_start().to_string().into()), *line)];
     caption.extend_from_slice(&items[1..]);
     Some(caption)
+}
+
+/// Text about as wide as a formula, in one word: a command is one symbol.
+fn formula_text(latex: &str) -> String {
+    let mut out = String::new();
+    let mut chars = latex.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                while chars.next_if(char::is_ascii_alphabetic).is_some() {}
+                out.push('x');
+            }
+            c if c.is_alphanumeric() => out.push(c),
+            '{' | '}' | '^' | '_' | '&' => {}
+            c if c.is_whitespace() => {}
+            _ => out.push('x'),
+        }
+    }
+    out
 }

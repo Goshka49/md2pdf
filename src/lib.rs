@@ -22,7 +22,6 @@ pub mod remote;
 mod settings;
 mod storage;
 pub mod template;
-mod tls;
 mod watch;
 
 pub use document::{assemble, Document, Input, CONFIG_FILE, DEFAULT_STYLE};
@@ -102,10 +101,16 @@ pub fn default_output(input: &Path) -> PathBuf {
     input.with_extension("pdf")
 }
 
-/// Reads the first input of the command line and produces its Typst source.
+/// Reads the first input of the command line, or all with `--merge`, and
+/// produces the Typst source.
 pub fn prepare(args: &Args) -> Result<Document> {
-    let input = args.inputs.first().context("missing input file")?;
-    document::build(args, &[Input::read(input)?])
+    let count = if args.merge { args.inputs.len() } else { 1 };
+    let inputs = args
+        .inputs
+        .iter()
+        .take(count)
+        .map(|input| Input::read(input));
+    document::build(args, &inputs.collect::<Result<Vec<_>>>()?)
 }
 
 /// Creates a template, empty or from an office document.

@@ -173,6 +173,7 @@ const COMMON: Keys = &[
     ("math", math::KIND),
     ("mermaid", mermaid::KIND),
     ("figures", refs::KIND),
+    ("merge", Group(&[("page-break", Flag)])),
     ("remote-images", Any),
     ("allow", Any),
     (choices::KEY, Any),

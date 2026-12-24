@@ -199,7 +199,9 @@ pub fn render(
             for (k, v) in map {
                 let Value::Text(path) = &*v else { continue };
                 if k == "content" || (k == "background" && is_typst(path)) {
-                    *v = Value::Typst(page_content(path, key, access, &mut check, &mut notes)?);
+                    *v = Value::Typst(page_content(
+                        path, key, opts, access, &mut check, &mut notes,
+                    )?);
                 } else if k == "background" {
                     *v = Value::Text(disk::virtual_path(Path::new(path)));
                 }
@@ -209,7 +211,9 @@ pub fn render(
             for (k, v) in map {
                 match v {
                     Value::Text(path) if k.starts_with("background") && is_typst(path) => {
-                        *v = Value::Typst(page_content(path, key, access, &mut check, &mut notes)?);
+                        *v = Value::Typst(page_content(
+                            path, key, opts, access, &mut check, &mut notes,
+                        )?);
                     }
                     Value::Text(path) if k.starts_with("background") => {
                         *path = disk::virtual_path(Path::new(path));
@@ -220,7 +224,9 @@ pub fn render(
         } else if BANDS.contains(&key.as_str()) {
             if let Value::Text(text) = value {
                 if is_typst(text) {
-                    *value = Value::Typst(page_content(text, key, access, &mut check, &mut notes)?);
+                    *value = Value::Typst(page_content(
+                        text, key, opts, access, &mut check, &mut notes,
+                    )?);
                     continue;
                 }
                 *value = Value::Map(vec![("center".to_string(), Value::Text(text.clone()))]);
@@ -243,6 +249,7 @@ pub fn render(
 fn page_content(
     path: &str,
     place: &str,
+    opts: &ConvertOptions,
     access: &Access,
     check: &mut dyn FnMut(&str, &str),
     notes: &mut Vec<String>,
@@ -274,7 +281,7 @@ fn page_content(
                     absolute_images: true,
                     access: access.clone(),
                     prefix: format!("{place}-"),
-                    ..Default::default()
+                    ..opts.clone()
                 },
             );
             notes.extend(result.warnings);

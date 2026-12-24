@@ -245,7 +245,10 @@ pub(super) fn resolve_anchors(
             },
             event => {
                 places.append(&mut waiting);
-                if let (Some((_, _, text)), Event::Text(t) | Event::Code(t)) = (&mut current, event)
+                if let (
+                    Some((_, _, text)),
+                    Event::Text(t) | Event::Code(t) | Event::Math { latex: t, .. },
+                ) = (&mut current, event)
                 {
                     text.push_str(t);
                 }

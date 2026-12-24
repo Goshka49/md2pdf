@@ -31,8 +31,6 @@ clap_complete = { version = "4.6.12", features = ["unstable-dynamic"] }
 # version.
 ureq = { version = "~3.6", default-features = false, features = ["rustls-no-provider", "socks-proxy"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-ring = "0.17"
-webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["ring", "std"] }
 url = "2.5"
 
 # Certificates of the system, which include those of a company.

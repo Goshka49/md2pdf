@@ -257,7 +257,7 @@ pub fn plain_text(markdown: &str) -> String {
     use pulldown_cmark::{Event, Tag, TagEnd};
     let mut text = String::new();
     let mut in_code = false;
-    for ev in Parser::new_ext(markdown, Options::ENABLE_TABLES) {
+    for ev in Parser::new_ext(markdown, Options::ENABLE_TABLES | Options::ENABLE_MATH) {
         match ev {
             Event::Start(Tag::CodeBlock(_)) => in_code = true,
             Event::End(TagEnd::CodeBlock) => in_code = false,
@@ -1367,7 +1367,7 @@ fn visible_text(items: &[Item]) -> String {
     let mut text = String::new();
     for (event, _) in items {
         match event {
-            Event::Text(t) | Event::Code(t) => text.push_str(t),
+            Event::Text(t) | Event::Code(t) | Event::Math { latex: t, .. } => text.push_str(t),
             Event::HardBreak => text.push('\n'),
             Event::SoftBreak => text.push(' '),
             _ => {}

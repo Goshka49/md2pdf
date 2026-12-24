@@ -626,7 +626,8 @@ pub fn build(args: &Args, inputs: &[Input]) -> Result<Document> {
     let texts = ConvertOptions {
         base_dir: opts.base_dir.clone(),
         access: opts.access.clone(),
-        math: opts.math,
+        // `$name$` is a field there, not a formula.
+        math: false,
         mermaid: opts.mermaid.clone(),
         remote: opts.remote.clone(),
         ..Default::default()
