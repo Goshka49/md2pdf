@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.4.0
+
+### Added
+
+- `--pdf-standard` and the `pdf-standard` setting make PDF/A files, for archiving, and
+  PDF/UA-1 files, for accessibility.
+- The `attachments` setting puts files inside the PDF.
+- Citations (`[@key, p. 12]`, `@key`) and a list of sources, with the `bibliography`
+  and `citation-style` settings and the `<!-- bibliography -->` marker.
+- The `lists` setting: bullets, numbers, color, indents and spacing of the lists.
+- `--new-template --from` also takes over the lists, the header and footer of a
+  different first page or of even pages, the descriptions of the images, and the EMF,
+  WMF, EMZ and WMZ images, converted to SVG.
+
+### Changed
+
+- Large documents with tables or code take about half the memory and a third less
+  time. With `--watch`, only what has changed is laid out again.
+- An image without text is described by its caption. Without a caption, it is marked as
+  a decoration. Mermaid diagrams are described by their labels.
+
 ## 0.3.0
 
 ### Added

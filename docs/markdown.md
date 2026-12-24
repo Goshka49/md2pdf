@@ -63,6 +63,9 @@ such as `Vec<T>` or `<name>`, stay as they are.
 
 An image with a title, `![](view.png "Overview")`, gets a numbered caption.
 
+The text between the brackets describes the image to screen readers. Without it, the
+caption is used. Without both, the image is a decoration.
+
 Images stay in portrait, reduced to the page width. Only those at least 1400
 pixels wide and twice as wide as tall move to landscape. To choose a size:
 `<img src="screenshot.png" width="300">` (or `width="50%"`, or `height`). Nothing moves to
@@ -107,3 +110,6 @@ Content in landscape, even plain text.
 Content kept in portrait, even if too wide.
 <!-- /portrait -->
 ```
+
+`<!-- bibliography -->` places the [list of sources](bibliography.md), which otherwise
+comes at the end.

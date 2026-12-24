@@ -635,6 +635,11 @@ impl TypstWriter<'_, '_> {
                 continue;
             }
             let caption = std::mem::take(&mut image.caption);
+            if image.alt.trim().is_empty() {
+                // The description of the image is a text: its citations stay as
+                // they are written.
+                image.alt = caption.replace(PLACE, "").replace(ESCAPED_AT, "@");
+            }
             let mut start = 0;
             for found in find(&caption, &self.opts.bibliography) {
                 match found.what.and_then(|citation| self.not_broken(citation)) {

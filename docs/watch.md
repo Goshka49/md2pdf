@@ -36,6 +36,9 @@ command again.
 - The new PDF takes the place of the old one in one step, so a reader never opens half
   a file. On Windows, some readers lock the PDF that they show: a message tells it,
   and the next change tries again.
+- Only what has changed is laid out again, so the next conversions are much faster
+  than the first one. The layout of the last document stays in memory for this. With
+  several files, a change in another file takes as long as a first conversion.
 - The size and the date of the files are compared about four times per second, less
   often when the disk is slow. This also works on network folders, in containers and in
   WSL.

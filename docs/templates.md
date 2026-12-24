@@ -58,6 +58,7 @@ page (`last-page.md`). No code is needed: see the [keys](#keys-of-a-template).
 | `cover`, `last-page` | Cover and last page ([details](#cover-and-last-page)). |
 | `recipients-table`, `revisions-table` | Columns and look of these tables ([details](#recipients-and-revisions-tables)). |
 | `choices` | Predefined choices offered to the documents ([details](#offer-predefined-choices)). |
+| `lists` | Bullets, numbers, indents and spacing of the lists ([details](lists.md)). |
 | `watermark` | Text across the pages, such as `DRAFT`. |
 | `alerts`, `elements` | Look of the alerts, `<details>` and `<kbd>` ([details](#alerts-and-small-elements)). |
 | `labels` | Fixed texts (see [Language](settings.md#language)). |
@@ -120,8 +121,19 @@ header, footer, watermark, page background, cover and last page.
   listed. Copy their files to the `fonts/` subfolder. Until then a similar font
   replaces them, or the bundled IBM Plex Sans for other sans serif fonts.
 
-Not taken over: charts, SmartArt, EMF and WMF images, lists and a different first
-page header when there is no cover. Older `.doc` files must be saved as `.docx`
+- **Lists**: the bullets, the numbers, their color and their indents go to the
+  [`lists`](lists.md) setting.
+- **First and even pages**: their own header and footer are kept. With a cover,
+  those of the first page go to the cover.
+- **EMF and WMF images** (also EMZ and WMZ), the drawing formats of Windows, are
+  converted to SVG. Simple logos and drawings look the same. Their texts use the
+  fonts installed on your computer, and some effects are only close: if the result
+  is not right, save the image as SVG or PNG in the model.
+- **Descriptions**: the alternative texts of the images of the cover and last page
+  are kept. An image without one is marked as a decoration, as [accessible PDF
+  files](pdf-standards.md) require.
+
+Not taken over: charts and SmartArt. Older `.doc` files must be saved as `.docx`
 first. Compare the first PDF with your model.
 
 ## Cover and last page

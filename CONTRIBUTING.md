@@ -55,20 +55,30 @@ known vulnerabilities and unexpected licenses in the dependencies (`deny.toml`).
 - `src/template.rs`: template lookup and reading.
 - `src/completion.rs`: shell completion.
 - `src/pages.rs`: cover, last page, header and footer.
-- `src/office/`: templates created from Word and LibreOffice documents.
+- `src/office/`: templates created from Word and LibreOffice documents. `docx.rs` and
+  `odt.rs` read a `model.rs`, with common code in `read.rs`; `numbering.rs` and
+  `lists.rs` read the lists; `metafile/` converts EMF and WMF images; `write.rs`
+  writes the template.
 - `src/directives.rs`: layout markers.
 - `src/layout.rs`: block measurement in the real layout.
 - `src/convert/`: Markdown to Typst markup (`mod.rs`), with its images, tables, code,
-  anchors, formulas, diagrams and merged chapters.
+  anchors, formulas, diagrams, citations and merged chapters.
 - `src/math.rs`, `src/math/latex.rs`: LaTeX to Typst formulas, with the commands of
   `templates/math/`.
 - `src/mermaid.rs`: diagrams.
 - `src/refs.rs`: references and lists of figures.
+- `src/bibliography.rs`, `src/bibliography/bibtex.rs`: files of sources, read and
+  cleaned before Typst.
+- `src/lists.rs`: `lists` setting, turned into Typst rules.
+- `src/standards.rs`: PDF/A and PDF/UA, and messages of the PDF export.
+- `src/attachments.rs`: files attached to the PDF.
 - `src/remote.rs`: download of remote images.
 - `src/watch.rs`, `src/output.rs`: `--watch`, and replacement of the PDF in one step.
 - `src/html.rs`: HTML and Markdown in one stream of events.
 - `src/escape.rs`: Typst escaping.
 - `src/compile.rs`: Typst world (files, fonts) and PDF output.
+- `src/source.rs`: Typst source kept from one compilation to the next, so that Typst
+  reuses its layout.
 - `assets/style.typ`: default style, identical to `examples/style.typ`.
 - `templates/`: built-in templates. `report` uses the IBM Plex Sans font (OFL
   license, see `templates/report/fonts/LICENSE.txt`).

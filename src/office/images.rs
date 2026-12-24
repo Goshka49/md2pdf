@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use super::metafile;
 use super::model::Table;
-use super::package::{Package, MAX_COLUMNS, MAX_PIXELS};
+use super::package::{Package, MAX_COLUMNS, MAX_DRAWINGS, MAX_PIXELS};
 use super::xml::clean;
 
 /// Images copied to the template folder.
@@ -15,6 +15,8 @@ pub struct Images {
     pub warnings: Vec<String>,
     /// Pixels recolored so far.
     pixels: u64,
+    /// EMF and WMF images converted so far.
+    drawings: usize,
 }
 
 impl Images {
@@ -36,8 +38,17 @@ impl Images {
         let ext = path.rsplit('.').next().unwrap_or("").to_lowercase();
         // Drawings of Windows, which Typst cannot display.
         let name = if ["emf", "wmf", "emz", "wmz"].contains(&ext.as_str()) {
-            let svg = package.bytes(path).and_then(|data| metafile::to_svg(&data));
-            if svg.is_none() {
+            self.drawings += 1;
+            let svg = (self.drawings <= MAX_DRAWINGS)
+                .then(|| package.bytes(path))
+                .flatten()
+                .and_then(|data| metafile::to_svg(&data));
+            if self.drawings == MAX_DRAWINGS + 1 {
+                self.warnings.push(format!(
+                    "the model has more than {MAX_DRAWINGS} EMF or WMF images: the others are \
+                     skipped"
+                ));
+            } else if svg.is_none() && self.drawings <= MAX_DRAWINGS {
                 self.warnings.push(format!(
                     "{} image skipped, it cannot be read: save it as PNG or SVG in the model",
                     ext.to_uppercase()

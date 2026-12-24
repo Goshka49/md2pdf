@@ -18,6 +18,8 @@ binary, with no LaTeX and no browser to install.
   ordinary README are laid out, without visible tags.
 - **Technical documents**: LaTeX formulas, Mermaid diagrams drawn without a browser,
   numbered figures and tables with references to them.
+- **Company documents**: PDF/A for archiving, PDF/UA for accessibility, attached files,
+  citations with a list of sources.
 - **Clean page breaks**: short tables are kept whole, long ones continue on the
   next page and repeat their header.
 
@@ -101,6 +103,11 @@ md2pdf document.md --template my-brand
 "Table 3" with a [link to it](docs/references.md). See
 [`examples/technical.md`](examples/technical.md).
 
+**Archive, attach, cite.** `--pdf-standard a-2b` makes a PDF [to archive](docs/pdf-standards.md),
+and `ua-1` an accessible one. `attachments: data.xlsx` puts a [file inside the
+PDF](docs/attachments.md). With `bibliography: sources.bib`, `[@key, p. 12]`
+[cites a source](docs/bibliography.md).
+
 **Safe to share.** A document only reads the files of its own folder. To use
 others, such as shared images, [allow their
 folder](docs/settings.md#files-that-a-document-can-read). It never uses the network,
@@ -124,6 +131,7 @@ Full example: [`examples/report.md`](examples/report.md).
 | `--merge` | Makes a single PDF from all the inputs, in their order (see [One PDF from several files](docs/merge.md)). |
 | `--watch` | Converts again each time a file of the document changes, until Ctrl+C (see [Convert at each change](docs/watch.md)). |
 | `--remote-images` | Downloads the images in `https://` (see [Remote images](docs/remote-images.md)). |
+| `--pdf-standard <STANDARD>` | Makes a PDF that follows a standard, such as `a-2b` or `ua-1` (repeatable, see [PDF standards](docs/pdf-standards.md)). |
 | `--dry-run` | Checks the document without writing the PDF. |
 | `--strict` | Any warning is an error: no PDF is written for that file. |
 | `--completions <SHELL>` | Prints the completion script for `bash`, `zsh`, `fish`, `powershell` or `elvish`. |
@@ -156,6 +164,10 @@ the standard output too. In Windows PowerShell, which can change the data sent t
 | [Formulas](docs/math.md) | LaTeX formulas, numbers, look. |
 | [Diagrams](docs/diagrams.md) | Mermaid diagrams, themes, size. |
 | [References](docs/references.md) | Numbers of figures, tables, sections and formulas, lists of figures and tables. |
+| [Citations](docs/bibliography.md) | Sources of a `.bib` file, styles, list of sources. |
+| [Lists](docs/lists.md) | Bullets, numbers, indents. |
+| [PDF standards](docs/pdf-standards.md) | PDF/A for archiving, PDF/UA for accessibility. |
+| [Attached files](docs/attachments.md) | Files inside the PDF. |
 | [Merge](docs/merge.md) | One PDF from several files. |
 | [Watch](docs/watch.md) | PDF converted again at each change. |
 | [Remote images](docs/remote-images.md) | Images of the web, on request. |
