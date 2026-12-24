@@ -27,6 +27,16 @@ pub enum Directive {
     PageBreak,
 }
 
+impl std::fmt::Display for Directive {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Directive::PageBreak => write!(f, "<!-- page-break -->"),
+            Directive::Open(zone) => write!(f, "<!-- {} -->", zone.name()),
+            Directive::Close(zone) => write!(f, "<!-- /{} -->", zone.name()),
+        }
+    }
+}
+
 /// Recognizes a marker. Any other comment returns `None`.
 pub fn parse(html: &str) -> Option<Directive> {
     let name = html
