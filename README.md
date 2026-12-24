@@ -106,7 +106,7 @@ md2pdf document.md --template my-brand
 **Archive, attach, cite.** `--pdf-standard a-2b` makes a PDF [to archive](docs/pdf-standards.md),
 and `ua-1` an accessible one. `attachments: data.xlsx` puts a [file inside the
 PDF](docs/attachments.md). With `bibliography: sources.bib`, `[@key, p. 12]`
-[cites a source](docs/bibliography.md).
+[cites a source](docs/bibliography.md). See [`examples/company.md`](examples/company.md).
 
 **Safe to share.** A document only reads the files of its own folder. To use
 others, such as shared images, [allow their

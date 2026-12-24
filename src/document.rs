@@ -250,6 +250,8 @@ pub struct Document {
     pub access: Access,
     pub template: Template,
     pub standards: Standards,
+    /// Files that the PDF will hold.
+    pub attached: Vec<String>,
     /// Settings file of a parent folder, if one is used.
     pub config: Option<PathBuf>,
     pub warnings: Vec<String>,
@@ -629,6 +631,7 @@ pub fn build(args: &Args, inputs: &[Input]) -> Result<Document> {
     }
     let title = opening.heading.as_deref();
     let standards = Standards::read(&args.pdf_standard, &meta, title, &mut meta_warnings)?;
+    let attached = attachments::list(&meta);
     let head = properties(&meta, title)
         + &attachments::head(&meta)
         + &bibliography::head(&meta)
@@ -733,6 +736,7 @@ pub fn build(args: &Args, inputs: &[Input]) -> Result<Document> {
         access,
         template,
         standards,
+        attached,
         config: (config_dir != base_dir).then(|| config_dir.join(CONFIG_FILE)),
         warnings,
     })

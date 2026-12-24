@@ -405,6 +405,13 @@ impl<'a> Run<'a> {
                 say(&format!("note: settings read from {}", config.display()));
             }
         }
+        if !document.attached.is_empty() {
+            let files = document.attached.join(", ");
+            say(&format!(
+                "note: {}",
+                self.place(name, &format!("attached files: {files}"))
+            ));
+        }
         let compiler = Compiler::new(&document, name);
         let (doc, warnings) = compiler.compile();
         for warning in &warnings {

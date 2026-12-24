@@ -11,7 +11,7 @@
 ## Start
 
 Put the sources in a `.bib` file next to the document. Zotero, JabRef, Mendeley and most
-libraries on the web export this format ([example](../examples/sources.bib)):
+libraries on the web export this format ([example](../examples/sources.bib), used by [`company.md`](../examples/company.md)):
 
 ```bibtex
 @book{moreau2021,

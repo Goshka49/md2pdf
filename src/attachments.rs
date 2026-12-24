@@ -187,6 +187,17 @@ fn distinct(name: String, taken: &mut HashSet<String>) -> String {
     free.unwrap_or(name)
 }
 
+/// Files that the PDF will hold, as they are named on the computer. The person who
+/// converts the document of someone else has to know them.
+pub fn list(meta: &Metadata) -> Vec<String> {
+    let files = read(meta).unwrap_or_default();
+    let name = |file: &Attachment| {
+        let name = Path::new(file.path).file_name().unwrap_or_default();
+        name.to_string_lossy().into_owned()
+    };
+    files.iter().map(name).collect()
+}
+
 /// Typst code that attaches the files. It comes before the template.
 pub fn head(meta: &Metadata) -> String {
     let mut out = String::new();

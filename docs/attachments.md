@@ -41,6 +41,8 @@ attachments:
 - A document attaches the files that it [can
   read](settings.md#files-that-a-document-can-read), as for its images: those of its
   folder, or of a folder given with `--allow`. A missing file is an error.
+- md2pdf shows the names of the attached files in a note, so that a document received
+  from someone else does not add one without you knowing.
 - The type of a file comes from its extension.
 - The PDF holds the name of a file, never its folder. Two files with the same name become
   `data.csv` and `data-2.csv`.

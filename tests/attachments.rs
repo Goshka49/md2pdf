@@ -75,7 +75,8 @@ fn files_are_attached() {
     ] {
         for template in ["default", "report"] {
             let out = home.run(setting, &["--template", template]);
-            assert!(out.ok && out.err.is_empty(), "{setting}: {}", out.err);
+            assert!(out.ok, "{setting}: {}", out.err);
+            assert_eq!(out.err, "note: attached files: data.csv\n", "{setting}");
             assert!(out.has("(data.csv)"), "{setting}: no file");
             assert!(out.has("/text#2Fcsv"), "{setting}: no type");
         }
