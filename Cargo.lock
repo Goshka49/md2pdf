@@ -1710,6 +1710,7 @@ dependencies = [
  "anyhow",
  "clap",
  "clap_complete",
+ "flate2",
  "icu_segmenter",
  "image",
  "imagesize 0.15.0",

@@ -23,6 +23,8 @@ whatlang = "0.18.0"
 zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
 roxmltree = "0.21"
 ttf-parser = "0.25"
+# Compressed drawings of Windows (EMZ, WMZ).
+flate2 = "1.1"
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 merman = { version = "0.13.1", features = ["parity-svg"] }
 clap_complete = { version = "4.6.12", features = ["unstable-dynamic"] }
