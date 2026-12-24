@@ -95,7 +95,7 @@ fn nested_and_ordered_lists() {
 fn task_lists() {
     assert_eq!(
         conv("- [x] fait\n- [ ] à faire").body,
-        "- #text(font: \"DejaVu Sans Mono\", size: 1.25em)[☑] fait\n- #text(font: \"DejaVu Sans Mono\")[☐] à faire\n"
+        "- #text(font: \"DejaVu Sans Mono\", size: 1.25em)[☑] fait\n- #text(font: \"DejaVu Sans Mono\", size: 1.25em)[☐] à faire\n"
     );
 }
 
@@ -386,7 +386,7 @@ fn absolute_image_path_is_referenced() {
 fn task_list_with_paragraphs_keeps_its_boxes() {
     assert_eq!(
         conv("- [x] a\n\n- [ ] b").body,
-        "- #text(font: \"DejaVu Sans Mono\", size: 1.25em)[☑] a\n- #text(font: \"DejaVu Sans Mono\")[☐] b\n"
+        "- #text(font: \"DejaVu Sans Mono\", size: 1.25em)[☑] a\n- #text(font: \"DejaVu Sans Mono\", size: 1.25em)[☐] b\n"
     );
 }
 
