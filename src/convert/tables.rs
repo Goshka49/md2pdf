@@ -83,6 +83,10 @@ impl<'e> TypstWriter<'_, 'e> {
             layout.tall
         };
         self.sep();
+        if caption.is_none() {
+            // No number, even if something in the cells has one.
+            self.opened.clear();
+        }
         self.out.push_str(&match caption {
             None => format!("#block(breakable: {breakable})[#{table}]"),
             Some(caption) => format!(
@@ -321,10 +325,17 @@ pub(super) fn cell_words(items: &[Item]) -> Vec<Word> {
     // Open elements: whether each one changes the style.
     let mut open: Vec<[usize; 3]> = Vec::new();
     let mut style = [0usize; 3];
-    for (event, _) in items {
+    for (at, (event, _)) in items.iter().enumerate() {
         let [bold, italic, code] = style.map(|n| n > 0);
         match event {
             Event::Start(tag) => {
+                if matches!(tag, Tag::Link(url) if url.starts_with('#')) && {
+                    let content = &items[at + 1..];
+                    is_blank(&content[..end_of(content).unwrap_or(0)])
+                } {
+                    // About the width of the reference that this link shows.
+                    pieces.push(("Equation\u{a0}00", true, italic, false));
+                }
                 let change = [
                     matches!(tag, Tag::Strong | Tag::Heading { .. }),
                     matches!(tag, Tag::Emphasis),

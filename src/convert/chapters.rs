@@ -1,0 +1,209 @@
+//! Conversion of one document, or of several ones merged in the same PDF.
+
+use super::*;
+use crate::access::normalize;
+
+/// Markdown file of the document.
+pub struct Chapter<'a> {
+    pub markdown: &'a str,
+    pub opts: ConvertOptions,
+    /// The file: links of the other chapters can lead to it.
+    pub file: Option<PathBuf>,
+    /// Level 1 heading, for a chapter that has none.
+    pub title: Option<String>,
+}
+
+/// Name of the start of a chapter. No anchor of a document can hold this
+/// character.
+const START: &str = "\0";
+
+/// Where an internal link leads: a chapter, or the current one first and then
+/// the others, and the name of an anchor.
+type Destination = (Option<usize>, String);
+
+/// Destination of a link. `None` if it leaves the document. The disk is not
+/// read: an address can be the one of a network share.
+fn destination(chapters: &[Chapter], current: usize, url: &str) -> Option<Destination> {
+    if let Some(name) = url.strip_prefix('#') {
+        return Some((None, decode(name)));
+    }
+    if chapters.len() < 2 {
+        return None;
+    }
+    let (path, name) = url.split_once('#').unwrap_or((url, ""));
+    let folder = &chapters[current].opts.base_dir;
+    let found = [path.to_string(), decode(path)].iter().find_map(|path| {
+        let file = Some(normalize(&folder.join(path)));
+        chapters.iter().position(|chapter| chapter.file == file)
+    })?;
+    let name = if name.is_empty() {
+        START.to_string()
+    } else {
+        decode(name)
+    };
+    Some((Some(found), name))
+}
+
+/// Adds the title of a chapter, if it has no level 1 heading. Returns a warning
+/// when this title is not used.
+fn add_title(items: &mut Vec<Item>, title: &str) -> Option<String> {
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut headings = items.iter().enumerate();
+    let first = headings
+        .find(|(_, (event, _))| matches!(event, Event::Start(Tag::Heading { level: 1, .. })));
+    if let Some((at, _)) = first {
+        let content = &items[at + 1..];
+        let text = visible_text(&content[..end_of(content).unwrap_or(0)]);
+        return (text.trim() != title).then(|| {
+            format!("title of the header ignored, the chapter has a level 1 heading: {title}")
+        });
+    }
+    let tag = Tag::Heading {
+        level: 1,
+        align: None,
+        label: None,
+    };
+    let heading = [
+        (Event::Start(tag), 1),
+        (Event::Text(title.into()), 1),
+        (Event::End, 1),
+    ];
+    items.splice(0..0, heading);
+    None
+}
+
+/// Converts the chapters. `layouts` follows the order of the `probes` of a first
+/// conversion, one chapter after another.
+pub fn convert_chapters(chapters: &[Chapter], layouts: &[BlockLayout]) -> Vec<ConvertResult> {
+    // Kept for the line marks.
+    let texts: Vec<Cow<str>> = chapters
+        .iter()
+        .map(|chapter| match chapter.markdown {
+            text if text.contains(MARK) => text.replace(MARK, "\u{fffd}").into(),
+            text => text.into(),
+        })
+        .collect();
+    let texts: Vec<(Cow<str>, bool)> = texts
+        .iter()
+        .zip(chapters)
+        .map(|(text, chapter)| html::prepare(text, chapter.opts.math))
+        .collect();
+    let mut parts: Vec<Part> = texts
+        .iter()
+        .zip(chapters)
+        .map(|((text, definitions), chapter)| Part::read(text, *definitions, chapter))
+        .collect();
+
+    // Names that the links need, in each chapter and in all of them.
+    let mut wanted: Vec<Wanted> = chapters.iter().map(|_| Wanted::default()).collect();
+    let mut anywhere = Wanted::default();
+    for (current, part) in parts.iter().enumerate() {
+        for (url, content) in links(&part.items) {
+            match destination(chapters, current, url) {
+                Some((Some(chapter), name)) => wanted[chapter].add(name, content),
+                Some((None, name)) => anywhere.add(name, content),
+                None => {}
+            }
+        }
+    }
+    let mut names: Vec<HashMap<String, Target>> = Vec::new();
+    for ((part, wanted), chapter) in parts.iter_mut().zip(&wanted).zip(chapters) {
+        if wanted.has(START) {
+            part.items.insert(0, (Event::Anchor(START.to_string()), 1));
+        }
+        let prefix = &chapter.opts.prefix;
+        let (mut found, numbered) = resolve_anchors(&mut part.items, &[wanted, &anywhere], prefix);
+        if let Some(start) = found.get_mut(START).filter(|start| start.text == START) {
+            let file = chapter.file.as_ref().and_then(|file| file.file_stem());
+            start.text = file.unwrap_or_default().to_string_lossy().into_owned();
+        }
+        part.numbered = numbered;
+        names.push(found);
+    }
+
+    let mut results = Vec::new();
+    let mut start = 0;
+    for (current, (part, chapter)) in parts.into_iter().zip(chapters).enumerate() {
+        let targets = links(&part.items)
+            .filter_map(|(url, _)| {
+                let (place, name) = destination(chapters, current, url)?;
+                let target = match place {
+                    Some(place) => names[place].get(&name),
+                    None => names[current]
+                        .get(&name)
+                        .or_else(|| names.iter().find_map(|names| names.get(&name))),
+                };
+                Some((url.to_string(), target.cloned()))
+            })
+            .collect();
+        let layouts = layouts.get(start..).unwrap_or_default();
+        let result = part.write(&chapter.opts, targets, layouts);
+        start += result.probes.len();
+        results.push(result);
+    }
+    results
+}
+
+/// Chapter that was read.
+struct Part<'e> {
+    items: Vec<Item<'e>>,
+    warnings: Vec<(usize, String)>,
+    /// See `ConvertResult`.
+    title: Option<String>,
+    heading: Option<String>,
+    numbered: HashSet<String>,
+}
+
+impl<'e> Part<'e> {
+    fn read(markdown: &'e str, definitions: bool, chapter: &Chapter) -> Self {
+        let opts = &chapter.opts;
+        let html::Reading {
+            mut items,
+            mut warnings,
+        } = html::read(markdown, definitions, opts.math);
+        let heading = opening_title(&items).map(|(_, text)| text);
+        let title = if opts.extract_title {
+            extract_title(&mut items, opts.title.as_deref(), opts.keep_heading)
+        } else {
+            None
+        };
+        if let Some(title) = &chapter.title {
+            warnings.extend(add_title(&mut items, title).map(|warning| (1, warning)));
+        }
+        if let Some(line) = markdown.lines().position(|l| l.starts_with(":::")) {
+            warnings.push((
+                line + 1,
+                "`:::` blocks are not supported: use <!-- landscape --> … \
+                 <!-- /landscape --> or <!-- page-break -->"
+                    .to_string(),
+            ));
+        }
+        Self {
+            items,
+            warnings,
+            title,
+            heading,
+            numbered: HashSet::new(),
+        }
+    }
+
+    fn write(
+        self,
+        opts: &ConvertOptions,
+        targets: HashMap<String, Option<Target>>,
+        layouts: &[BlockLayout],
+    ) -> ConvertResult {
+        let mut w = TypstWriter::new(opts, targets);
+        w.numbered = self.numbered;
+        w.layouts = layouts;
+        w.warnings = self.warnings;
+        w.repeated_footnotes = repeated_footnotes(&self.items);
+        let (footnotes, body) = split_footnotes(self.items);
+        w.footnotes = footnotes;
+        w.blocks(&mut Events::new(body));
+        let mut result = w.finish();
+        result.title = self.title;
+        result.heading = self.heading;
+        result
+    }
+}

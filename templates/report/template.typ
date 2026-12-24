@@ -166,6 +166,7 @@
   show: text-look.with((font: font, font-size: 10pt) + meta, spacing: 1.1em)
   show figure.where(kind: table): set figure.caption(position: top)
   show figure.caption: set text(size: 0.9em, style: "italic")
+  show: figure-look.with(meta)
   set list(indent: 0.5em, spacing: 0.8em)
   set enum(indent: 0.5em, spacing: 0.8em)
 
@@ -316,9 +317,8 @@
     styled-title(look, title)
   }
 
-  // --- Table of contents (unless `toc: false` or --no-toc) ---
-  if not is-false(setting("toc", true)) {
-    show outline.entry.where(level: 1): set text(weight: "bold")
+  // --- Look of the table of contents, and of the lists of figures and tables ---
+  show outline: it => {
     show outline.entry: set block(above: 0.8em)
     let look = setting("toc-style", none)
     show heading: it => if look != none {
@@ -330,9 +330,16 @@
         line(length: 4cm, stroke: 0.75pt + luma(170))
       })
     }
+    it
+  }
+
+  // --- Table of contents (unless `toc: false` or --no-toc) ---
+  if not is-false(setting("toc", true)) {
+    show outline.entry.where(level: 1): set text(weight: "bold")
     outline(title: contents-title(meta), indent: 1.2em)
     pagebreak(weak: true)
   }
+  figure-lists(meta)
 
   body
 

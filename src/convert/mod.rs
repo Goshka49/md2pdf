@@ -1,7 +1,7 @@
 //! Markdown to Typst markup conversion.
 
 use crate::access::{Access, Refusal};
-use crate::directives::{Directive, Zone};
+use crate::directives::{Directive, List, Zone};
 use crate::disk;
 use crate::escape::{escape_string, escape_text, is_newline};
 use crate::html::{self, Event, Image, Item, Tag};
@@ -20,6 +20,7 @@ use typst::visualize::{
 };
 
 mod anchors;
+mod chapters;
 mod code;
 mod images;
 mod math;
@@ -27,6 +28,7 @@ mod mermaid;
 mod tables;
 
 use anchors::*;
+pub use chapters::{convert_chapters, Chapter};
 use code::*;
 use images::*;
 use mermaid::is_mermaid;
@@ -41,6 +43,9 @@ pub struct ConvertOptions {
     /// The template displays the document title: a level 1 heading opening the
     /// Markdown is not repeated in the body.
     pub extract_title: bool,
+    /// Keep this heading in the body, unless it repeats the title of the metadata:
+    /// it is the one of a chapter.
+    pub keep_heading: bool,
     /// Title given by the metadata, if any.
     pub title: Option<String>,
     /// Folder of the input Markdown file, used to resolve images.
@@ -57,6 +62,8 @@ pub struct ConvertOptions {
     pub mermaid: crate::mermaid::Options,
     /// Images that can be downloaded.
     pub remote: remote::Options,
+    /// Start of the Typst labels, which are unique in the whole PDF.
+    pub prefix: String,
 }
 
 impl Default for ConvertOptions {
@@ -64,6 +71,7 @@ impl Default for ConvertOptions {
         Self {
             auto_landscape: true,
             extract_title: false,
+            keep_heading: false,
             title: None,
             base_dir: PathBuf::new(),
             absolute_images: false,
@@ -72,6 +80,7 @@ impl Default for ConvertOptions {
             math: true,
             mermaid: Default::default(),
             remote: Default::default(),
+            prefix: String::new(),
         }
     }
 }
@@ -104,43 +113,13 @@ pub fn convert_with(
     opts: &ConvertOptions,
     layouts: &[BlockLayout],
 ) -> ConvertResult {
-    // Kept for the line marks.
-    let markdown: Cow<str> = if markdown.contains(MARK) {
-        markdown.replace(MARK, "\u{fffd}").into()
-    } else {
-        markdown.into()
+    let chapter = Chapter {
+        markdown,
+        opts: opts.clone(),
+        file: None,
+        title: None,
     };
-    let (markdown, definitions) = html::prepare(&markdown, opts.math);
-    let html::Reading {
-        mut items,
-        mut warnings,
-    } = html::read(&markdown, definitions, opts.math);
-    let heading = opening_title(&items).map(|(_, text)| text);
-    let title = if opts.extract_title {
-        extract_title(&mut items, opts.title.as_deref())
-    } else {
-        None
-    };
-    let targets = resolve_anchors(&mut items);
-    if let Some(line) = markdown.lines().position(|l| l.starts_with(":::")) {
-        warnings.push((
-            line + 1,
-            "`:::` blocks are not supported: use <!-- landscape --> … \
-             <!-- /landscape --> or <!-- page-break -->"
-                .to_string(),
-        ));
-    }
-    let mut w = TypstWriter::new(opts, targets);
-    w.layouts = layouts;
-    w.warnings = warnings;
-    w.repeated_footnotes = repeated_footnotes(&items);
-    let (footnotes, body) = split_footnotes(items);
-    w.footnotes = footnotes;
-    w.blocks(&mut Events::new(body));
-    let mut result = w.finish();
-    result.title = title;
-    result.heading = heading;
-    result
+    convert_chapters(&[chapter], layouts).remove(0)
 }
 
 /// Events left to read.
@@ -166,6 +145,12 @@ impl<'e> Events<'e> {
 
     fn peek(&self) -> Option<&Event<'e>> {
         self.items.as_slice().first().map(|(event, _)| event)
+    }
+
+    /// Next event that is not an anchor.
+    fn peek_after_anchors(&self) -> Option<&Event<'e>> {
+        let mut events = self.items.as_slice().iter().map(|(event, _)| event);
+        events.find(|event| !matches!(event, Event::Anchor(_)))
     }
 
     fn next_line(&self) -> usize {
@@ -232,9 +217,10 @@ fn first_heading(items: &[Item]) -> Option<(std::ops::Range<usize>, String)> {
 ///
 /// The title from the metadata replaces the one of the Markdown. When there are
 /// several level 1 headings, the first one is only removed if it repeats it.
-fn extract_title(items: &mut Vec<Item>, known: Option<&str>) -> Option<String> {
+fn extract_title(items: &mut Vec<Item>, known: Option<&str>, keep: bool) -> Option<String> {
     let mut found = None;
-    if let Some((place, text)) = opening_title(items) {
+    let opening = opening_title(items).filter(|_| !keep || known.is_none());
+    if let Some((place, text)) = opening {
         items.drain(place);
         found = Some(text);
     } else if let (Some(known), Some((place, text))) = (known, first_heading(items)) {
@@ -385,8 +371,21 @@ struct TypstWriter<'a, 'e> {
     /// Start of the headings just written: they follow the wide block they
     /// introduce onto its landscape page.
     headings_at: Option<usize>,
-    /// Label of each target of an internal link.
-    targets: HashMap<String, String>,
+    /// Target of each internal link, by its address. `None` if there is none.
+    targets: HashMap<String, Option<Target>>,
+    /// Labels of the targets whose number is shown. Marks are written around
+    /// these elements, for Typst to find them.
+    numbered: HashSet<String>,
+    /// Anchors to write just before the next block.
+    held: Vec<String>,
+    /// Numbered targets whose element is being written.
+    opened: Vec<String>,
+    /// The same for a formula, in a line of text.
+    before_math: Vec<String>,
+    /// Targets whose number was searched, and whether it is missing.
+    searched: HashMap<String, bool>,
+    /// Target of the link being written, if a `#` stands for its number.
+    number_of: Option<String>,
     /// Caption of the next table.
     table_caption: Option<String>,
     /// Caption of the next diagram.
@@ -405,7 +404,7 @@ struct TypstWriter<'a, 'e> {
 }
 
 impl<'a, 'e> TypstWriter<'a, 'e> {
-    fn new(opts: &'a ConvertOptions, targets: HashMap<String, String>) -> Self {
+    fn new(opts: &'a ConvertOptions, targets: HashMap<String, Option<Target>>) -> Self {
         Self {
             opts,
             out: String::new(),
@@ -424,6 +423,12 @@ impl<'a, 'e> TypstWriter<'a, 'e> {
             probes: Vec::new(),
             headings_at: None,
             targets,
+            numbered: HashSet::new(),
+            held: Vec::new(),
+            opened: Vec::new(),
+            before_math: Vec::new(),
+            searched: HashMap::new(),
+            number_of: None,
             table_caption: None,
             figure_caption: None,
             align: None,
@@ -483,13 +488,42 @@ impl<'a, 'e> TypstWriter<'a, 'e> {
         self.out.push_str(&format!("{MARK}{}{MARK}", self.line));
     }
 
-    /// Prepares the place of a block, after a blank line if needed.
+    /// Prepares the place of a block, after a blank line if needed, with the
+    /// anchors that lead to it.
     fn sep(&mut self) {
+        self.gap();
+        let start = self.out.len();
+        self.place_anchors();
+        if self.out.len() > start {
+            self.out.push_str("\n\n");
+        }
+    }
+
+    /// The same without the anchors, for what only changes the page.
+    fn gap(&mut self) {
         if self.pending_sep && !self.out.is_empty() {
             self.out.push_str("\n\n");
         }
         self.pending_sep = false;
         self.mark();
+    }
+
+    /// Writes the anchors kept for the next block.
+    fn place_anchors(&mut self) {
+        for label in std::mem::take(&mut self.held) {
+            self.write_anchor(&format!("#[#metadata(none)<{label}>]"));
+            if self.numbered.contains(&label) {
+                self.mark_target(&label, "from");
+                self.opened.push(label);
+            }
+        }
+    }
+
+    /// Mark before or after an element whose number is shown. In a table, it
+    /// stays in its cell, unlike the anchors.
+    fn mark_target(&mut self, label: &str, side: &str) {
+        self.out
+            .push_str(&format!("#[#metadata(none)<{label}-{side}>]"));
     }
 
     /// Writes something apart, inside another block. Returns its markup.
@@ -499,6 +533,7 @@ impl<'a, 'e> TypstWriter<'a, 'e> {
         let landscape_open = std::mem::take(&mut self.landscape_open);
         let headings_at = self.headings_at.take();
         let caption = self.table_caption.take();
+        let held = std::mem::take(&mut self.held);
         self.nested += 1;
         write(self);
         self.nested -= 1;
@@ -506,6 +541,7 @@ impl<'a, 'e> TypstWriter<'a, 'e> {
         self.landscape_open = landscape_open;
         self.headings_at = headings_at;
         self.table_caption = caption;
+        self.held = held;
         let markup = std::mem::replace(&mut self.out, out);
         trim_markup(&markup).trim_start().to_string()
     }
@@ -530,7 +566,7 @@ impl<'a, 'e> TypstWriter<'a, 'e> {
         match self.headings_at.take() {
             Some(at) => self.out.insert_str(at, OPEN),
             None => {
-                self.sep();
+                self.gap();
                 self.out.push_str(OPEN);
             }
         }
@@ -563,16 +599,26 @@ impl<'a, 'e> TypstWriter<'a, 'e> {
         match directive {
             Directive::PageBreak if matches!(self.zone, Some((Zone::Landscape, _))) => {
                 // Inside a landscape section, Typst only accepts `colbreak`.
-                self.sep();
+                self.gap();
                 self.out.push_str("#colbreak(weak: true)");
                 self.pending_sep = true;
             }
             Directive::PageBreak => self.page_break(),
+            Directive::List(list) => {
+                let name = list.name();
+                let probe = format!("missing-probe(md2pdf-is-empty(\"{name}\"))");
+                if self.measure(probe).missing {
+                    self.warn(empty_list(list));
+                }
+                self.sep();
+                self.out.push_str(&format!("#md2pdf-list(\"{name}\")"));
+                self.pending_sep = true;
+            }
             Directive::Open(zone) => {
                 self.close_zone();
                 self.zone = Some((zone, self.line));
                 if zone == Zone::Landscape {
-                    self.sep();
+                    self.gap();
                     self.out.push_str("#page(flipped: true)[\n");
                 }
             }
@@ -595,7 +641,7 @@ impl<'a, 'e> TypstWriter<'a, 'e> {
     }
 
     fn page_break(&mut self) {
-        self.sep();
+        self.gap();
         self.out.push_str("#pagebreak(weak: true)");
         self.pending_sep = true;
     }
@@ -621,10 +667,11 @@ impl<'a, 'e> TypstWriter<'a, 'e> {
     fn step(&mut self, it: &mut Events<'e>) -> bool {
         match it.peek() {
             None | Some(Event::End) => {
+                self.place_anchors();
                 it.next();
                 return false;
             }
-            Some(Event::Anchor(_)) => self.inline_step(it),
+            Some(Event::Anchor(_)) => self.hold_anchor(it),
             Some(Event::TaskListMarker(_)) if self.out.is_empty() => self.inline_step(it),
             Some(event) if event.is_block() => {
                 if let Some(event) = it.next() {
@@ -634,7 +681,8 @@ impl<'a, 'e> TypstWriter<'a, 'e> {
             // Text of a list item or a cell.
             Some(_) => {
                 self.line = it.next_line();
-                self.sep();
+                self.gap();
+                self.place_anchors();
                 self.inline(it);
                 self.pending_sep = true;
             }
@@ -642,8 +690,37 @@ impl<'a, 'e> TypstWriter<'a, 'e> {
         true
     }
 
-    /// Handles a block-level event.
+    /// Keeps an anchor for the block that follows.
+    fn hold_anchor(&mut self, it: &mut Events<'e>) {
+        if let Some(Event::Anchor(label)) = it.next() {
+            self.held.push(label);
+        }
+    }
+
+    /// Writes a block. One that can have a number is marked for the links that
+    /// show it.
     fn block(&mut self, ev: Event<'e>, it: &mut Events<'e>) {
+        let has_number = matches!(
+            &ev,
+            Event::Start(
+                Tag::Paragraph
+                    | Tag::Heading { .. }
+                    | Tag::Table(_)
+                    | Tag::CodeBlock(_)
+                    | Tag::Align(_)
+            )
+        );
+        let outer = std::mem::take(&mut self.opened);
+        self.write_block(ev, it);
+        for label in std::mem::replace(&mut self.opened, outer) {
+            if has_number {
+                self.mark_target(&label, "to");
+            }
+        }
+    }
+
+    /// Handles a block-level event.
+    fn write_block(&mut self, ev: Event<'e>, it: &mut Events<'e>) {
         self.line = it.line;
         // Blocks that are not wide close any open landscape section. Code,
         // tables and paragraphs decide for themselves.
@@ -682,13 +759,14 @@ impl<'a, 'e> TypstWriter<'a, 'e> {
             Event::Start(Tag::Paragraph) => {
                 let events = it.take_content();
                 if let Some(caption) = caption_of("Figure", &events) {
-                    if matches!(it.peek(), Some(Event::Start(Tag::CodeBlock(l))) if is_mermaid(l)) {
+                    if matches!(it.peek_after_anchors(), Some(Event::Start(Tag::CodeBlock(l))) if is_mermaid(l))
+                    {
                         self.figure_caption = Some(self.caption(&mut Events::new(caption)));
                         return;
                     }
                 }
                 if let Some(caption) = caption_of("Table", &events) {
-                    if matches!(it.peek(), Some(Event::Start(Tag::Table(_)))) {
+                    if matches!(it.peek_after_anchors(), Some(Event::Start(Tag::Table(_)))) {
                         self.table_caption = Some(self.caption(&mut Events::new(caption)));
                         return;
                     }
@@ -746,7 +824,7 @@ impl<'a, 'e> TypstWriter<'a, 'e> {
         let mut summary = None;
         // The summary comes first, or it is an ordinary paragraph.
         while matches!(it.peek(), Some(Event::Anchor(_))) {
-            self.inline_step(it);
+            self.hold_anchor(it);
         }
         if matches!(it.peek(), Some(Event::Start(Tag::Summary))) {
             it.next();
@@ -817,6 +895,13 @@ impl<'a, 'e> TypstWriter<'a, 'e> {
     /// Running text: escaped, with clickable web addresses.
     fn text(&mut self, text: &str) {
         let mut rest = text;
+        if let Some(label) = self.number_of.clone() {
+            while let Some((before, after)) = split_number(rest) {
+                self.push_text(before);
+                self.out.push_str(&format!("#md2pdf-number(\"{label}\");"));
+                rest = after;
+            }
+        }
         while let Some((before, url, after)) = split_url(rest).filter(|_| !self.in_link) {
             self.push_text(before);
             self.out.push_str(&format!(
@@ -974,10 +1059,20 @@ impl<'a, 'e> TypstWriter<'a, 'e> {
     fn inline_step(&mut self, it: &mut Events<'e>) {
         let event = it.next();
         self.line = it.line;
+        // An anchor leads to a formula if nothing is between them.
+        let before_math = match &event {
+            Some(event) if is_blank(&[(event.clone(), 0)]) => Vec::new(),
+            _ => std::mem::take(&mut self.before_math),
+        };
         match event {
             Some(Event::Text(t)) => self.text(&t),
             Some(Event::Code(c)) => self.raw_inline(&c),
-            Some(Event::Math { latex, display }) => self.math(&latex, display),
+            Some(Event::Math { latex, display }) => {
+                self.math(&latex, display);
+                for label in before_math.iter().filter(|_| display) {
+                    self.mark_target(label, "to");
+                }
+            }
             Some(Event::SoftBreak) => self.out.push(' '),
             Some(Event::HardBreak) => self.line_break(),
             Some(Event::Start(Tag::Strong)) => self.styled(it, '*', "strong"),
@@ -988,37 +1083,7 @@ impl<'a, 'e> TypstWriter<'a, 'e> {
                 it.next(); // End
                 self.out.push(']');
             }
-            Some(Event::Start(Tag::Link(url))) => {
-                let target = match url.strip_prefix('#') {
-                    None if link_problem(&url).is_some() => {
-                        self.warn_link(&url, it);
-                        None
-                    }
-                    None => Some(format!("\"{}\"", escape_string(&url))),
-                    Some(anchor) => {
-                        let label = self.targets.get(&decode(anchor)).cloned();
-                        if label.is_none() {
-                            self.warn(format!(
-                                "internal link without a matching heading: #{anchor}"
-                            ));
-                        }
-                        label.map(|l| format!("<{l}>"))
-                    }
-                };
-                if let Some(target) = target {
-                    let outer = self.anchors.replace(String::new());
-                    let start = std::mem::take(&mut self.out);
-                    self.link_text(it);
-                    let text = std::mem::replace(&mut self.out, start);
-                    // Typst does not find a target inside the link that leads to
-                    // it.
-                    let anchors = std::mem::replace(&mut self.anchors, outer);
-                    self.write_anchor(&anchors.unwrap_or_default());
-                    self.out.push_str(&format!("#link({target})[{text}]"));
-                } else {
-                    self.link_text(it);
-                }
-            }
+            Some(Event::Start(Tag::Link(url))) => self.link(&url, it),
             Some(Event::Image(image)) => self.inline_image(image),
             Some(Event::FootnoteReference(name)) => self.footnote_at(&name),
             Some(Event::TaskListMarker(checked)) => {
@@ -1026,8 +1091,82 @@ impl<'a, 'e> TypstWriter<'a, 'e> {
             }
             Some(Event::Anchor(label)) => {
                 self.write_anchor(&format!("#[#metadata(none)<{label}>]"));
+                if self.numbered.contains(&label) {
+                    self.mark_target(&label, "from");
+                    self.before_math.push(label);
+                }
             }
             _ => {}
+        }
+    }
+
+    /// Link, or its text alone if it leads nowhere. Consumes its end.
+    fn link(&mut self, url: &str, it: &mut Events<'e>) {
+        let internal = self.targets.get(url).cloned();
+        let blank = internal.is_some() && is_blank(it.content());
+        let target = match &internal {
+            Some(None) => {
+                self.warn(format!("internal link without a matching heading: {url}"));
+                None
+            }
+            Some(Some(target)) => {
+                if wants_number(it.content()) {
+                    self.check_number(url, target);
+                }
+                Some(format!("<{}>", target.label))
+            }
+            None if link_problem(url).is_some() => {
+                self.warn_link(url, it);
+                None
+            }
+            None => Some(format!("\"{}\"", escape_string(url))),
+        };
+        let internal = internal.flatten();
+        let Some(address) = target else {
+            self.link_text(it);
+            if blank {
+                let name = url.rsplit('#').next().unwrap_or(url);
+                self.push_text(&decode(name));
+            }
+            return;
+        };
+        let outer = self.anchors.replace(String::new());
+        let start = std::mem::take(&mut self.out);
+        let number_of = internal.as_ref().map(|target| target.label.clone());
+        let number_of = std::mem::replace(&mut self.number_of, number_of);
+        self.link_text(it);
+        self.number_of = number_of;
+        let text = std::mem::replace(&mut self.out, start);
+        // Typst does not find a target inside the link that leads to it.
+        let anchors = std::mem::replace(&mut self.anchors, outer);
+        self.write_anchor(&anchors.unwrap_or_default());
+        self.out.push_str(&match internal.filter(|_| blank) {
+            Some(target) => format!(
+                "#md2pdf-ref(\"{}\")[{}]",
+                target.label,
+                escape_text(&target.text.replace(is_newline, " "))
+            ),
+            None => format!("#link({address})[{text}]"),
+        });
+    }
+
+    /// Reports a link to something without a number, which only Typst knows.
+    fn check_number(&mut self, url: &str, target: &Target) {
+        let missing = match self.searched.get(&target.label) {
+            Some(missing) => *missing,
+            None => {
+                let label = &target.label;
+                let probe = format!("missing-probe(md2pdf-is-missing(\"{label}\"))");
+                let missing = self.measure(probe).missing;
+                self.searched.insert(label.clone(), missing);
+                missing
+            }
+        };
+        if missing {
+            self.warn(format!(
+                "link to something without a number: {url} (an image or a table needs a \
+                 caption, a heading the `numbering` setting)"
+            ));
         }
     }
 
@@ -1063,8 +1202,9 @@ impl<'a, 'e> TypstWriter<'a, 'e> {
         if let Some((n, in_heading)) = self.footnote_labels.get(name) {
             // The table of contents shows the headings before.
             let place = if *in_heading { "last" } else { "first" };
+            let prefix = &self.opts.prefix;
             self.out.push_str(&format!(
-                "#context {{ let n = query(<footnote-{n}>); if n != () {{ let at = \
+                "#context {{ let n = query(<{prefix}footnote-{n}>); if n != () {{ let at = \
                  n.{place}().location(); link(at, super(numbering(footnote.numbering, \
                  ..counter(footnote).at(at)))) }} }};"
             ));
@@ -1092,18 +1232,23 @@ impl<'a, 'e> TypstWriter<'a, 'e> {
         let warned = std::mem::replace(&mut self.nested_landscape_warned, true);
         let in_heading = std::mem::take(&mut self.in_heading);
         let in_link = std::mem::take(&mut self.in_link);
+        let number_of = self.number_of.take();
+        let opened = std::mem::take(&mut self.opened);
         let align = self.align.take();
         self.footnote_depth += 1;
         let body = self.apart(|w| w.blocks(&mut Events::new(events)));
         self.footnote_depth -= 1;
         self.align = align;
         self.in_link = in_link;
+        self.number_of = number_of;
+        self.opened = opened;
         self.in_heading = in_heading;
         self.nested_landscape_warned = warned;
         self.line = line;
         // In a heading, a label alone would be the one of the heading.
+        let prefix = &self.opts.prefix;
         let (start, end) = if self.repeated_footnotes.contains(name) {
-            ("#[", format!("<footnote-{n}>]"))
+            ("#[", format!("<{prefix}footnote-{n}>]"))
         } else {
             ("", String::new())
         };
@@ -1135,6 +1280,15 @@ impl<'a, 'e> TypstWriter<'a, 'e> {
             None => {}
         }
     }
+}
+
+/// Warning about a list that has nothing to show.
+pub fn empty_list(list: List) -> String {
+    let what = list.name();
+    format!(
+        "{list}: the document has no {what} with a caption, the list is not shown",
+        list = Directive::List(list)
+    )
 }
 
 /// Longest address that Typst accepts, in bytes.
