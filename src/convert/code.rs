@@ -18,12 +18,11 @@ impl<'e> TypstWriter<'_, 'e> {
 
     /// Raw code block, with an optional language.
     pub(super) fn code_block(&mut self, it: &mut Events<'e>, info: &str) {
-        let mut code = String::new();
-        for (event, _) in it.take_content() {
-            if let Event::Text(t) = event {
-                code.push_str(&t);
-            }
-        }
+        let code = code_text(it);
+        self.write_code(&code, info);
+    }
+
+    pub(super) fn write_code(&mut self, code: &str, info: &str) {
         // Typst knows more line breaks than Markdown.
         let code = code.replace("\r\n", "\n").replace(is_newline, "\n");
         let lang = sanitize_lang(info);
@@ -50,6 +49,17 @@ impl<'e> TypstWriter<'_, 'e> {
         self.out.push_str(&markup);
         self.pending_sep = true;
     }
+}
+
+/// Text of a code block. Consumes up to its end.
+pub(super) fn code_text(it: &mut Events) -> String {
+    it.take_content()
+        .iter()
+        .filter_map(|(event, _)| match event {
+            Event::Text(text) => Some(&**text),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Raw text given as a string. The semicolon ends the call: what follows is not
