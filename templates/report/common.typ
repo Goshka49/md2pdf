@@ -253,3 +253,63 @@
   ) if "header-text-color" in look
   body
 }
+
+// Text of some content, without its links, notes and labels.
+#let plain(it) = {
+  if type(it) == str { return it }
+  if type(it) != content { return "" }
+  if it.has("text") { plain(it.text) } else if it.has("children") {
+    it.children.map(plain).join()
+  } else if it.func() == footnote { "" } else if it.has("body") { plain(it.body) } else if it.has("child") {
+    plain(it.child)
+  } else if it == [ ] or it.func() == linebreak { " " }
+}
+
+// Content without its footnotes, which must stay where they are called.
+#let has-notes(it) = {
+  if type(it) != content { return false }
+  let inside = it.at("children", default: ()) + (it.at("body", default: none), it.at("child", default: none))
+  it.func() == footnote or inside.any(has-notes)
+}
+#let without-notes(it) = {
+  if not has-notes(it) { it } else if it.has("children") { it.children.map(without-notes).join() } else { plain(it) }
+}
+
+// List of the figures or of the tables that have a caption, with their pages.
+// It is an outline, as the table of contents: the template gives its look. An
+// empty list is not shown.
+#let list-target(name) = figure.where(kind: if name == "tables" { table } else { image }, outlined: true)
+#let has-figures(name) = query(list-target(name)).any(it => it.caption != none)
+#let figure-list(labels, name) = context if has-figures(name) {
+  show outline.entry: it => if has-notes(it.body()) {
+    let line = [#without-notes(it.body()) #box(width: 1fr, it.fill) #it.page()]
+    // Not a link: the style of links would change its look.
+    it.indented(it.prefix(), line)
+  } else { it }
+  outline(title: labels.at("list-of-" + name), target: list-target(name))
+}
+
+// Lists asked by the `figures` setting, after the table of contents.
+#let figure-lists(meta) = {
+  let look = meta.at("figures", default: none)
+  if type(look) != dictionary { return }
+  let names = (("list", "figures"), ("tables-list", "tables"))
+    .filter(((key, _)) => is-true(look.at(key, default: false)))
+    .map(((_, name)) => name)
+  for name in names { figure-list(read-labels(meta), name) }
+  context if names.any(has-figures) { pagebreak(weak: true) }
+}
+
+// Captions: their place and their text. The numbers are set before the template.
+#let figure-look(meta, body) = {
+  let look = meta.at("figures", default: none)
+  if type(look) != dictionary { look = (:) }
+  let place(key) = if read-align(look.at(key)).y == top { top } else { bottom }
+  show figure.where(kind: image): set figure.caption(position: place("position")) if "position" in look
+  show figure.where(kind: table): set figure.caption(position: place("table-position")) if "table-position" in look
+  let caption = look.at("caption", default: (:))
+  show figure.caption: set text(..text-options(caption))
+  show figure.caption: set align(read-align(caption.align).x) if "align" in caption
+  show figure.caption: it => decorate(caption, it)
+  body
+}

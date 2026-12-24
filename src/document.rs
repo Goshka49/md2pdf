@@ -456,6 +456,7 @@ pub fn build(args: &Args, inputs: &[Input]) -> Result<Document> {
         math: math::is_enabled(&meta),
         mermaid: mermaid::Options::read(&meta),
         remote,
+        prefix: String::new(),
     };
     let mut result = convert(markdown, &opts);
     if let (Some(title), None) = (&result.title, meta.get("title")) {
@@ -482,14 +483,32 @@ pub fn build(args: &Args, inputs: &[Input]) -> Result<Document> {
         &page_access,
         &mut meta_warnings,
     )?;
+    // Lists that the template shows.
+    let lists = refs::lists(&meta);
     let meta = meta_to_typst(&meta, &texts, &mut meta_warnings);
     let build = |body: &str| assemble(&template, style.as_deref(), &lang, &head, &meta, body);
 
-    if !result.probes.is_empty() {
-        let probed = format!("{}{}", result.body, layout::probe_markup(&result.probes));
+    let mut probes = result.probes.clone();
+    probes.extend(
+        lists
+            .iter()
+            .map(|(_, list)| format!("missing-probe(md2pdf-is-empty(\"{}\"))", list.name())),
+    );
+    if !probes.is_empty() {
+        let probed = format!("{}{}", result.body, layout::probe_markup(&probes));
         // A failure is left to the final compilation, which knows its line.
         if let Ok(doc) = compile::compile_doc(&build(&probed), &access, &template) {
-            result = convert_with(markdown, &opts, &layout::read(&doc));
+            let layouts = layout::read(&doc);
+            let blocks = layouts.len().min(result.probes.len());
+            let (blocks, empty) = layouts.split_at(blocks);
+            for ((key, list), _) in lists.iter().zip(empty).filter(|(_, e)| e.missing) {
+                let what = list.name();
+                meta_warnings.push(format!(
+                    "figures.{key}: the document has no {what} with a caption, the list is not \
+                     shown"
+                ));
+            }
+            result = convert_with(markdown, &opts, blocks);
         }
     }
     let mut warnings = result.warnings;

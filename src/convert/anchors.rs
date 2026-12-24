@@ -10,19 +10,170 @@ pub(super) struct Place {
     /// unique: a heading in a table gets an anchor instead.
     pub(super) heading: Option<usize>,
     pub(super) names: Vec<String>,
+    /// Text of a heading.
+    pub(super) text: Option<String>,
 }
 
-/// Gives a Typst label to the headings and anchors targeted by internal links
-/// (`[text](#heading)`), and removes the other anchors. Returns the label of
-/// each target.
-pub(super) fn resolve_anchors(items: &mut Vec<Item>) -> HashMap<String, String> {
-    let wanted: HashSet<String> = items
-        .iter()
-        .filter_map(|(event, _)| match event {
-            Event::Start(Tag::Link(url)) => url.strip_prefix('#').map(decode),
-            _ => None,
+/// Where an internal link leads.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Target {
+    pub(super) label: String,
+    /// Shown by a link without a text when the target has no number.
+    pub(super) text: String,
+}
+
+/// Names that the links lead to.
+#[derive(Default)]
+pub(super) struct Wanted {
+    names: HashSet<String>,
+    /// Those whose number is shown.
+    numbered: HashSet<String>,
+}
+
+impl Wanted {
+    pub(super) fn add(&mut self, name: String, content: &[Item]) {
+        if wants_number(content) {
+            self.numbered.insert(name.clone());
+        }
+        self.names.insert(name);
+    }
+}
+
+/// Links of a document: address and content.
+pub(super) fn links<'i, 'e>(
+    items: &'i [Item<'e>],
+) -> impl Iterator<Item = (&'i str, &'i [Item<'e>])> {
+    items.iter().enumerate().filter_map(|(at, (event, _))| {
+        let Event::Start(Tag::Link(url)) = event else {
+            return None;
+        };
+        let content = &items[at + 1..];
+        Some((&**url, &content[..end_of(content).unwrap_or(0)]))
+    })
+}
+
+/// Whether a link shows the number of its target: it has no text, or a `#`
+/// stands for the number.
+pub(super) fn wants_number(content: &[Item]) -> bool {
+    is_blank(content)
+        || content
+            .iter()
+            .any(|(event, _)| matches!(event, Event::Text(t) if split_number(t).is_some()))
+}
+
+/// Whether nothing is shown there.
+pub(super) fn is_blank(items: &[Item]) -> bool {
+    items.iter().all(|(event, _)| match event {
+        Event::Text(text) => text.trim().is_empty(),
+        Event::SoftBreak | Event::HardBreak | Event::Anchor(_) => true,
+        _ => false,
+    })
+}
+
+/// Text around the first `#` that is a word by itself, unlike those of `C#` and
+/// `#1`.
+pub(super) fn split_number(text: &str) -> Option<(&str, &str)> {
+    let before = |c: char| c.is_whitespace() || "([{\"'«“‘".contains(c);
+    let after = |c: char| c.is_whitespace() || ")]}\"'».,;:!?…”’".contains(c);
+    text.match_indices('#')
+        .map(|(at, _)| (&text[..at], &text[at + 1..]))
+        .find(|(start, end)| {
+            start.chars().next_back().is_none_or(before) && end.chars().next().is_none_or(after)
         })
-        .collect();
+}
+
+/// Puts the anchors of an image or of a caption before its paragraph: they lead
+/// to the figure or to the table. An anchor does not need a paragraph of its own.
+pub(super) fn hoist_anchors(items: Vec<Item>) -> Vec<Item> {
+    if !items.iter().any(|(e, _)| matches!(e, Event::Anchor(_))) {
+        return items;
+    }
+    let mut out: Vec<Item> = Vec::with_capacity(items.len());
+    // Whether each open element aligns its content: several images are then on
+    // the same line.
+    let mut open: Vec<bool> = Vec::new();
+    let mut at = 0;
+    while let Some(item) = items.get(at) {
+        at += 1;
+        match &item.0 {
+            Event::Start(Tag::Paragraph) => {}
+            event => {
+                match event {
+                    Event::Start(tag) => open.push(matches!(tag, Tag::Align(_))),
+                    Event::End => {
+                        open.pop();
+                    }
+                    _ => {}
+                }
+                out.push(item.clone());
+                continue;
+            }
+        }
+        let content = &items[at..];
+        let content = &content[..end_of(content).unwrap_or(content.len())];
+        let end = at + content.len();
+        let is_anchor = |item: &&Item| matches!(item.0, Event::Anchor(_));
+        let rest: Vec<Item> = content.iter().filter(|i| !is_anchor(i)).cloned().collect();
+        let start = rest.iter().position(|i| !is_blank(std::slice::from_ref(i)));
+        let rest = &rest[start.unwrap_or(rest.len())..];
+        let images = standalone_images(rest).map_or(0, |images| images.len());
+        let has_anchor = content.iter().any(|item| is_anchor(&item));
+        if has_anchor && (images == 1 || images > 1 && !open.contains(&true)) {
+            // Each image is a figure, with the anchors before it.
+            for part in content {
+                match &part.0 {
+                    Event::Anchor(_) => out.push(part.clone()),
+                    Event::Image(_) => out.extend([
+                        (Event::Start(Tag::Paragraph), part.1),
+                        part.clone(),
+                        (Event::End, part.1),
+                    ]),
+                    _ => {}
+                }
+            }
+        } else if has_anchor && (rest.is_empty() || is_caption(rest, &items[end..])) {
+            out.extend(content.iter().filter(is_anchor).cloned());
+            if !rest.is_empty() {
+                out.push(item.clone());
+                out.extend_from_slice(rest);
+                out.push((Event::End, item.1));
+            }
+        } else {
+            out.push(item.clone());
+            out.extend_from_slice(content);
+            out.extend(items.get(end).cloned());
+        }
+        at = end + 1;
+    }
+    out
+}
+
+/// Whether a paragraph is the caption of the element that comes after it.
+fn is_caption(items: &[Item], after: &[Item]) -> bool {
+    // The end of the paragraph, then maybe paragraphs that hold only an anchor.
+    let next = after.iter().map(|(event, _)| event).find(|event| {
+        !matches!(
+            event,
+            Event::End | Event::Anchor(_) | Event::Start(Tag::Paragraph)
+        )
+    });
+    match next {
+        Some(Event::Start(Tag::Table(_))) => caption_of("Table", items).is_some(),
+        Some(Event::Start(Tag::CodeBlock(l))) if is_mermaid(l) => {
+            caption_of("Figure", items).is_some()
+        }
+        _ => false,
+    }
+}
+
+/// Gives a Typst label to the headings and anchors that links need, and removes
+/// the other anchors. Returns the target of each name, and the labels of those
+/// whose number is shown.
+pub(super) fn resolve_anchors(
+    items: &mut Vec<Item>,
+    wanted: &Wanted,
+    prefix: &str,
+) -> (HashMap<String, Target>, HashSet<String>) {
     let mut places: Vec<Place> = Vec::new();
     // Anchors that stand just before a heading: they lead to it.
     let mut waiting: Vec<Place> = Vec::new();
@@ -45,6 +196,7 @@ pub(super) fn resolve_anchors(items: &mut Vec<Item>) -> HashMap<String, String> 
                             at,
                             heading: table.is_none().then_some(rank),
                             names: Vec::new(),
+                            text: None,
                         };
                         if table.is_none() {
                             let names = waiting.drain(..).flat_map(|p| p.names);
@@ -73,6 +225,7 @@ pub(super) fn resolve_anchors(items: &mut Vec<Item>) -> HashMap<String, String> 
                     let mut names = heading_names(&text, &mut seen);
                     names.append(&mut place.names);
                     place.names = names;
+                    place.text = Some(text.split_whitespace().collect::<Vec<_>>().join(" "));
                     places.push(place);
                 }
             }
@@ -83,6 +236,7 @@ pub(super) fn resolve_anchors(items: &mut Vec<Item>) -> HashMap<String, String> 
                     at,
                     heading: None,
                     names: vec![name.clone()],
+                    text: None,
                 }),
             },
             event => {
@@ -96,25 +250,34 @@ pub(super) fn resolve_anchors(items: &mut Vec<Item>) -> HashMap<String, String> 
     }
     places.append(&mut waiting);
 
-    let mut targets: HashMap<String, String> = HashMap::new();
+    let mut targets: HashMap<String, Target> = HashMap::new();
+    let mut numbered: HashSet<String> = HashSet::new();
     let mut labels: HashMap<usize, (String, bool)> = HashMap::new();
     for (rank, place) in places.into_iter().enumerate() {
-        for name in place.names.into_iter().filter(|n| wanted.contains(n)) {
+        for name in place.names.into_iter().filter(|n| wanted.names.contains(n)) {
             if targets.contains_key(&name) {
                 continue;
             }
             let label = labels
                 .entry(place.at)
                 .or_insert_with(|| match place.heading {
-                    Some(rank) => (format!("heading-{rank}"), true),
-                    None => (format!("anchor-{}", rank + 1), false),
+                    Some(rank) => (format!("{prefix}heading-{rank}"), true),
+                    None => (format!("{prefix}anchor-{}", rank + 1), false),
                 });
-            targets.insert(name, label.0.clone());
+            if wanted.numbered.contains(&name) {
+                numbered.insert(label.0.clone());
+            }
+            let text = place.text.clone().filter(|text| !text.is_empty());
+            let target = Target {
+                label: label.0.clone(),
+                text: text.unwrap_or_else(|| name.clone()),
+            };
+            targets.insert(name, target);
         }
     }
     let has_anchor = items.iter().any(|(e, _)| matches!(e, Event::Anchor(_)));
     if labels.is_empty() && !has_anchor {
-        return targets;
+        return (targets, numbered);
     }
     let mut out = Vec::with_capacity(items.len());
     for (at, (mut event, line)) in std::mem::take(items).into_iter().enumerate() {
@@ -132,8 +295,8 @@ pub(super) fn resolve_anchors(items: &mut Vec<Item>) -> HashMap<String, String> 
             event => out.push((event, line)),
         }
     }
-    *items = out;
-    targets
+    *items = hoist_anchors(out);
+    (targets, numbered)
 }
 
 /// Possible anchors of a heading, most reliable first.

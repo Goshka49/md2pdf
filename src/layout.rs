@@ -3,13 +3,16 @@
 //! The width of a table or code block depends on the style (font, margins, page
 //! size). The document is therefore compiled once with one probe per block,
 //! then converted again using the measurements.
+//!
+//! Probes also tell which references have no number, and which lists are empty.
 
 use typst::foundations::{Label, Value};
 use typst::introspection::{Introspector, MetadataElem};
 use typst::utils::PicoStr;
 use typst_layout::PagedDocument;
 
-/// Room taken by a block.
+/// What a probe tells: the room taken by a block, or whether a reference or a
+/// list shows something.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BlockLayout {
     /// Too wide for a portrait page.
@@ -18,6 +21,8 @@ pub struct BlockLayout {
     pub tall: bool,
     /// Too tall, in landscape, to be kept in one piece.
     pub tall_landscape: bool,
+    /// Reference to an element without a number, or empty list.
+    pub missing: bool,
 }
 
 const LABEL: &str = "md2pdf-layout";
@@ -50,6 +55,8 @@ const HELPERS: &str = r#"
   let table-probe(words, content) = {
     (md2pdf-min-widths(words).sum() > w, tall(content, w, h), tall(content, lw, lh))
   }
+  // A reference finds no number, or a list nothing.
+  let missing-probe(is-missing) = (false, false, false, is-missing)
 "#;
 
 /// Markup appended to the document to measure its blocks.
@@ -80,6 +87,7 @@ pub fn read(doc: &PagedDocument) -> Vec<BlockLayout> {
                 wide: flag(b.as_slice().first()),
                 tall: flag(b.as_slice().get(1)),
                 tall_landscape: flag(b.as_slice().get(2)),
+                missing: flag(b.as_slice().get(3)),
             },
             _ => BlockLayout::default(),
         })
