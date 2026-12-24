@@ -28,6 +28,13 @@ const STARTER: &[(&str, &str)] = &[
     ),
 ];
 
+/// Typst code of the formulas, in the virtual file tree. No template can take
+/// its place.
+const MATH: (&str, &[u8]) = (
+    "@md2pdf/math.typ",
+    include_bytes!("../templates/math/math.typ"),
+);
+
 type Files = &'static [(&'static str, &'static [u8])];
 
 /// Templates shipped in the binary.
@@ -244,12 +251,14 @@ impl Template {
     /// Reads a file from the virtual template tree, so that a template can
     /// import `/@templates/report/template.typ`.
     ///
-    /// Returns `None` if the path is not a template path.
+    /// The code of the formulas is read here too. Returns `None` if the path is
+    /// none of these.
     pub fn read(&self, path: &str) -> Option<std::io::Result<Cow<'static, [u8]>>> {
-        let rest = path
-            .trim_start_matches('/')
-            .strip_prefix(VIRTUAL_DIR)?
-            .strip_prefix('/')?;
+        let path = path.trim_start_matches('/');
+        if path == MATH.0 {
+            return Some(Ok(Cow::Borrowed(MATH.1)));
+        }
+        let rest = path.strip_prefix(VIRTUAL_DIR)?.strip_prefix('/')?;
         let (name, file) = rest.split_once('/')?;
         let (dir, access) = match &self.dir {
             Some(dir) if name == self.name => (Some(dir.clone()), self.access.as_ref()),
@@ -395,6 +404,7 @@ mod tests {
         let t = Template::find("./house", dir.path(), None).unwrap();
         assert_eq!(&*t.read(&t.entry()).unwrap().unwrap(), b"x");
         assert!(t.read("/@templates/report/template.typ").unwrap().is_ok());
+        assert!(t.read("/@md2pdf/math.typ").unwrap().is_ok());
         assert!(t.read("/image.png").is_none());
     }
 }
