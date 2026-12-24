@@ -3,9 +3,11 @@
 use crate::access::Access;
 use crate::convert::{self, convert, convert_chapters, Chapter, ConvertOptions, ConvertResult};
 use crate::escape::{escape_string, escape_text};
+use crate::layout::BlockLayout;
 use crate::meta::{self, Metadata, Value};
 use crate::pages::{self, Origin, Place};
 use crate::settings::{self, Source};
+use crate::source::Use;
 use crate::standards::Standards;
 use crate::template::{self, Template};
 use crate::{
@@ -667,31 +669,50 @@ pub fn build(args: &Args, inputs: &[Input]) -> Result<Document> {
         )
     };
 
-    let count: usize = results.iter().map(|result| result.probes.len()).sum();
-    let mut probes: Vec<String> = Vec::new();
-    probes.extend(results.iter().flat_map(|result| result.probes.clone()));
+    let mut probes: Vec<String> = results.iter().flat_map(|r| r.probes.clone()).collect();
+    let count = probes.len();
     probes.extend(
         lists
             .iter()
             .map(|(_, list)| format!("missing-probe(md2pdf-is-empty(\"{}\"))", list.name())),
     );
-    if !probes.is_empty() {
-        let body = Body::new(&results, inputs, new_page).text;
-        let probed = format!("{body}{}", layout::probe_markup(&probes));
-        // A failure is left to the final compilation, which knows its line.
-        if let Ok(doc) = compile::compile_doc(&build(&probed), &access, &template) {
-            let layouts = layout::read(&doc);
-            let blocks = layouts.len().min(count);
-            let (blocks, empty) = layouts.split_at(blocks);
-            for ((key, list), _) in lists.iter().zip(empty).filter(|(_, e)| e.missing) {
-                let what = list.name();
-                meta_warnings.push(format!(
-                    "figures.{key}: the document has no {what} with a caption, the list is not \
-                     shown"
-                ));
-            }
-            results = convert_chapters(&chapters, blocks);
+    let mut layouts = vec![BlockLayout::default(); probes.len()];
+    // A failure is left to the final compilation, which knows its line.
+    let mut measure = |which: &[usize], before: &str, goal| {
+        let asked = which.iter().map(|&i| probes[i].as_str());
+        let source = build(&format!("{before}{}", layout::probe_markup(asked)));
+        let doc = compile::compile_step(&source, goal, &access, &template);
+        let found = doc.map(|doc| layout::read(&doc)).unwrap_or_default();
+        for (&i, found) in which.iter().zip(found) {
+            layouts[i] = found;
         }
+        convert_chapters(&chapters, &layouts[..count])
+    };
+    // The blocks first, without the document: this is faster, and the document is
+    // then laid out in its final form. The Typst code of the user could make them
+    // depend on the document.
+    let has_code = style.is_some() || template.has_code();
+    let (alone, linked): (Vec<usize>, Vec<usize>) =
+        (0..probes.len()).partition(|&i| !has_code && layout::is_alone(&probes[i]));
+    if !alone.is_empty() {
+        results = measure(&alone, "", Use::Blocks);
+        if !args.watch {
+            compile::free_memory();
+        }
+    }
+    if !linked.is_empty() {
+        let body = Body::new(&results, inputs, new_page).text;
+        results = measure(&linked, &body, Use::Probes);
+    }
+    for ((key, list), _) in lists
+        .iter()
+        .zip(&layouts[count..])
+        .filter(|(_, e)| e.missing)
+    {
+        let what = list.name();
+        meta_warnings.push(format!(
+            "figures.{key}: the document has no {what} with a caption, the list is not shown"
+        ));
     }
     let body = Body::new(&results, inputs, new_page);
     let mut warnings = chapter_warnings(results, inputs);
