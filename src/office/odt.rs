@@ -5,31 +5,17 @@ use std::collections::HashMap;
 use anyhow::{bail, Result};
 use roxmltree::{Document, Node};
 
-use super::{
-    attr, child, find, font_name, font_size, hex, language, number, path, plain, property, Align,
-    Block, Cell, Fill, Heading, Image, Images, Line, Model, Package, Page, Par, ParStyle, Placed,
-    Point, Role, Run, Section, Segment, Shape, Stroke, Table, TableStyle, TextStyle, KNOWN,
-    MAX_COLUMNS, MAX_STOPS, MAX_TABS,
+use super::fields::{property, KNOWN};
+use super::images::Images;
+use super::model::{
+    height, plain, Align, Block, Cell, Fill, Heading, Line, Model, Page, Par, ParStyle, Placed,
+    Point, Role, Run, Section, Segment, Shape, Stroke, Table, TableStyle, TextStyle,
 };
-
-/// A length in points. Percentages have no length of their own.
-pub fn length(value: &str) -> Option<f64> {
-    let value = value.trim();
-    let split = value
-        .find(|c: char| c.is_ascii_alphabetic() || c == '%')
-        .unwrap_or(value.len());
-    let amount = number(Some(&value[..split]))?;
-    let unit = match &value[split..] {
-        "" | "pt" => 1.0,
-        "cm" => 72.0 / 2.54,
-        "mm" => 72.0 / 25.4,
-        "in" => 72.0,
-        "pc" => 12.0,
-        "px" => 0.75,
-        _ => return None,
-    };
-    Some(amount * unit)
-}
+use super::package::{Package, MAX_COLUMNS, MAX_STOPS, MAX_TABS};
+use super::read::{
+    align, chain, has_look, is_drawn, known_shape, line, table_look, valign, whole_image, Inline,
+};
+use super::xml::{attr, child, find, font_name, font_size, hex, language, length, number, path};
 
 fn percent(value: &str) -> Option<f64> {
     Some(number(value.trim().strip_suffix('%'))? / 100.0)
@@ -228,8 +214,7 @@ fn border(value: Option<&String>) -> Stroke {
         return None;
     }
     let width = value.split_whitespace().find_map(length).unwrap_or(0.5);
-    let color = value.split_whitespace().find_map(hex);
-    Some((width.max(0.25), color.unwrap_or_else(|| "#000000".into())))
+    line(width, value.split_whitespace().find_map(hex))
 }
 
 /// Border of one side, or the one written for all sides.
@@ -250,24 +235,6 @@ fn padding(props: &Props) -> [f64; 4] {
             .and_then(|v| length(v))
             .unwrap_or(0.0)
     })
-}
-
-fn align(value: &str) -> Option<Align> {
-    Some(match value {
-        "left" | "start" => Align::Left,
-        "center" => Align::Center,
-        "right" | "end" => Align::Right,
-        "justify" => Align::Justify,
-        _ => return None,
-    })
-}
-
-fn valign(value: Option<&String>) -> &'static str {
-    match value.map(String::as_str) {
-        Some("middle") => "horizon",
-        Some("bottom") => "bottom",
-        _ => "top",
-    }
 }
 
 fn props(node: Node) -> Props {
@@ -352,58 +319,6 @@ fn read_layout(node: Node) -> Layout {
             .and_then(|n| attr(n, "href"))
             .map(str::to_string),
     }
-}
-
-/// Height of blocks, estimated without the font metrics.
-pub(super) fn height(blocks: &[Block]) -> f64 {
-    blocks
-        .iter()
-        .map(|block| match block {
-            Block::Par(par) => {
-                let mut size: f64 = 0.0;
-                let mut image: f64 = 0.0;
-                let mut lines = 1.0;
-                for run in &par.runs {
-                    match run {
-                        Run::Text(_, s) | Run::Field(_, s) => {
-                            size = size.max(s.size.unwrap_or(0.0))
-                        }
-                        Run::Image(i) => image = image.max(i.height),
-                        Run::Break => lines += 1.0,
-                        _ => {}
-                    }
-                }
-                if size == 0.0 {
-                    size = par.mark.size.unwrap_or(12.0);
-                }
-                let line = match par.style.line {
-                    Some(Line::Times(n)) => size * 1.2 * n,
-                    Some(Line::Exact(h)) => h,
-                    None => size * 1.2,
-                };
-                let gaps = par
-                    .style
-                    .rule_above
-                    .as_ref()
-                    .and(par.style.gap_above)
-                    .unwrap_or(0.0)
-                    + par
-                        .style
-                        .rule_below
-                        .as_ref()
-                        .and(par.style.gap_below)
-                        .unwrap_or(0.0);
-                let space = par.style.above.unwrap_or(0.0) + par.style.below.unwrap_or(0.0);
-                line.max(image) + line * (lines - 1.0) + space + gaps
-            }
-            Block::Table(table) => table
-                .rows
-                .iter()
-                .map(|row| row.iter().map(|c| height(&c.blocks)).fold(0.0, f64::max))
-                .sum(),
-            _ => 0.0,
-        })
-        .sum()
 }
 
 impl<'d, 'i> Reader<'_, 'd, 'i> {
@@ -537,16 +452,9 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
 
     /// Style and its parents, nearest first, then the default of the family.
     fn chain(&self, family: &str, name: &str) -> Vec<&Style> {
-        let mut chain = Vec::new();
-        let mut next = self.get(family, name);
-        while let Some(style) = next {
-            chain.push(style);
-            // A loop in a damaged file must not hang.
-            if chain.len() > 20 {
-                break;
-            }
-            next = style.parent.as_ref().and_then(|p| self.get(family, p));
-        }
+        let mut chain = chain(self.get(family, name), |s| {
+            self.get(family, s.parent.as_deref()?)
+        });
         let default = (Scope::Common, family.to_string(), String::new());
         chain.extend(self.styles.get(&default));
         chain
@@ -726,14 +634,11 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
             back.push(Block::Placed(placed));
         }
         if let Some(file) = image.and_then(|t| self.images.add(self.package, &t)) {
-            back.push(Block::Placed(full(Shape::Image(Image {
+            back.push(Block::Placed(full(whole_image(
                 file,
-                width: page.width,
-                height: page.height,
-                crop: [0.0; 4],
-                flip: (false, false),
-                fade: 0.0,
-            }))));
+                page.width,
+                page.height,
+            ))));
         }
         section.header.splice(0..0, back.clone());
         if let Some((header, _)) = &mut section.first {
@@ -885,7 +790,7 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
     fn inline(&mut self, parent: Node, base: &TextStyle, line: &mut Inline) {
         for node in parent.children() {
             if node.is_text() {
-                line.text(node.text().unwrap_or(""), base);
+                add_text(&mut line.par, node.text().unwrap_or(""), base);
                 continue;
             }
             let field = |name: &str| Run::Field(name.to_string(), base.clone());
@@ -1027,10 +932,7 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
         if anchor == "as-char" {
             for mut shape in shapes {
                 (shape.x, shape.y) = (0.0, 0.0);
-                line.par.runs.push(match shape.shape {
-                    Shape::Image(image) if shape.fill.is_none() => Run::Image(image),
-                    _ => Run::Placed(shape),
-                });
+                line.push_shape(shape);
             }
             return;
         }
@@ -1143,14 +1045,7 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
                         let Some(file) = self.images.add(self.package, target) else {
                             return;
                         };
-                        Shape::Image(Image {
-                            file,
-                            width,
-                            height,
-                            crop: [0.0; 4],
-                            flip: (false, false),
-                            fade: 0.0,
-                        })
+                        whole_image(file, width, height)
                     }
                     None if text_box.is_some() => Shape::Rect,
                     None => return,
@@ -1184,7 +1079,7 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
         let mut placed = Placed::new(shape, x, y, width, height);
         placed.rotation = rotation;
         placed.inset = padding(&style);
-        placed.valign = valign(style.get("textarea-vertical-align"));
+        placed.valign = valign(get("textarea-vertical-align"));
 
         let frame = is(node, "frame");
         let opacity = get("opacity").and_then(percent).unwrap_or(1.0);
@@ -1198,14 +1093,7 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
             Some("bitmap") => {
                 let target = get("fill-image-name").and_then(|n| self.fill_images.get(n).cloned());
                 if let Some(file) = target.and_then(|t| self.images.add(self.package, &t)) {
-                    placed.shape = Shape::Image(Image {
-                        file,
-                        width,
-                        height,
-                        crop: [0.0; 4],
-                        flip: (false, false),
-                        fade: 0.0,
-                    });
+                    placed.shape = whole_image(file, width, height);
                 }
                 None
             }
@@ -1219,7 +1107,7 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
         } else {
             let color = get("stroke-color").and_then(hex);
             let width = get("stroke-width").and_then(length).unwrap_or(0.0);
-            Some((width.max(0.25), color.unwrap_or_else(|| "#000000".into())))
+            line(width, color)
         };
         self.shape_text = attr(node, "text-style-name").map(str::to_string);
         let text = self.blocks_in_shape(text_box.unwrap_or(node));
@@ -1231,11 +1119,7 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
         {
             placed.text = text;
         }
-        if placed.fill.is_some()
-            || placed.stroke.is_some()
-            || !placed.text.is_empty()
-            || matches!(placed.shape, Shape::Image(_))
-        {
+        if is_drawn(&placed) {
             out.push(placed);
         }
     }
@@ -1291,7 +1175,7 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
                         .and_then(|v| hex(v))
                         .or_else(|| row_fill.clone()),
                     strokes: ["top", "right", "bottom", "left"].map(|s| side_border(&style, s)),
-                    valign: valign(style.get("vertical-align")),
+                    valign: valign(style.get("vertical-align").map(String::as_str)),
                     span: number(attr(cell, "number-columns-spanned"))
                         .map_or(1, |v| v as usize)
                         .max(1),
@@ -1300,24 +1184,8 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
             table.rows.push(line);
         }
         self.images.check_table(&mut table);
-        if self.in_body && self.table.is_none() && table.rows.len() > 1 {
-            if let Some(first) = table.rows[0].first() {
-                let color = first.blocks.iter().find_map(|b| match b {
-                    Block::Par(par) => par.runs.iter().find_map(|r| match r {
-                        Run::Text(_, s) => s.color.clone(),
-                        _ => None,
-                    }),
-                    _ => None,
-                });
-                let look = TableStyle {
-                    header_fill: first.fill.clone(),
-                    header_text: color.filter(|_| first.fill.is_some()),
-                    border: first.strokes.iter().flatten().next().cloned(),
-                };
-                if look.header_fill.is_some() || look.border.is_some() {
-                    self.table = Some(look);
-                }
-            }
+        if self.in_body && self.table.is_none() {
+            self.table = table_look(&table).filter(has_look);
         }
         table
     }
@@ -1350,46 +1218,25 @@ fn owner<'a, 'i>(node: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
     node.ancestors().skip(1).find(|n| is(*n, "table"))
 }
 
-/// Paragraph being read. A page break splits it.
-#[derive(Default)]
-struct Inline {
-    blocks: Vec<Block>,
-    par: Par,
-}
-
-impl Inline {
-    /// Adds text; line ends and repeated spaces of the file count as one space.
-    fn text(&mut self, text: &str, style: &TextStyle) {
-        let mut space = match self.par.runs.last() {
-            None | Some(Run::Break) => true,
-            Some(Run::Text(t, _)) => t.ends_with(' '),
-            _ => false,
-        };
-        let mut out = String::new();
-        for c in text.chars() {
-            let blank = matches!(c, ' ' | '\t' | '\n' | '\r');
-            if !(blank && space) {
-                out.push(if blank { ' ' } else { c });
-            }
-            space = blank;
+/// Adds text; line ends and repeated spaces of the file count as one space.
+fn add_text(par: &mut Par, text: &str, style: &TextStyle) {
+    let mut space = match par.runs.last() {
+        None | Some(Run::Break) => true,
+        Some(Run::Text(t, _)) => t.ends_with(' '),
+        _ => false,
+    };
+    let mut out = String::new();
+    for c in text.chars() {
+        let blank = matches!(c, ' ' | '\t' | '\n' | '\r');
+        if !(blank && space) {
+            out.push(if blank { ' ' } else { c });
         }
-        if !out.is_empty() {
-            self.par.runs.push(Run::Text(out, style.clone()));
-        }
+        space = blank;
     }
-
-    fn page_break(&mut self, kind: Block) {
-        if !self.par.runs.is_empty() {
-            let runs = std::mem::take(&mut self.par.runs);
-            self.blocks.push(Block::Par(Par {
-                runs,
-                ..self.par.clone()
-            }));
-        }
-        self.blocks.push(kind);
+    if !out.is_empty() {
+        par.runs.push(Run::Text(out, style.clone()));
     }
 }
-
 /// `#rrggbb`, with its opacity when it is not full.
 fn translucent(color: String, opacity: f64) -> String {
     if opacity >= 1.0 {
@@ -1460,38 +1307,17 @@ fn geometry(node: Node, side: f64) -> Shape {
     let Some(geometry) = child(node, "enhanced-geometry") else {
         return Shape::Rect;
     };
-    let polygon = |points: &[Point]| {
-        let mut path = vec![Segment::Move(points[0])];
-        path.extend(points[1..].iter().map(|p| Segment::Line(*p)));
-        path.push(Segment::Close);
-        Shape::Path(path)
-    };
     let kind = attr(geometry, "type").unwrap_or("");
-    match kind.trim_start_matches("ooxml-") {
-        "rect" | "rectangle" => Shape::Rect,
-        "ellipse" => Shape::Ellipse,
-        "roundRect" | "round-rectangle" => Shape::Round(side / 6.0),
-        "triangle" | "isosceles-triangle" => polygon(&[(0.5, 0.0), (1.0, 1.0), (0.0, 1.0)]),
-        "rtTriangle" | "right-triangle" => polygon(&[(0.0, 0.0), (1.0, 1.0), (0.0, 1.0)]),
-        "diamond" => polygon(&[(0.5, 0.0), (1.0, 0.5), (0.5, 1.0), (0.0, 0.5)]),
-        "homePlate" | "pentagon-right" => {
-            polygon(&[(0.0, 0.0), (0.85, 0.0), (1.0, 0.5), (0.85, 1.0), (0.0, 1.0)])
-        }
-        "parallelogram" => polygon(&[(0.25, 0.0), (1.0, 0.0), (0.75, 1.0), (0.0, 1.0)]),
-        "line" | "straightConnector1" => {
-            Shape::Path(vec![Segment::Move((0.0, 0.0)), Segment::Line((1.0, 1.0))])
-        }
-        _ => {
-            // Shapes that come from Word give their size apart.
-            let size = attr(geometry, "sub-view-size").map(|v| {
-                let size: Vec<&str> = v.split_whitespace().take(2).collect();
-                format!("0 0 {}", size.join(" "))
-            });
-            attr(geometry, "enhanced-path")
-                .and_then(|path| outline(path, size.as_deref().or(attr(geometry, "viewBox"))))
-                .unwrap_or(Shape::Rect)
-        }
-    }
+    known_shape(kind.trim_start_matches("ooxml-"), side).unwrap_or_else(|| {
+        // Shapes that come from Word give their size apart.
+        let size = attr(geometry, "sub-view-size").map(|v| {
+            let size: Vec<&str> = v.split_whitespace().take(2).collect();
+            format!("0 0 {}", size.join(" "))
+        });
+        attr(geometry, "enhanced-path")
+            .and_then(|path| outline(path, size.as_deref().or(attr(geometry, "viewBox"))))
+            .unwrap_or(Shape::Rect)
+    })
 }
 
 /// Outline written as an SVG path. `None` for commands or formulas that are not
@@ -1590,24 +1416,6 @@ fn outline(path: &str, view: Option<&str>) -> Option<Shape> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn lengths_are_converted_to_points() {
-        assert_eq!(length("1in"), Some(72.0));
-        assert_eq!(length(" 2.5pt "), Some(2.5));
-        assert_eq!(length("-1pc"), Some(-12.0));
-        assert_eq!(length("4px"), Some(3.0));
-        assert_eq!(length("0"), Some(0.0));
-        assert!((length("2.54cm").unwrap() - 72.0).abs() < 1e-9);
-        assert!((length("25.4mm").unwrap() - 72.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn other_values_are_not_lengths() {
-        for value in ["50%", "auto", "", "solid", "#000000", "2em"] {
-            assert_eq!(length(value), None, "{value}");
-        }
-    }
 
     #[test]
     fn outlines_are_scaled_to_their_box() {

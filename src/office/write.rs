@@ -6,10 +6,11 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 
-use super::{
-    clean, odt::height, plain, weight, Align, Block, Fill, Heading, Image, Line, Model, Page, Par,
-    ParStyle, Placed, Role, Run, Segment, Shape, Stroke, Table, TextStyle,
+use super::model::{
+    height, plain, weight, Align, Block, Fill, Heading, Image, Line, Model, Page, Par, ParStyle,
+    Placed, Role, Run, Segment, Shape, Stroke, Table, TextStyle,
 };
+use super::xml::clean;
 use crate::compile::{substitute, Fonts};
 use crate::escape::{escape_string, escape_text};
 
@@ -671,7 +672,7 @@ fn fill_fields(
     subtitle
 }
 
-fn pt(value: f64) -> String {
+pub(super) fn pt(value: f64) -> String {
     // Longer than any page: a damaged value.
     let value = if value.is_nan() {
         0.0
@@ -1307,7 +1308,7 @@ fn indent(text: &str, by: usize) -> String {
         .collect()
 }
 
-fn quoted(text: &str) -> String {
+pub(super) fn quoted(text: &str) -> String {
     let text = clean(text);
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
