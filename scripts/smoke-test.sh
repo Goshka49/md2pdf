@@ -24,7 +24,14 @@ trap 'cd / && rm -rf "$work" || true' EXIT
 cd "$work"
 
 case "$archive" in
-  *.zip) unzip -q "$archive" ;;
+  *.zip)
+    if command -v unzip >/dev/null; then
+      unzip -q "$archive"
+    else
+      # Git Bash has no unzip on the runners, but the tar of Windows reads zip.
+      "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf "$(cygpath -w "$archive")"
+    fi
+    ;;
   *) tar -xzf "$archive" ;;
 esac
 program=$(echo "$work"/md2pdf-*/md2pdf*)
