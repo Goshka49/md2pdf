@@ -19,28 +19,31 @@ pub mod template;
 
 pub use document::{assemble, Document, Input, CONFIG_FILE, DEFAULT_STYLE};
 
-use compile::{compile_doc, compile_pdf};
+use compile::Compiler;
 use template::Template;
 
 use anyhow::{bail, Context, Result};
 use clap::Parser;
 use clap_complete::engine::ArgValueCompleter;
-use std::io::Write;
+use std::collections::{HashMap, HashSet};
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 /// Command line arguments.
 #[derive(Debug, Parser)]
-#[command(name = "md2pdf", about = "Convert a Markdown file to PDF", version)]
+#[command(name = "md2pdf", about = "Convert Markdown files to PDF", version)]
 pub struct Args {
-    /// Input Markdown file.
-    #[arg(required_unless_present_any = ["new_template", "completions"])]
-    pub input: Option<PathBuf>,
-    /// Output PDF file (default: input name with a .pdf extension).
+    /// Markdown files, or `-` for the standard input.
+    #[arg(value_name = "INPUT", required_unless_present_any = ["new_template", "completions"])]
+    pub inputs: Vec<PathBuf>,
+    /// Output PDF file, or folder of the PDFs: an existing one, or a new one if
+    /// the name ends with `/`. `-` is the standard output (default: next to the
+    /// input, with a .pdf extension).
     #[arg(short, long)]
     pub output: Option<PathBuf>,
     /// Create a template to customize, then exit: in the storage folder for a
     /// name, or at the given path (./my-template).
-    #[arg(long, value_name = "NAME|FOLDER", conflicts_with = "input")]
+    #[arg(long, value_name = "NAME|FOLDER", conflicts_with = "inputs")]
     pub new_template: Option<PathBuf>,
     /// Word or LibreOffice document (.docx, .dotx, .odt, .ott) whose look is
     /// copied to the new template.
@@ -69,6 +72,9 @@ pub struct Args {
     /// Check the document without writing the PDF.
     #[arg(long)]
     pub dry_run: bool,
+    /// Fail on any warning, without writing the PDF.
+    #[arg(long)]
+    pub strict: bool,
     /// Print the script that sets up completion in a shell, then exit.
     #[arg(long, value_name = "SHELL", exclusive = true)]
     pub completions: Option<clap_complete::Shell>,
@@ -81,7 +87,7 @@ pub fn default_output(input: &Path) -> PathBuf {
 
 /// Reads the first input of the command line and produces its Typst source.
 pub fn prepare(args: &Args) -> Result<Document> {
-    let input = args.input.as_deref().context("missing input file")?;
+    let input = args.inputs.first().context("missing input file")?;
     document::build(args, &Input::read(input)?)
 }
 
@@ -92,20 +98,22 @@ fn new_template(spec: &Path, from: Option<&Path>) -> Result<()> {
     match from {
         Some(file) => {
             for note in office::import(file, &dir)? {
-                eprintln!("note: {}", printable(&note));
+                say(&format!("note: {note}"));
             }
-            println!(
+            tell(&format!(
                 "template created in {place} from {}: settings are in template.yaml",
                 file.display()
-            );
+            ));
         }
         None => {
             Template::create(&dir)?;
-            println!("template created in {place}: edit template.yaml, cover.md and last-page.md");
+            tell(&format!(
+                "template created in {place}: edit template.yaml, cover.md and last-page.md"
+            ));
         }
     }
     if dir != spec {
-        println!("use it with: --template {}", spec.display());
+        tell(&format!("use it with: --template {}", spec.display()));
     }
     Ok(())
 }
@@ -122,9 +130,141 @@ pub fn printable(text: &str) -> String {
         .collect()
 }
 
-/// Tells whether two paths lead to the same existing file.
-fn same_file(a: &Path, b: &Path) -> bool {
-    matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+/// Prints a message. That nobody reads it any more is not an error.
+pub fn say(text: &str) {
+    let _ = writeln!(std::io::stderr(), "{}", printable(text));
+}
+
+/// The same on the standard output, for what the user asked for.
+fn tell(text: &str) {
+    let _ = writeln!(std::io::stdout(), "{}", printable(text));
+}
+
+/// Name of a file in the messages, always on one line.
+fn shown(path: &Path) -> String {
+    printable(&path.display().to_string()).replace(['\n', '\t'], "\u{fffd}")
+}
+
+/// `-`, for the standard input or output.
+fn is_standard(path: &Path) -> bool {
+    path.as_os_str() == "-"
+}
+
+/// Where a PDF goes.
+#[derive(Debug, PartialEq)]
+enum Output {
+    File(PathBuf),
+    Standard,
+}
+
+/// One document to convert.
+#[derive(Debug)]
+struct Job {
+    input: PathBuf,
+    /// Name of the input in the messages.
+    name: String,
+    output: Output,
+}
+
+/// Folder given by `--output`, which may not exist yet.
+fn output_folder(args: &Args) -> Option<&Path> {
+    let output = args.output.as_deref().filter(|o| !is_standard(o))?;
+    let ends = output.to_string_lossy().ends_with(std::path::is_separator);
+    (ends || output.is_dir()).then_some(output)
+}
+
+/// Documents of the command line. All that can be refused before the first
+/// conversion is refused here.
+fn plan(args: &Args) -> Result<Vec<Job>> {
+    let mut inputs = Vec::new();
+    for input in &args.inputs {
+        if cfg!(windows) && disk::is_pattern(input) {
+            inputs.extend(disk::expand(input)?);
+        } else {
+            inputs.push(input.clone());
+        }
+    }
+    if inputs.iter().filter(|i| is_standard(i)).count() > 1 {
+        bail!("`-`, the standard input, can only be given once");
+    }
+    let folder = output_folder(args);
+    if let (Some(output), None, true) = (&args.output, folder, inputs.len() > 1) {
+        if is_standard(output) {
+            bail!("the standard output can only receive one PDF: give one input, or a folder");
+        }
+        bail!(
+            "with several inputs, --output must be a folder: {} is not one \
+             (to create it, end its name with /)",
+            shown(output)
+        );
+    }
+    let mut jobs = Vec::new();
+    for input in inputs {
+        let standard = is_standard(&input);
+        let output = match (folder, &args.output) {
+            (Some(_), _) if standard => {
+                bail!("the standard input has no file name: give the one of the PDF with --output")
+            }
+            (Some(folder), _) => match input.file_name() {
+                Some(name) => Output::File(folder.join(default_output(Path::new(name)))),
+                None => bail!("not a file: {}", shown(&input)),
+            },
+            (None, Some(output)) if is_standard(output) => Output::Standard,
+            (None, Some(output)) => Output::File(output.clone()),
+            (None, None) if standard => Output::Standard,
+            (None, None) => Output::File(default_output(&input)),
+        };
+        jobs.push(Job {
+            name: if standard {
+                "<stdin>".to_string()
+            } else {
+                shown(&input)
+            },
+            input,
+            output,
+        });
+    }
+    if !args.dry_run {
+        check_outputs(&jobs)?;
+    }
+    Ok(jobs)
+}
+
+/// Refuses to lose an input or a PDF.
+fn check_outputs(jobs: &[Job]) -> Result<()> {
+    let sources: HashSet<PathBuf> = jobs
+        .iter()
+        .filter(|job| !is_standard(&job.input) && job.input.exists())
+        .map(|job| disk::identity(&job.input))
+        .collect();
+    let mut taken = HashMap::new();
+    for job in jobs {
+        let Output::File(output) = &job.output else {
+            if std::io::stdout().is_terminal() {
+                bail!(
+                    "a PDF cannot be shown in a terminal: write it to a file with \
+                     `--output file.pdf`, or send it to another program"
+                );
+            }
+            continue;
+        };
+        let place = disk::identity(output);
+        if sources.contains(&place) {
+            bail!(
+                "the PDF of {} would replace an input file: {}",
+                job.name,
+                shown(output)
+            );
+        }
+        if let Some(other) = taken.insert(place, &job.name) {
+            bail!(
+                "{other} and {} would be written to the same PDF: {}",
+                job.name,
+                shown(output)
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Entry point, separate from `main` for tests.
@@ -136,42 +276,114 @@ pub fn run(args: Args) -> Result<()> {
     if let Some(spec) = &args.new_template {
         return new_template(spec, args.from.as_deref());
     }
-    let input = args.input.as_deref().unwrap_or_else(|| Path::new(""));
-    let output = args.output.clone().unwrap_or_else(|| default_output(input));
-    if !args.dry_run && same_file(input, &output) {
-        bail!(
-            "the output is the input file, which would be lost: {}",
-            output.display()
-        );
+    let jobs = plan(&args)?;
+    if let (Some(folder), false) = (output_folder(&args), args.dry_run) {
+        std::fs::create_dir_all(folder)
+            .with_context(|| format!("cannot create {}", shown(folder)))?;
     }
-    let document = prepare(&args)?;
-    for warning in &document.warnings {
-        eprintln!("warning: {}", printable(warning));
+    let mut run = Run {
+        args: &args,
+        several: jobs.len() > 1,
+        pdf_on_stdout: jobs.iter().any(|job| job.output == Output::Standard),
+        configs: HashSet::new(),
+    };
+    if let [job] = &jobs[..] {
+        return run.convert(job);
     }
-    if let Some(config) = &document.config {
-        eprintln!("note: settings read from {}", config.display());
+    let mut failed = 0;
+    for job in &jobs {
+        if let Err(err) = run.convert(job) {
+            say(&format!("error: {err:#}"));
+            failed += 1;
+        }
+        // Nothing of a document is kept for the next one.
+        compile::clear_cache();
     }
-    let Document {
-        source,
-        access,
-        template,
-        ..
-    } = &document;
-    if args.dry_run {
-        // Compile only, without writing a PDF.
-        let doc = compile_doc(source, access, template)
-            .with_context(|| format!("could not validate {}", input.display()))?;
-        println!(
-            "dry run: valid document ({} page(s)), no file written",
-            doc.pages().len()
-        );
-        return Ok(());
+    if failed > 0 {
+        bail!("{failed} of {} files failed", jobs.len());
     }
-    let bytes = compile_pdf(source, access, template)
-        .with_context(|| format!("could not generate the PDF from {}", input.display()))?;
-    std::fs::write(&output, &bytes)
-        .with_context(|| format!("cannot write {}", output.display()))?;
     Ok(())
+}
+
+/// Conversion of the documents of the command line.
+struct Run<'a> {
+    args: &'a Args,
+    several: bool,
+    /// The standard output is a PDF: no text can go there.
+    pdf_on_stdout: bool,
+    /// Settings files already announced.
+    configs: HashSet<PathBuf>,
+}
+
+impl Run<'_> {
+    /// Converts one document. The error names it if there are several.
+    fn convert(&mut self, job: &Job) -> Result<()> {
+        let name = &job.name;
+        let input = Input::read(&job.input)?;
+        let document = document::build(self.args, &input).map_err(|err| {
+            if self.several {
+                err.context(name.clone())
+            } else {
+                err
+            }
+        })?;
+        for warning in &document.warnings {
+            if self.several {
+                say(&format!("warning: {name}: {warning}"));
+            } else {
+                say(&format!("warning: {warning}"));
+            }
+        }
+        if let Some(config) = &document.config {
+            if self.configs.insert(config.clone()) {
+                say(&format!("note: settings read from {}", config.display()));
+            }
+        }
+        let compiler = Compiler::new(&document, name);
+        let (doc, warnings) = compiler.compile();
+        for warning in &warnings {
+            say(&format!("warning: {warning}"));
+        }
+        let failure = if self.args.dry_run {
+            format!("could not validate {name}")
+        } else {
+            format!("could not generate the PDF from {name}")
+        };
+        let doc = doc.with_context(|| failure.clone())?;
+        let count = document.warnings.len() + warnings.len();
+        if self.args.strict && count > 0 {
+            bail!("{failure}: {count} warning(s), which --strict refuses");
+        }
+        if self.args.dry_run {
+            let name = if self.several {
+                format!("{name}: ")
+            } else {
+                String::new()
+            };
+            let text = format!(
+                "dry run: {name}valid document ({} page(s)), no file written",
+                doc.pages().len()
+            );
+            if self.pdf_on_stdout {
+                say(&text);
+            } else {
+                tell(&text);
+            }
+            return Ok(());
+        }
+        let bytes = compiler.pdf(&doc).context(failure)?;
+        match &job.output {
+            Output::File(path) => std::fs::write(path, &bytes)
+                .with_context(|| format!("cannot write {}", shown(path))),
+            Output::Standard => {
+                let mut stdout = std::io::stdout().lock();
+                stdout
+                    .write_all(&bytes)
+                    .and_then(|()| stdout.flush())
+                    .context("cannot write the PDF to the standard output")
+            }
+        }
+    }
 }
 
 #[cfg(test)]

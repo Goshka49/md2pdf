@@ -47,3 +47,20 @@ done
 "$program" --new-template ./t
 "$program" "$root/examples/sample.md" -t ./t -o template.pdf
 check_pdf template.pdf
+
+# Several files. The shell of Windows leaves the pattern to the program.
+mkdir several
+cp "$root/examples/sample.md" several/a.md
+cp "$root/examples/sample.md" several/b.md
+case "$archive" in
+  *.zip) "$program" 'several/*.md' -o pdfs/ ;;
+  *) "$program" several/*.md -o pdfs/ ;;
+esac
+check_pdf pdfs/a.pdf
+check_pdf pdfs/b.pdf
+
+# Standard input and output: the bytes of the PDF must not change on the way.
+"$program" - --strict <several/a.md >stdout.pdf
+check_pdf stdout.pdf
+"$program" - --strict -o file.pdf <several/a.md
+cmp stdout.pdf file.pdf || die "the standard output changes the PDF"

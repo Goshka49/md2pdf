@@ -60,6 +60,11 @@ pub fn probe_markup(probes: &[String]) -> String {
     )
 }
 
+/// Whether a source ends with probes: it only serves to measure a document.
+pub fn has_probes(source: &str) -> bool {
+    source.trim_end().ends_with(&format!("<{LABEL}>]\n}}"))
+}
+
 /// Reads the measurements of a document compiled with its probes.
 pub fn read(doc: &PagedDocument) -> Vec<BlockLayout> {
     let Some(label) = Label::new(PicoStr::intern(LABEL)) else {
@@ -84,4 +89,17 @@ pub fn read(doc: &PagedDocument) -> Vec<BlockLayout> {
             _ => BlockLayout::default(),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn probes_are_recognized_at_the_end() {
+        let probes = probe_markup(&["code-probe([a])".to_string()]);
+        assert!(has_probes(&format!("text{probes}\n")));
+        assert!(!has_probes(&format!("{probes}text")));
+        assert!(!has_probes("#image(\"<md2pdf-layout>.png\")"));
+    }
 }
