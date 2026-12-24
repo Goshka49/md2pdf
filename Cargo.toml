@@ -26,7 +26,7 @@ ttf-parser = "0.25"
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 mitex = "0.2.4"
 mitex-spec-gen = "0.2.4"
-merman = "0.13.1"
+merman = { version = "0.13.1", features = ["parity-svg"] }
 clap_complete = { version = "4.6.12", features = ["unstable-dynamic"] }
 
 [dev-dependencies]
