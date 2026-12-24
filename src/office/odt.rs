@@ -5,31 +5,19 @@ use std::collections::HashMap;
 use anyhow::{bail, Result};
 use roxmltree::{Document, Node};
 
-use super::{
-    attr, child, find, font_name, font_size, hex, language, number, path, plain, property, Align,
-    Block, Cell, Fill, Heading, Image, Images, Line, Model, Package, Page, Par, ParStyle, Placed,
-    Point, Role, Run, Section, Segment, Shape, Stroke, Table, TableStyle, TextStyle, KNOWN,
-    MAX_COLUMNS, MAX_STOPS, MAX_TABS,
+use super::fields::{property, KNOWN};
+use super::images::Images;
+use super::lists::{bullet, number as list_number, Choice, Level, List, Mark, MAX_LEVELS};
+use super::model::{
+    height, plain, Align, Block, Cell, Fill, Heading, Line, Model, Page, Par, ParStyle, Placed,
+    Point, Role, Run, Section, Segment, Shape, Stroke, Table, TableStyle, TextStyle,
 };
-
-/// A length in points. Percentages have no length of their own.
-pub fn length(value: &str) -> Option<f64> {
-    let value = value.trim();
-    let split = value
-        .find(|c: char| c.is_ascii_alphabetic() || c == '%')
-        .unwrap_or(value.len());
-    let amount = number(Some(&value[..split]))?;
-    let unit = match &value[split..] {
-        "" | "pt" => 1.0,
-        "cm" => 72.0 / 2.54,
-        "mm" => 72.0 / 25.4,
-        "in" => 72.0,
-        "pc" => 12.0,
-        "px" => 0.75,
-        _ => return None,
-    };
-    Some(amount * unit)
-}
+use super::package::{Package, MAX_COLUMNS, MAX_STOPS, MAX_TABS};
+use super::read::{
+    align, chain, describe, description, has_look, is_drawn, known_shape, line, table_look, valign,
+    whole_image, Inline,
+};
+use super::xml::{attr, child, find, font_name, font_size, hex, language, length, number, path};
 
 fn percent(value: &str) -> Option<f64> {
     Some(number(value.trim().strip_suffix('%'))? / 100.0)
@@ -60,6 +48,8 @@ struct Style {
     scale: Option<f64>,
     par: ParStyle,
     break_after: bool,
+    /// No space between paragraphs of this style.
+    contextual: Option<bool>,
     /// Properties of tables, cells, columns and drawings.
     props: Props,
     master: Option<String>,
@@ -88,6 +78,9 @@ struct Reader<'p, 'd, 'i> {
     layouts: HashMap<String, Layout>,
     masters: HashMap<String, Node<'d, 'i>>,
     gradients: HashMap<String, Fill>,
+    list_styles: HashMap<(Scope, String), Node<'d, 'i>>,
+    /// Lists of the body, each with the style of its paragraphs.
+    lists: Choice<(String, String)>,
     fill_images: HashMap<String, String>,
     watermark: Option<String>,
     /// First table of the body: its look is the one of the template.
@@ -129,6 +122,8 @@ pub fn read(package: &mut Package) -> Result<Model> {
         layouts: HashMap::new(),
         masters: HashMap::new(),
         gradients: HashMap::new(),
+        list_styles: HashMap::new(),
+        lists: Choice::default(),
         fill_images: HashMap::new(),
         watermark: None,
         table: None,
@@ -188,6 +183,7 @@ pub fn read(package: &mut Package) -> Result<Model> {
         model.title_style = Some(Heading { text, par });
     }
     model.numbering = reader.heading_numbering(&styles);
+    model.lists = reader.lists(model.adds_spaces);
     model.table = reader.table.take().unwrap_or_default();
     model.sections = std::mem::take(&mut reader.sections);
     model.watermark = reader.watermark.take();
@@ -221,6 +217,21 @@ fn read_properties(package: &mut Package, model: &mut Model) {
     }));
 }
 
+/// Description of a drawing.
+fn alt_of(node: Node) -> Option<String> {
+    let text = |name: &str| description(child(node, name)?.text());
+    text("desc").or_else(|| text("title"))
+}
+
+/// Where a style is defined. `automatic` is the place of the automatic ones.
+fn scope_of(node: Node, automatic: Scope) -> Scope {
+    if node.ancestors().any(|n| is(n, "automatic-styles")) {
+        automatic
+    } else {
+        Scope::Common
+    }
+}
+
 /// `0.5pt solid #000000`.
 fn border(value: Option<&String>) -> Stroke {
     let value = value?;
@@ -228,8 +239,7 @@ fn border(value: Option<&String>) -> Stroke {
         return None;
     }
     let width = value.split_whitespace().find_map(length).unwrap_or(0.5);
-    let color = value.split_whitespace().find_map(hex);
-    Some((width.max(0.25), color.unwrap_or_else(|| "#000000".into())))
+    line(width, value.split_whitespace().find_map(hex))
 }
 
 /// Border of one side, or the one written for all sides.
@@ -250,24 +260,6 @@ fn padding(props: &Props) -> [f64; 4] {
             .and_then(|v| length(v))
             .unwrap_or(0.0)
     })
-}
-
-fn align(value: &str) -> Option<Align> {
-    Some(match value {
-        "left" | "start" => Align::Left,
-        "center" => Align::Center,
-        "right" | "end" => Align::Right,
-        "justify" => Align::Justify,
-        _ => return None,
-    })
-}
-
-fn valign(value: Option<&String>) -> &'static str {
-    match value.map(String::as_str) {
-        Some("middle") => "horizon",
-        Some("bottom") => "bottom",
-        _ => "top",
-    }
 }
 
 fn props(node: Node) -> Props {
@@ -354,58 +346,6 @@ fn read_layout(node: Node) -> Layout {
     }
 }
 
-/// Height of blocks, estimated without the font metrics.
-pub(super) fn height(blocks: &[Block]) -> f64 {
-    blocks
-        .iter()
-        .map(|block| match block {
-            Block::Par(par) => {
-                let mut size: f64 = 0.0;
-                let mut image: f64 = 0.0;
-                let mut lines = 1.0;
-                for run in &par.runs {
-                    match run {
-                        Run::Text(_, s) | Run::Field(_, s) => {
-                            size = size.max(s.size.unwrap_or(0.0))
-                        }
-                        Run::Image(i) => image = image.max(i.height),
-                        Run::Break => lines += 1.0,
-                        _ => {}
-                    }
-                }
-                if size == 0.0 {
-                    size = par.mark.size.unwrap_or(12.0);
-                }
-                let line = match par.style.line {
-                    Some(Line::Times(n)) => size * 1.2 * n,
-                    Some(Line::Exact(h)) => h,
-                    None => size * 1.2,
-                };
-                let gaps = par
-                    .style
-                    .rule_above
-                    .as_ref()
-                    .and(par.style.gap_above)
-                    .unwrap_or(0.0)
-                    + par
-                        .style
-                        .rule_below
-                        .as_ref()
-                        .and(par.style.gap_below)
-                        .unwrap_or(0.0);
-                let space = par.style.above.unwrap_or(0.0) + par.style.below.unwrap_or(0.0);
-                line.max(image) + line * (lines - 1.0) + space + gaps
-            }
-            Block::Table(table) => table
-                .rows
-                .iter()
-                .map(|row| row.iter().map(|c| height(&c.blocks)).fold(0.0, f64::max))
-                .sum(),
-            _ => 0.0,
-        })
-        .sum()
-}
-
 impl<'d, 'i> Reader<'_, 'd, 'i> {
     /// Reads the font names, and returns the fonts embedded in the file.
     fn read_fonts(&mut self, docs: &[&Document]) -> Vec<(String, Vec<u8>)> {
@@ -460,7 +400,7 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
         }
     }
 
-    fn read_styles(&mut self, doc: &Document, automatic: Scope) {
+    fn read_styles(&mut self, doc: &'d Document<'i>, automatic: Scope) {
         for node in doc.descendants().filter(Node::is_element) {
             match node.tag_name().name() {
                 "style" | "default-style" => {
@@ -471,11 +411,7 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
                         attr(node, "name").unwrap_or("")
                     };
                     let family = attr(node, "family").unwrap_or("");
-                    let scope = if node.ancestors().any(|n| is(n, "automatic-styles")) {
-                        automatic
-                    } else {
-                        Scope::Common
-                    };
+                    let scope = scope_of(node, automatic);
                     let text = child(node, "text-properties");
                     let par = child(node, "paragraph-properties");
                     let mut all = Props::new();
@@ -491,6 +427,9 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
                         text: self.text_style(text),
                         scale: text.and_then(|n| attr(n, "font-size")).and_then(percent),
                         par: par_style(par),
+                        contextual: par
+                            .and_then(|n| attr(n, "contextual-spacing"))
+                            .map(|v| v == "true"),
                         break_after: par.and_then(|n| attr(n, "break-after")) == Some("page"),
                         props: all,
                         master: own("master-page-name").map(str::to_string),
@@ -499,6 +438,12 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
                     };
                     self.styles
                         .insert((scope, family.to_string(), name.to_string()), style);
+                }
+                "list-style" => {
+                    if let Some(name) = attr(node, "name") {
+                        let key = (scope_of(node, automatic), name.to_string());
+                        self.list_styles.insert(key, node);
+                    }
                 }
                 "gradient" => {
                     if let Some((name, fill)) = gradient(node) {
@@ -537,16 +482,9 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
 
     /// Style and its parents, nearest first, then the default of the family.
     fn chain(&self, family: &str, name: &str) -> Vec<&Style> {
-        let mut chain = Vec::new();
-        let mut next = self.get(family, name);
-        while let Some(style) = next {
-            chain.push(style);
-            // A loop in a damaged file must not hang.
-            if chain.len() > 20 {
-                break;
-            }
-            next = style.parent.as_ref().and_then(|p| self.get(family, p));
-        }
+        let mut chain = chain(self.get(family, name), |s| {
+            self.get(family, s.parent.as_deref()?)
+        });
         let default = (Scope::Common, family.to_string(), String::new());
         chain.extend(self.styles.get(&default));
         chain
@@ -642,6 +580,129 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
         Some(format!("{prefix}{numbers}{suffix}"))
     }
 
+    /// Bullets and numbers of the usual list styles, or else of the lists of
+    /// the body.
+    fn lists(&self, adds_spaces: bool) -> [Option<List>; 2] {
+        let styled = |names: [&str; 2]| {
+            names.iter().find_map(|name| {
+                let list = self.style_list(name)?;
+                self.list(&list, name, adds_spaces)
+            })
+        };
+        let bullets = styled(["List_20_Bullet", "List_20_1"]);
+        let numbers = styled(["List_20_Number", "Numbering_20_1"]);
+        self.lists.finish([bullets, numbers], |(list, style)| {
+            self.list(list, style, adds_spaces)
+        })
+    }
+
+    /// List that a paragraph style gives.
+    fn style_list(&self, style: &str) -> Option<String> {
+        self.chain("paragraph", style)
+            .iter()
+            .find_map(|s| s.list.clone())
+    }
+
+    fn list(&self, name: &str, style: &str, adds_spaces: bool) -> Option<List> {
+        let get = |scope| self.list_styles.get(&(scope, name.to_string()));
+        let node = get(Scope::Content).or_else(|| get(Scope::Common))?;
+        let levels: Vec<Level> = (0..MAX_LEVELS)
+            .map_while(|level| self.level(*node, level))
+            .collect();
+        if levels.is_empty() {
+            return None;
+        }
+        let contextual = self
+            .chain("paragraph", style)
+            .iter()
+            .find_map(|s| s.contextual);
+        let (_, par) = self.style("paragraph", style);
+        let spacing = match contextual {
+            Some(true) => 0.0,
+            _ => par.between(adds_spaces),
+        };
+        Some(List {
+            levels,
+            spacing: Some(spacing),
+        })
+    }
+
+    /// Level of a list style, from 0. `None` when it shows nothing.
+    fn level(&self, list: Node, level: usize) -> Option<Level> {
+        let find = |level: usize| {
+            let number = (level + 1).to_string();
+            let mut levels = list.children();
+            levels.find(|n| attr(*n, "level") == Some(number.as_str()))
+        };
+        let node = find(level)?;
+        let mut text = match attr(node, "style-name") {
+            Some(name) => self.style("text", name).0,
+            None => TextStyle::default(),
+        };
+        text.merge(&self.text_style(child(node, "text-properties")));
+        let counter = |level: usize| {
+            let format = find(level).and_then(|n| attr(n, "num-format"));
+            ["1", "a", "A", "i", "I"]
+                .into_iter()
+                .find(|known| format == Some(known))
+                .unwrap_or("1")
+        };
+        let mark = match node.tag_name().name() {
+            // An image: the usual bullet replaces it.
+            "list-level-style-image" => Mark::Bullet("•".to_string()),
+            "list-level-style-bullet" => {
+                Mark::Bullet(bullet(attr(node, "bullet-char")?, text.font.as_deref()))
+            }
+            _ => {
+                attr(node, "num-format").filter(|f| !f.is_empty())?;
+                let shown = number(attr(node, "display-levels")).unwrap_or(1.0) as usize;
+                let first = (level + 1).saturating_sub(shown.max(1));
+                let numbers: Vec<String> = (first..=level).map(|i| format!("%{}", i + 1)).collect();
+                let part = |key| attr(node, key).unwrap_or("");
+                let (prefix, suffix) = (part("num-prefix"), part("num-suffix"));
+                let shown = format!("{prefix}{}{suffix}", numbers.join("."));
+                list_number(&shown, level, counter)
+            }
+        };
+        if mark == Mark::Bullet(String::new()) {
+            return None;
+        }
+        let place = child(node, "list-level-properties");
+        let get = |node: Option<Node>, key: &str| node.and_then(|n| attr(n, key)).and_then(length);
+        let label = place.and_then(|n| child(n, "list-level-label-alignment"));
+        let (left, hanging) = match label {
+            Some(_) => (
+                get(label, "margin-left").unwrap_or(0.0),
+                -get(label, "text-indent").unwrap_or(0.0),
+            ),
+            None => {
+                let hanging = get(place, "min-label-width").unwrap_or(0.0);
+                let before = get(place, "space-before").unwrap_or(0.0);
+                (before + hanging, hanging)
+            }
+        };
+        Some(Level {
+            mark,
+            text,
+            left,
+            hanging,
+        })
+    }
+
+    /// Counts the items of a list of the body, with those of the lists inside.
+    fn count_list(&mut self, node: Node) {
+        let first = node.descendants().find(|n| is(*n, "p") || is(*n, "h"));
+        let Some(first) = first.filter(|n| is(*n, "p")) else {
+            return;
+        };
+        let style = attr(first, "style-name").unwrap_or("Standard").to_string();
+        let own = attr(node, "style-name").map(str::to_string);
+        if let Some(list) = own.or_else(|| self.style_list(&style)) {
+            let items = node.descendants().filter(|n| is(*n, "list-item")).count();
+            self.lists.count((list, style), items);
+        }
+    }
+
     /// Starts a section that uses a master page.
     fn open_section(&mut self, master: &str) {
         let mut section = Section {
@@ -702,11 +763,20 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
             read = bands(self, &page, "");
         }
         let first = bands(self, &page, "-first");
+        let left = bands(self, &page, "-left");
         (self.scope, self.in_body) = (scope, in_body);
         let [header, footer] = read.map(Option::unwrap_or_default);
         section.first = first.iter().any(Option::is_some).then(|| {
             let [header, footer] = first.map(Option::unwrap_or_default);
             (header, footer)
+        });
+        section.even = left.iter().any(Option::is_some).then(|| {
+            // One of them can be the same on all the pages.
+            let [own_header, own_footer] = left;
+            (
+                own_header.unwrap_or_else(|| header.clone()),
+                own_footer.unwrap_or_else(|| footer.clone()),
+            )
         });
         section.header = header;
         section.footer = footer;
@@ -726,18 +796,18 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
             back.push(Block::Placed(placed));
         }
         if let Some(file) = image.and_then(|t| self.images.add(self.package, &t)) {
-            back.push(Block::Placed(full(Shape::Image(Image {
+            back.push(Block::Placed(full(whole_image(
                 file,
-                width: page.width,
-                height: page.height,
-                crop: [0.0; 4],
-                flip: (false, false),
-                fade: 0.0,
-            }))));
+                page.width,
+                page.height,
+            ))));
         }
         section.header.splice(0..0, back.clone());
-        if let Some((header, _)) = &mut section.first {
-            header.splice(0..0, back);
+        for (header, _) in [&mut section.first, &mut section.even]
+            .into_iter()
+            .flatten()
+        {
+            header.splice(0..0, back.clone());
         }
         self.page = page.clone();
         section.page = page;
@@ -753,6 +823,9 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
             node.tag_name().name(),
             "section" | "list" | "list-item" | "list-header" | "numbered-paragraph"
         ) {
+            if is(node, "list") && !node.parent().is_some_and(|n| is(n, "list-item")) {
+                self.count_list(node);
+            }
             for n in node.children().filter(Node::is_element) {
                 self.body(n);
             }
@@ -885,7 +958,7 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
     fn inline(&mut self, parent: Node, base: &TextStyle, line: &mut Inline) {
         for node in parent.children() {
             if node.is_text() {
-                line.text(node.text().unwrap_or(""), base);
+                add_text(&mut line.par, node.text().unwrap_or(""), base);
                 continue;
             }
             let field = |name: &str| Run::Field(name.to_string(), base.clone());
@@ -1014,6 +1087,7 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
         let shape_text = self.shape_text.take();
         self.shapes(node, &mut shapes);
         self.shape_text = shape_text;
+        describe(&mut shapes, alt_of(node));
         if attr(node, "name").is_some_and(|n| n.contains("PowerPlusWaterMarkObject")) {
             let text: String = shapes.iter().map(|s| plain(&s.text)).collect();
             if !text.trim().is_empty() {
@@ -1027,10 +1101,7 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
         if anchor == "as-char" {
             for mut shape in shapes {
                 (shape.x, shape.y) = (0.0, 0.0);
-                line.par.runs.push(match shape.shape {
-                    Shape::Image(image) if shape.fill.is_none() => Run::Image(image),
-                    _ => Run::Placed(shape),
-                });
+                line.push_shape(shape);
             }
             return;
         }
@@ -1143,14 +1214,7 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
                         let Some(file) = self.images.add(self.package, target) else {
                             return;
                         };
-                        Shape::Image(Image {
-                            file,
-                            width,
-                            height,
-                            crop: [0.0; 4],
-                            flip: (false, false),
-                            fade: 0.0,
-                        })
+                        whole_image(file, width, height)
                     }
                     None if text_box.is_some() => Shape::Rect,
                     None => return,
@@ -1182,9 +1246,10 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
             _ => return,
         };
         let mut placed = Placed::new(shape, x, y, width, height);
+        describe(std::slice::from_mut(&mut placed), alt_of(node));
         placed.rotation = rotation;
         placed.inset = padding(&style);
-        placed.valign = valign(style.get("textarea-vertical-align"));
+        placed.valign = valign(get("textarea-vertical-align"));
 
         let frame = is(node, "frame");
         let opacity = get("opacity").and_then(percent).unwrap_or(1.0);
@@ -1198,14 +1263,7 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
             Some("bitmap") => {
                 let target = get("fill-image-name").and_then(|n| self.fill_images.get(n).cloned());
                 if let Some(file) = target.and_then(|t| self.images.add(self.package, &t)) {
-                    placed.shape = Shape::Image(Image {
-                        file,
-                        width,
-                        height,
-                        crop: [0.0; 4],
-                        flip: (false, false),
-                        fade: 0.0,
-                    });
+                    placed.shape = whole_image(file, width, height);
                 }
                 None
             }
@@ -1219,7 +1277,7 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
         } else {
             let color = get("stroke-color").and_then(hex);
             let width = get("stroke-width").and_then(length).unwrap_or(0.0);
-            Some((width.max(0.25), color.unwrap_or_else(|| "#000000".into())))
+            line(width, color)
         };
         self.shape_text = attr(node, "text-style-name").map(str::to_string);
         let text = self.blocks_in_shape(text_box.unwrap_or(node));
@@ -1231,11 +1289,7 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
         {
             placed.text = text;
         }
-        if placed.fill.is_some()
-            || placed.stroke.is_some()
-            || !placed.text.is_empty()
-            || matches!(placed.shape, Shape::Image(_))
-        {
+        if is_drawn(&placed) {
             out.push(placed);
         }
     }
@@ -1291,7 +1345,7 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
                         .and_then(|v| hex(v))
                         .or_else(|| row_fill.clone()),
                     strokes: ["top", "right", "bottom", "left"].map(|s| side_border(&style, s)),
-                    valign: valign(style.get("vertical-align")),
+                    valign: valign(style.get("vertical-align").map(String::as_str)),
                     span: number(attr(cell, "number-columns-spanned"))
                         .map_or(1, |v| v as usize)
                         .max(1),
@@ -1300,24 +1354,8 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
             table.rows.push(line);
         }
         self.images.check_table(&mut table);
-        if self.in_body && self.table.is_none() && table.rows.len() > 1 {
-            if let Some(first) = table.rows[0].first() {
-                let color = first.blocks.iter().find_map(|b| match b {
-                    Block::Par(par) => par.runs.iter().find_map(|r| match r {
-                        Run::Text(_, s) => s.color.clone(),
-                        _ => None,
-                    }),
-                    _ => None,
-                });
-                let look = TableStyle {
-                    header_fill: first.fill.clone(),
-                    header_text: color.filter(|_| first.fill.is_some()),
-                    border: first.strokes.iter().flatten().next().cloned(),
-                };
-                if look.header_fill.is_some() || look.border.is_some() {
-                    self.table = Some(look);
-                }
-            }
+        if self.in_body && self.table.is_none() {
+            self.table = table_look(&table).filter(has_look);
         }
         table
     }
@@ -1350,46 +1388,25 @@ fn owner<'a, 'i>(node: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
     node.ancestors().skip(1).find(|n| is(*n, "table"))
 }
 
-/// Paragraph being read. A page break splits it.
-#[derive(Default)]
-struct Inline {
-    blocks: Vec<Block>,
-    par: Par,
-}
-
-impl Inline {
-    /// Adds text; line ends and repeated spaces of the file count as one space.
-    fn text(&mut self, text: &str, style: &TextStyle) {
-        let mut space = match self.par.runs.last() {
-            None | Some(Run::Break) => true,
-            Some(Run::Text(t, _)) => t.ends_with(' '),
-            _ => false,
-        };
-        let mut out = String::new();
-        for c in text.chars() {
-            let blank = matches!(c, ' ' | '\t' | '\n' | '\r');
-            if !(blank && space) {
-                out.push(if blank { ' ' } else { c });
-            }
-            space = blank;
+/// Adds text; line ends and repeated spaces of the file count as one space.
+fn add_text(par: &mut Par, text: &str, style: &TextStyle) {
+    let mut space = match par.runs.last() {
+        None | Some(Run::Break) => true,
+        Some(Run::Text(t, _)) => t.ends_with(' '),
+        _ => false,
+    };
+    let mut out = String::new();
+    for c in text.chars() {
+        let blank = matches!(c, ' ' | '\t' | '\n' | '\r');
+        if !(blank && space) {
+            out.push(if blank { ' ' } else { c });
         }
-        if !out.is_empty() {
-            self.par.runs.push(Run::Text(out, style.clone()));
-        }
+        space = blank;
     }
-
-    fn page_break(&mut self, kind: Block) {
-        if !self.par.runs.is_empty() {
-            let runs = std::mem::take(&mut self.par.runs);
-            self.blocks.push(Block::Par(Par {
-                runs,
-                ..self.par.clone()
-            }));
-        }
-        self.blocks.push(kind);
+    if !out.is_empty() {
+        par.runs.push(Run::Text(out, style.clone()));
     }
 }
-
 /// `#rrggbb`, with its opacity when it is not full.
 fn translucent(color: String, opacity: f64) -> String {
     if opacity >= 1.0 {
@@ -1460,38 +1477,17 @@ fn geometry(node: Node, side: f64) -> Shape {
     let Some(geometry) = child(node, "enhanced-geometry") else {
         return Shape::Rect;
     };
-    let polygon = |points: &[Point]| {
-        let mut path = vec![Segment::Move(points[0])];
-        path.extend(points[1..].iter().map(|p| Segment::Line(*p)));
-        path.push(Segment::Close);
-        Shape::Path(path)
-    };
     let kind = attr(geometry, "type").unwrap_or("");
-    match kind.trim_start_matches("ooxml-") {
-        "rect" | "rectangle" => Shape::Rect,
-        "ellipse" => Shape::Ellipse,
-        "roundRect" | "round-rectangle" => Shape::Round(side / 6.0),
-        "triangle" | "isosceles-triangle" => polygon(&[(0.5, 0.0), (1.0, 1.0), (0.0, 1.0)]),
-        "rtTriangle" | "right-triangle" => polygon(&[(0.0, 0.0), (1.0, 1.0), (0.0, 1.0)]),
-        "diamond" => polygon(&[(0.5, 0.0), (1.0, 0.5), (0.5, 1.0), (0.0, 0.5)]),
-        "homePlate" | "pentagon-right" => {
-            polygon(&[(0.0, 0.0), (0.85, 0.0), (1.0, 0.5), (0.85, 1.0), (0.0, 1.0)])
-        }
-        "parallelogram" => polygon(&[(0.25, 0.0), (1.0, 0.0), (0.75, 1.0), (0.0, 1.0)]),
-        "line" | "straightConnector1" => {
-            Shape::Path(vec![Segment::Move((0.0, 0.0)), Segment::Line((1.0, 1.0))])
-        }
-        _ => {
-            // Shapes that come from Word give their size apart.
-            let size = attr(geometry, "sub-view-size").map(|v| {
-                let size: Vec<&str> = v.split_whitespace().take(2).collect();
-                format!("0 0 {}", size.join(" "))
-            });
-            attr(geometry, "enhanced-path")
-                .and_then(|path| outline(path, size.as_deref().or(attr(geometry, "viewBox"))))
-                .unwrap_or(Shape::Rect)
-        }
-    }
+    known_shape(kind.trim_start_matches("ooxml-"), side).unwrap_or_else(|| {
+        // Shapes that come from Word give their size apart.
+        let size = attr(geometry, "sub-view-size").map(|v| {
+            let size: Vec<&str> = v.split_whitespace().take(2).collect();
+            format!("0 0 {}", size.join(" "))
+        });
+        attr(geometry, "enhanced-path")
+            .and_then(|path| outline(path, size.as_deref().or(attr(geometry, "viewBox"))))
+            .unwrap_or(Shape::Rect)
+    })
 }
 
 /// Outline written as an SVG path. `None` for commands or formulas that are not
@@ -1590,24 +1586,6 @@ fn outline(path: &str, view: Option<&str>) -> Option<Shape> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn lengths_are_converted_to_points() {
-        assert_eq!(length("1in"), Some(72.0));
-        assert_eq!(length(" 2.5pt "), Some(2.5));
-        assert_eq!(length("-1pc"), Some(-12.0));
-        assert_eq!(length("4px"), Some(3.0));
-        assert_eq!(length("0"), Some(0.0));
-        assert!((length("2.54cm").unwrap() - 72.0).abs() < 1e-9);
-        assert!((length("25.4mm").unwrap() - 72.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn other_values_are_not_lengths() {
-        for value in ["50%", "auto", "", "solid", "#000000", "2em"] {
-            assert_eq!(length(value), None, "{value}");
-        }
-    }
 
     #[test]
     fn outlines_are_scaled_to_their_box() {
