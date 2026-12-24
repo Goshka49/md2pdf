@@ -341,3 +341,39 @@ fn paths_are_relative_to_the_document() {
     let md = "---\ntemplate: report\nfooter: \"![](only.png)\"\n---\ntext\n";
     home.accepts(md, &[]);
 }
+
+#[test]
+fn a_document_does_not_read_the_folder_of_another_one() {
+    let home = Home::new();
+    let page = |path: &str| format!("#let page(meta) = [#read(\"{path}\").len()]\n");
+    let md = "---\ntemplate: report\ntitle: T\ncover: cover.typ\n---\ntext\n";
+    // `one` has the file, `two` names it in different ways.
+    home.write("one/in.txt", SECRET);
+    home.write("one/a.png", PNG);
+    home.write("one/doc.md", format!("{md}\n![](a.png)\n"));
+    home.write("one/cover.typ", page("in.txt"));
+    home.write("two/image.md", "![](../one/a.png)\n");
+    home.write("two/doc.md", md);
+    let secret = home.absolute("one/in.txt");
+    for path in ["in.txt", "../one/in.txt", &secret] {
+        home.write("two/cover.typ", page(path));
+        for order in [["one/doc.md", "two/doc.md"], ["two/doc.md", "one/doc.md"]] {
+            let out = Command::new(env!("CARGO_BIN_EXE_md2pdf"))
+                .current_dir(home.path(""))
+                .env("HOME", home.path(""))
+                .env("APPDATA", home.path("roaming"))
+                .env_remove("XDG_CONFIG_HOME")
+                .args(order)
+                .args(["two/image.md", "--dry-run"])
+                .output()
+                .unwrap();
+            let err = String::from_utf8(out.stderr).unwrap();
+            assert!(err.contains("1 of 3 files failed"), "{err}");
+            assert!(err.contains("could not validate two/doc.md"), "{err}");
+            assert!(
+                err.contains("warning: two/image.md:1: image outside"),
+                "{err}"
+            );
+        }
+    }
+}

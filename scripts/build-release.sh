@@ -123,7 +123,10 @@ for target in "${targets[@]}"; do
   binary=md2pdf
   case "$target" in *windows*) binary=md2pdf.exe ;; esac
   install -m 755 "$target_dir/$target/release/$binary" "$staging/$name/"
-  install -m 644 README.md "$staging/$name/"
+  # The archive holds no other page: the links go to the files of this version.
+  sed -E "s#\]\(([^):\#][^):]*)\)#](https://github.com/Goshka49/md2pdf/blob/v$version/\1)#g" \
+    README.md >"$staging/$name/README.md"
+  chmod 644 "$staging/$name/README.md"
   install -m 644 LICENSE "$staging/$name/"
   install -m 644 templates/report/fonts/LICENSE.txt "$staging/$name/LICENSE-IBM-Plex.txt"
   install -m 644 "$assets_notice" "$staging/$name/LICENSE-typst-assets.txt"

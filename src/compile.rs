@@ -1,28 +1,59 @@
 //! Compiles Typst source to PDF with the typst, typst-pdf and typst-kit crates.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
+use std::ops::Range;
 use std::path::Path;
+use std::sync::OnceLock;
 
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use typst::diag::{FileError, FileResult, SourceDiagnostic, Warned};
 use typst::foundations::{Bytes, Datetime, Duration as TypstDuration};
-use typst::syntax::{DiagSpanKind, FileId, RootedPath, Source, VirtualPath, VirtualRoot};
+use typst::syntax::{DiagSpan, FileId, RootedPath, Source, VirtualPath, VirtualRoot};
 use typst::text::{Font, FontBook, FontInfo};
 use typst::utils::LazyHash;
-use typst::{compile, Library, LibraryExt, World};
-use typst_kit::fonts::{embedded, scan, system, FontStore};
+use typst::{compile, Library, LibraryExt, World, WorldExt};
+use typst_kit::fonts::{embedded, scan, system, FontSource, FontStore};
 use typst_layout::PagedDocument;
 use typst_pdf::{pdf, PdfOptions};
 
 use crate::access::{Access, Refusal};
 use crate::disk;
+use crate::document::Document;
 use crate::template::{embedded_fonts, Template};
+
+/// Fonts of the program and of the system. They are the same for all the
+/// documents, and searching the system takes time: this is done once.
+fn shared_fonts() -> &'static FontStore {
+    static FONTS: OnceLock<FontStore> = OnceLock::new();
+    FONTS.get_or_init(|| {
+        let mut fonts = FontStore::new();
+        for data in embedded_fonts() {
+            for font in Font::iter(Bytes::new(data)) {
+                let info: FontInfo = font.info().clone();
+                fonts.push((font, info));
+            }
+        }
+        fonts.extend(embedded());
+        fonts.extend(system());
+        fonts
+    })
+}
+
+/// Font of `shared_fonts`, by its index.
+struct SharedFont(usize);
+
+impl FontSource for SharedFont {
+    fn load(&self) -> Option<Font> {
+        shared_fonts().font(self.0)
+    }
+}
 
 /// Minimal Typst world: one main source file (`main.typ`), the local file
 /// system for images and includes, and embedded and system fonts. Files are
 /// read again on demand to locate diagnostics.
 struct MdWorld {
-    source: String,
+    source: Source,
     access: Access,
     template: Template,
     fonts: FontStore,
@@ -36,16 +67,11 @@ impl MdWorld {
         if let Some(dir) = template.font_dir() {
             fonts.extend(scan(&dir));
         }
-        for data in embedded_fonts() {
-            for font in Font::iter(Bytes::new(data)) {
-                let info: FontInfo = font.info().clone();
-                fonts.push((font, info));
-            }
-        }
-        fonts.extend(embedded());
-        fonts.extend(system());
+        let shared =
+            (0..).map_while(|i| Some((SharedFont(i), shared_fonts().book().info(i)?.clone())));
+        fonts.extend(shared);
         Self {
-            source,
+            source: Source::new(Self::main_id(), source),
             access: access.clone(),
             template: template.clone(),
             fonts,
@@ -121,7 +147,7 @@ impl World for MdWorld {
 
     fn source(&self, id: FileId) -> FileResult<Source> {
         if id == self.main() {
-            return Ok(Source::new(id, self.source.clone()));
+            return Ok(self.source.clone());
         }
         // Included or imported files (#include, #import).
         Ok(Source::new(id, self.read_text(id)?))
@@ -156,30 +182,6 @@ fn line_col(text: &str, offset: usize) -> (usize, usize) {
         }
     }
     (line, col)
-}
-
-/// Formats a Typst diagnostic as `file:line:column: message`.
-impl MdWorld {
-    fn format_diag(&self, diag: &SourceDiagnostic) -> String {
-        let (id, offset) = match diag.span.get() {
-            DiagSpanKind::Range { id, range } => (id, range.start),
-            DiagSpanKind::Number { id, .. } => (id, 0),
-            DiagSpanKind::Detached => return format!("Typst error: {}", diag.message),
-        };
-        let (name, text) = if id == self.main() {
-            ("input.typ".to_string(), self.source.clone())
-        } else {
-            let raw = id.get().vpath().get_with_slash();
-            let name = disk::real_path(raw)
-                .map_or_else(|| raw.to_string(), |path| path.display().to_string());
-            match self.read_text(id) {
-                Ok(text) => (name, text),
-                Err(_) => return format!("Typst error: {}", diag.message),
-            }
-        };
-        let (line, col) = line_col(&text, offset);
-        format!("{name}:{line}:{col}: {}", diag.message)
-    }
 }
 
 /// Fonts with the same widths, used when the original is not installed.
@@ -233,63 +235,168 @@ impl Fonts {
     }
 }
 
-/// Joins diagnostics into a multi-line message.
-fn fmt_diags(world: &MdWorld, diags: &typst::diag::EcoVec<SourceDiagnostic>) -> String {
-    diags
-        .iter()
-        .map(|d| world.format_diag(d))
-        .collect::<Vec<_>>()
-        .join("\n")
+/// Compiles a document. Messages give the lines of its Markdown.
+pub struct Compiler {
+    world: MdWorld,
+    /// Name of the document in the messages.
+    name: String,
+    /// See `Document::lines`.
+    lines: Vec<(usize, usize)>,
 }
 
-fn compile_in(world: &MdWorld, show_warnings: bool) -> Result<PagedDocument> {
-    let Warned { output, warnings } = compile::<PagedDocument>(world);
-    if show_warnings {
-        let mut unknown_fonts = std::collections::HashSet::new();
+impl Compiler {
+    pub fn new(document: &Document, name: &str) -> Self {
+        let source = document.source.clone();
+        Self {
+            world: MdWorld::new(source, &document.access, &document.template),
+            name: name.to_string(),
+            lines: document.lines.clone(),
+        }
+    }
+
+    /// Laid out document, and the warnings of Typst.
+    pub fn compile(&self) -> (Result<PagedDocument>, Vec<String>) {
+        let Warned { output, warnings } = compile::<PagedDocument>(&self.world);
+        let mut unknown_fonts = HashSet::new();
+        let mut messages = Vec::new();
         for warning in &warnings {
             // A substitute with the same widths gives the same layout.
             let replaced = warning
                 .message
                 .strip_prefix("unknown font family: ")
                 .and_then(substitute)
-                .is_some_and(|f| world.fonts.book().contains_family(&f.to_lowercase()));
+                .is_some_and(|f| self.world.book().contains_family(&f.to_lowercase()));
             // One line for each missing font is enough.
             let repeated = warning.message.starts_with("unknown font family")
                 && !unknown_fonts.insert(warning.message.clone());
-            if replaced || repeated {
-                continue;
+            if !replaced && !repeated {
+                messages.push(self.describe(warning));
             }
-            eprintln!(
-                "Typst warning: {}",
-                crate::printable(&world.format_diag(warning))
-            );
         }
+        let output =
+            output.map_err(|diags| anyhow!("Typst compilation failed:\n{}", self.join(&diags)));
+        (output, messages)
     }
-    output
-        .map_err(|diags| anyhow::anyhow!("Typst compilation failed:\n{}", fmt_diags(world, &diags)))
+
+    /// PDF of a document given by `compile`.
+    pub fn pdf(&self, doc: &PagedDocument) -> Result<Vec<u8>> {
+        pdf(doc, &PdfOptions::default())
+            .map_err(|diags| anyhow!("PDF generation failed:\n{}", self.join(&diags)))
+    }
+
+    /// Joins diagnostics into a multi-line message.
+    fn join(&self, diags: &[SourceDiagnostic]) -> String {
+        let messages: Vec<String> = diags.iter().map(|d| self.describe(d)).collect();
+        messages.join("\n")
+    }
+
+    /// Message of a diagnostic, with its place: `report.md:12: message`.
+    fn describe(&self, diag: &SourceDiagnostic) -> String {
+        let main = self.world.main();
+        let own = self.place(diag.span);
+        // An error of a template can come from a call or from an element of the
+        // document: the trace starts with the nearest one.
+        let line = own
+            .iter()
+            .cloned()
+            .chain(diag.trace.iter().filter_map(|p| self.place(p.span)))
+            .filter(|(id, _)| *id == main)
+            .find_map(|(_, range)| line_at(&self.lines, range.start));
+        let file = own
+            .as_ref()
+            .filter(|(id, _)| *id != main)
+            .and_then(|(id, range)| self.place_in_file(*id, range.start));
+        let (name, message) = (&self.name, &diag.message);
+        let mut text = match (line, file, own) {
+            (Some(line), Some(file), _) => format!("{name}:{line}: {message} (in {file})"),
+            (Some(line), None, _) => format!("{name}:{line}: {message}"),
+            (None, Some(file), _) => format!("{file}: {message}"),
+            // Before the first line of the Markdown.
+            (None, None, Some((id, range))) if id == main && !self.lines.is_empty() => {
+                let code = excerpt(self.world.source.text(), range);
+                format!("{name}: {message} (in the settings or the style, near `{code}`)")
+            }
+            _ => format!("{name}: {message}"),
+        };
+        for hint in &diag.hints {
+            // Option of the `typst` program, which does not exist here.
+            if !hint.v.contains("--root") {
+                text.push_str(&format!("\n  hint: {}", hint.v));
+            }
+        }
+        text
+    }
+
+    /// File and bytes that a span leads to.
+    fn place(&self, span: impl Into<DiagSpan>) -> Option<(FileId, Range<usize>)> {
+        let span = span.into();
+        Some((span.id()?, self.world.range(span)?))
+    }
+
+    /// `file:line:column` in a file other than the main source.
+    fn place_in_file(&self, id: FileId, offset: usize) -> Option<String> {
+        let raw = id.get().vpath().get_with_slash();
+        let name =
+            disk::real_path(raw).map_or_else(|| raw.to_string(), |path| path.display().to_string());
+        let (line, col) = line_col(&self.world.read_text(id).ok()?, offset);
+        Some(format!("{name}:{line}:{col}"))
+    }
 }
 
-/// First compilation, to measure blocks: warnings are left to the final one.
-pub fn compile_quiet(source: &str, access: &Access, template: &Template) -> Result<PagedDocument> {
-    compile_in(&MdWorld::new(source.to_string(), access, template), false)
+/// Line of an offset: the one of the last entry at or before it.
+fn line_at(lines: &[(usize, usize)], offset: usize) -> Option<usize> {
+    let next = lines.partition_point(|(start, _)| *start <= offset);
+    Some(lines[next.checked_sub(1)?].1)
 }
 
-/// Compiles Typst source to a paged document, printing warnings to stderr.
+/// Start of some code, short enough for a message.
+fn excerpt(text: &str, range: Range<usize>) -> String {
+    const MAX: usize = 60;
+    let code = text.get(range).unwrap_or_default();
+    let line = code.lines().next().unwrap_or_default();
+    let mut short: String = line.chars().take(MAX).collect();
+    if short.len() < code.len() {
+        short.push_str("...");
+    }
+    short
+}
+
+/// Forgets the results that Typst keeps in memory for the next compilation.
+pub fn clear_cache() {
+    typst::comemo::evict(0);
+}
+
+/// Compiles Typst source to a paged document, without its warnings.
 pub fn compile_doc(source: &str, access: &Access, template: &Template) -> Result<PagedDocument> {
-    compile_in(&MdWorld::new(source.to_string(), access, template), true)
-}
-
-/// Compiles Typst source to PDF bytes.
-pub fn compile_pdf(source: &str, access: &Access, template: &Template) -> Result<Vec<u8>> {
-    let world = MdWorld::new(source.to_string(), access, template);
-    let doc = compile_in(&world, true)?;
-    pdf(&doc, &PdfOptions::default())
-        .map_err(|diags| anyhow::anyhow!("PDF generation failed:\n{}", fmt_diags(&world, &diags)))
+    let compiler = Compiler {
+        world: MdWorld::new(source.to_string(), access, template),
+        name: "input.typ".to_string(),
+        lines: Vec::new(),
+    };
+    compiler.compile().0
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{compile_doc, compile_pdf, Access, Template};
+    use super::*;
+
+    /// Compiler of a source whose `lines` are given by the text they start with.
+    fn compiler(dir: &Path, source: &str, lines: &[(&str, usize)]) -> Compiler {
+        let offset = |start: &str| source.find(start).unwrap();
+        Compiler {
+            world: MdWorld::new(source.to_string(), &Access::new(dir), &Template::default()),
+            name: "report.md".to_string(),
+            lines: lines.iter().map(|(s, l)| (offset(s), *l)).collect(),
+        }
+    }
+
+    fn error(dir: &Path, source: &str, lines: &[(&str, usize)]) -> String {
+        let err = compiler(dir, source, lines).compile().0.unwrap_err();
+        format!("{err:#}")
+            .strip_prefix("Typst compilation failed:\n")
+            .unwrap()
+            .to_string()
+    }
 
     #[test]
     fn compile_doc_single_page() {
@@ -299,43 +406,103 @@ mod tests {
     }
 
     #[test]
-    fn compile_error_is_located() {
-        let dir = tempfile::tempdir().unwrap();
-        let err =
-            compile_pdf("#let x = (", &Access::new(dir.path()), &Template::default()).unwrap_err();
-        let msg = format!("{err:#}");
-        assert!(
-            msg.contains("input.typ"),
-            "diagnostic without a location: {msg}"
-        );
-        assert!(
-            !msg.contains("SourceDiagnostic"),
-            "Debug format instead of a readable message: {msg}"
-        );
-        assert!(msg.contains(":"), "no line:column location: {msg}");
+    fn a_line_starts_at_its_offset() {
+        let lines = [(10, 1), (20, 3), (20, 4), (30, 9)];
+        let found = [0, 9, 10, 19, 20, 29, 30, 999].map(|at| line_at(&lines, at));
+        let expected = [
+            None,
+            None,
+            Some(1),
+            Some(1),
+            Some(4),
+            Some(4),
+            Some(9),
+            Some(9),
+        ];
+        assert_eq!(found, expected);
+        assert_eq!(line_at(&[], 5), None);
     }
 
     #[test]
-    fn compile_pdf_emits_pdf_bytes() {
+    fn an_error_gives_the_line_of_the_markdown() {
         let dir = tempfile::tempdir().unwrap();
-        let bytes = compile_pdf(
-            "= Bonjour\n\nMonde éàœ.",
-            &Access::new(dir.path()),
-            &Template::default(),
-        )
-        .unwrap();
-        assert!(bytes.starts_with(b"%PDF-"), "not a PDF");
+        let source = "#let a = 1\n\nOne\n\nTwo #nope\n\nThree\n";
+        let lines = [("One", 5), ("Two", 12), ("Three", 14)];
+        let msg = error(dir.path(), source, &lines);
+        assert_eq!(msg, "report.md:12: unknown variable: nope");
+        // A syntax error is located in another way by Typst.
+        let msg = error(dir.path(), "One\n\nTwo #(1 +\n", &[("One", 5), ("Two", 12)]);
+        assert!(msg.starts_with("report.md:12: "), "{msg}");
+        // Without lines, only the name is known.
+        let msg = error(dir.path(), source, &[]);
+        assert_eq!(msg, "report.md: unknown variable: nope");
     }
 
     #[test]
-    fn absolute_image_path_compiles() {
+    fn an_error_of_the_settings_has_no_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let msg = error(dir.path(), "#set text(sise: 1pt)\n\nOne\n", &[("One", 5)]);
+        assert!(!msg.contains("report.md:5"), "{msg}");
+        assert!(msg.contains("unexpected argument: sise"), "{msg}");
+        assert!(
+            msg.contains("in the settings or the style, near `sise: 1pt`"),
+            "{msg}"
+        );
+    }
+
+    #[test]
+    fn an_error_of_another_file_gives_the_line_that_leads_to_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let code = "#let f(x) = {\n  x + none + 1pt\n}\n#let g(it) = { panic(\"no\") }\n";
+        std::fs::write(dir.path().join("lib.typ"), code).unwrap();
+        let head = "#import \"lib.typ\": *\n#show heading: g\n\n";
+        let lines = [("One", 5), ("Two", 12)];
+        let msg = error(dir.path(), &format!("{head}One\n\nTwo #f(1)\n"), &lines);
+        assert!(msg.starts_with("report.md:12: cannot add"), "{msg}");
+        assert!(msg.contains("(in /lib.typ:2:"), "{msg}");
+        // An element shown by the template.
+        let msg = error(dir.path(), &format!("{head}One\n\n= Two\n"), &lines[..1]);
+        assert!(msg.starts_with("report.md:5: "), "{msg}");
+        assert!(msg.contains("(in /lib.typ:4:"), "{msg}");
+        // Nothing in the Markdown leads to it.
+        let msg = error(dir.path(), &format!("{head}#f(1)\n\nOne\n"), &[("One", 5)]);
+        assert!(msg.starts_with("/lib.typ:2:"), "{msg}");
+    }
+
+    #[test]
+    fn hints_are_kept_without_the_options_of_typst() {
+        let dir = tempfile::tempdir().unwrap();
+        let msg = error(dir.path(), "One #a-b\n", &[("One", 5)]);
+        assert_eq!(
+            msg.lines().next(),
+            Some("report.md:5: unknown variable: a-b")
+        );
+        assert!(msg.contains("\n  hint: "), "{msg}");
+        let msg = error(dir.path(), "One #read(\"../a\")\n", &[("One", 5)]);
+        assert!(!msg.contains("--root"), "{msg}");
+    }
+
+    #[test]
+    fn warnings_are_returned_with_their_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = "One\n\n#text(font: \"No such font\")[a]\n#text(font: \"No such font\")[b]\n";
+        let (doc, warnings) = compiler(dir.path(), source, &[("One", 5), ("#text", 7)]).compile();
+        assert!(doc.is_ok());
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        let expected = "report.md:7: unknown font family: no such font";
+        assert!(warnings[0].starts_with(expected), "{warnings:?}");
+    }
+
+    #[test]
+    fn a_compiled_document_gives_pdf_bytes() {
         let dir = tempfile::tempdir().unwrap();
         let png = dir.path().join("abs.png");
         std::fs::write(&png, include_bytes!("../tests/fixtures/1x1.png")).unwrap();
+        // With an image named by its absolute path.
         let path = crate::disk::virtual_path(&png.canonicalize().unwrap());
-        let source = format!("#image(\"{path}\")");
-        let bytes = compile_pdf(&source, &Access::new(dir.path()), &Template::default())
-            .expect("absolute image");
+        let source = format!("= Bonjour\n\nMonde éàœ.\n#image(\"{path}\")");
+        let compiler = compiler(dir.path(), &source, &[]);
+        let bytes = compiler.pdf(&compiler.compile().0.unwrap()).unwrap();
         assert!(bytes.starts_with(b"%PDF-"), "not a PDF");
     }
 }

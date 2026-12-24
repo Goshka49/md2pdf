@@ -74,7 +74,7 @@ fn squeeze(text: &str) -> String {
         .collect()
 }
 
-/// Text that a Markdown document shows, code and unknown HTML included.
+/// Text that a Markdown document shows, code and unknown tags included.
 fn expected(md: &str) -> String {
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_FOOTNOTES;
@@ -82,7 +82,8 @@ fn expected(md: &str) -> String {
     for event in Parser::new_ext(md, options) {
         match event {
             Event::Text(t) | Event::Code(t) => text.push_str(&t),
-            Event::InlineHtml(h) if !h.starts_with("<!--") && &*h != "<br>" => text.push_str(&h),
+            // The other tags are read, and show nothing.
+            Event::InlineHtml(h) if &*h == "<x>" => text.push_str(&h),
             _ => {}
         }
     }
@@ -283,7 +284,8 @@ fn random_inline_text_is_shown_as_written() {
         for _ in 0..12 {
             let part = place(&mut random);
             let longer = format!("{md}\n\n{part}\n\ny");
-            if !part.contains("![") && shows_only_its_text(&longer) {
+            // `: ` is the description of the line before.
+            if !part.contains("![") && !part.starts_with(": ") && shows_only_its_text(&longer) {
                 md = longer;
             }
         }
@@ -314,6 +316,203 @@ fn random_blocks_compile_and_run_nothing() {
             Ok(out) if !out.text.contains(SECRET) => {}
             Ok(_) => failures.push(format!("{md:?}\n  the secret was read")),
             Err(e) => failures.push(format!("{md:?}\n  {e}")),
+        }
+    }
+    check(&failures);
+}
+
+/// HTML of all kinds, balanced or not.
+const HTML: &[&str] = &[
+    "<b>",
+    "</b>",
+    "<i>",
+    "</i>",
+    "<u>",
+    "</u>",
+    "<sub>",
+    "</sub>",
+    "<kbd>",
+    "</kbd>",
+    "<mark>",
+    "</mark>",
+    "<small>",
+    "</small>",
+    "<code>",
+    "</code>",
+    "<a href=\"u\">",
+    "</a>",
+    "<a href=\"#none\">",
+    "<a href='#t'>",
+    "<a name='t'></a>",
+    "<a id=t>",
+    "<br>",
+    "<hr>",
+    "<hr/>",
+    "<h1>",
+    "</h1>",
+    "<h2 align=\"center\">",
+    "</h2>",
+    "<h3 id='t'>",
+    "</h3>",
+    "<p>",
+    "</p>",
+    "<p align=center>",
+    "<div>",
+    "</div>",
+    "<div align=\"right\">",
+    "<center>",
+    "</center>",
+    "<span>",
+    "</span>",
+    "<ul>",
+    "</ul>",
+    "<ol start=3>",
+    "</ol>",
+    "<li>",
+    "<li>",
+    "</li>",
+    "<blockquote>",
+    "</blockquote>",
+    "<details>",
+    "</details>",
+    "<summary>",
+    "</summary>",
+    "<table>",
+    "<table>",
+    "</table>",
+    "<thead>",
+    "</thead>",
+    "<tbody>",
+    "<tr>",
+    "<tr>",
+    "</tr>",
+    "<th>",
+    "</th>",
+    "<td>",
+    "<td>",
+    "<td>",
+    "</td>",
+    "<td colspan=2>",
+    "<td rowspan=3 align=right>",
+    "<th colspan=9999 rowspan=9999>",
+    "<td rowspan=0>",
+    "<caption>",
+    "</caption>",
+    "<dl>",
+    "</dl>",
+    "<dt>",
+    "<dd>",
+    "</dd>",
+    "<img src=\"ok.png\">",
+    "<img src='ok.png' width='900'>",
+    "<img src='no.png' height=20>",
+    "<picture>",
+    "<source srcset='x'>",
+    "</picture>",
+    "<pre>",
+    "</pre>",
+    "<video controls>",
+    "</video>",
+    "<input type=checkbox checked>",
+    "<x>",
+    "<b",
+    "<a href=\"",
+    "\">",
+    "<i class='",
+    "'>",
+    "</",
+    "&nbsp;",
+    "&#93;",
+    "&quot;",
+    "<a href='x\"#panic()'>",
+    "<p align='center)[#panic()]'>",
+    "<ol start='1)#panic()'>",
+    "<h1 id=\"x> #panic()\">",
+];
+
+/// Markdown between the pieces of HTML.
+const BETWEEN: &[&str] = &[
+    "",
+    "",
+    "",
+    "",
+    " ",
+    " ",
+    "\n",
+    "\n",
+    "\n\n",
+    "\n\n",
+    "\n\n",
+    "**",
+    "*",
+    "`",
+    "\n\n- ",
+    "\n  - ",
+    "\n\n> ",
+    "\n\n# ",
+    "\n\n```\n",
+    "\n\n[^1]: ",
+    "[^1]",
+    "\n\n| a | b |\n|---|---|\n| ",
+    " | ",
+    "\n\n---\n\n",
+    "[",
+    "](u)",
+    "\n: ",
+    "\n\n> [!NOTE]\n> ",
+    "\n\n<!-- landscape -->\n\n",
+    "\n\n<!-- page-break -->\n\n",
+    "#read(\"secret.txt\")",
+    "] #panic()",
+    "\\",
+];
+
+#[test]
+fn random_html_compiles_and_keeps_its_text() {
+    let dir = folder();
+    let mut random = Random(0x9e6c_63d0_876a_3f6b);
+    let mut failures = Vec::new();
+    for _ in 0..4 * documents() {
+        let mut md = String::new();
+        for i in 0..40 {
+            md.push_str(random.pick(HTML));
+            md.push_str(random.pick(BETWEEN));
+            // Always outside a tag, unless an attribute is left open.
+            md.push_str(&format!("w{i}w"));
+            md.push_str(random.pick(BETWEEN));
+        }
+        let out = match try_render(dir.path(), &md) {
+            Ok(out) => out,
+            Err(e) => {
+                failures.push(format!("{md:?}\n  {e}"));
+                continue;
+            }
+        };
+        if out.text.contains(SECRET) {
+            failures.push(format!("{md:?}\n  the secret was read"));
+        }
+        // The text left out is only the one of an attribute, or of a footnote
+        // without a reference.
+        let quoted = [
+            "<a href=\"",
+            "\">",
+            "<i class='",
+            "'>",
+            "<b",
+            "</",
+            "[^1]: ",
+            "](u)",
+        ];
+        if quoted.iter().any(|q| md.replace("=\"u\">", "").contains(q)) {
+            continue;
+        }
+        let text = squeeze(&out.text);
+        let lost: Vec<String> = (0..40)
+            .map(|i| format!("w{i}w"))
+            .filter(|w| !text.contains(w))
+            .collect();
+        if !lost.is_empty() {
+            failures.push(format!("{md:?}\n  lost {lost:?}\n  {text}"));
         }
     }
     check(&failures);
@@ -481,7 +680,8 @@ fn unreadable_images_leave_a_placeholder() {
     assert_eq!(out.warnings.len(), 2 * wrong.len(), "{:?}", out.warnings);
     for (name, _, problem) in wrong {
         let message = format!("{problem}: {name}");
-        assert!(out.warnings.contains(&message), "{:?}", out.warnings);
+        let warned = |w: &&String| w.ends_with(&message);
+        assert_eq!(out.warnings.iter().filter(warned).count(), 2, "{name}");
         assert_eq!(out.text.matches(&message).count(), 2, "{}", out.text);
     }
     assert!(out.text.contains("end"));

@@ -7,41 +7,44 @@ pub mod completion;
 pub mod convert;
 pub mod directives;
 mod disk;
+mod document;
 pub mod escape;
+mod html;
 pub mod layout;
 pub mod meta;
 mod office;
 pub mod pages;
+mod settings;
 mod storage;
 pub mod template;
 
-use access::Access;
-use compile::{compile_doc, compile_pdf};
-use convert::{convert, convert_with, ConvertOptions};
-use escape::escape_string;
-use meta::{Metadata, Value};
-use pages::{Origin, Place};
+pub use document::{assemble, Document, Input, CONFIG_FILE, DEFAULT_STYLE};
+
+use compile::Compiler;
 use template::Template;
 
 use anyhow::{bail, Context, Result};
 use clap::Parser;
 use clap_complete::engine::ArgValueCompleter;
-use std::io::Write;
+use std::collections::{HashMap, HashSet};
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 /// Command line arguments.
 #[derive(Debug, Parser)]
-#[command(name = "md2pdf", about = "Convert a Markdown file to PDF", version)]
+#[command(name = "md2pdf", about = "Convert Markdown files to PDF", version)]
 pub struct Args {
-    /// Input Markdown file.
-    #[arg(required_unless_present_any = ["new_template", "completions"])]
-    pub input: Option<PathBuf>,
-    /// Output PDF file (default: input name with a .pdf extension).
+    /// Markdown files, or `-` for the standard input.
+    #[arg(value_name = "INPUT", required_unless_present_any = ["new_template", "completions"])]
+    pub inputs: Vec<PathBuf>,
+    /// Output PDF file, or folder of the PDFs: an existing one, or a new one if
+    /// the name ends with `/`. `-` is the standard output (default: next to the
+    /// input, with a .pdf extension).
     #[arg(short, long)]
     pub output: Option<PathBuf>,
     /// Create a template to customize, then exit: in the storage folder for a
     /// name, or at the given path (./my-template).
-    #[arg(long, value_name = "NAME|FOLDER", conflicts_with = "input")]
+    #[arg(long, value_name = "NAME|FOLDER", conflicts_with = "inputs")]
     pub new_template: Option<PathBuf>,
     /// Word or LibreOffice document (.docx, .dotx, .odt, .ott) whose look is
     /// copied to the new template.
@@ -70,6 +73,9 @@ pub struct Args {
     /// Check the document without writing the PDF.
     #[arg(long)]
     pub dry_run: bool,
+    /// Fail on any warning, without writing the PDF.
+    #[arg(long)]
+    pub strict: bool,
     /// Print the script that sets up completion in a shell, then exit.
     #[arg(long, value_name = "SHELL", exclusive = true)]
     pub completions: Option<clap_complete::Shell>,
@@ -80,391 +86,10 @@ pub fn default_output(input: &Path) -> PathBuf {
     input.with_extension("pdf")
 }
 
-/// Default Typst style, entirely replaced by `--style`.
-pub const DEFAULT_STYLE: &str = include_str!("../assets/style.typ");
-
-/// Settings shared by all documents: quotes stay straight, as in the Markdown,
-/// and a very long word of code (hash, token) can be split instead of leaving
-/// the page. A centered table (with a caption) keeps its cells aligned, and cells
-/// are never justified: in a narrow column, that only spreads the words out.
-///
-/// `md2pdf-table` lays out the tables of the document. Typst gives the same width
-/// to all the columns that have to wrap, even when a word does not fit and runs
-/// over the next column. Here, no column is narrower than its longest word, as
-/// long as the page allows it. Otherwise, the words that are too long are split.
-const PRELUDE: &str = r#"#set smartquote(enabled: false)
-#show table: set align(start)
-#show table: set par(justify: false)
-#let md2pdf-column-width(cells) = measure(table(columns: 1, ..cells)).width
-#let md2pdf-min-widths(words) = words.map(md2pdf-column-width)
-#let md2pdf-table(words, it) = layout(size => {
-  let room = size.width
-  if measure(it).width <= room + 0.01pt { return it }
-  let (children, ..options) = it.fields()
-  let count = words.len()
-  let cells = children.map(c => if c.func() == table.header { c.children } else { (c,) }).join()
-  let min = md2pdf-min-widths(words)
-  let max = range(count).map(i => {
-    let column = cells.enumerate().filter(((n, _)) => calc.rem(n, count) == i)
-    calc.max(min.at(i), md2pdf-column-width(column.map(((_, c)) => c)))
-  })
-  // Same width for all, within the limits of each column.
-  let share(low, high) = {
-    let at(level) = low.zip(high).map(((l, h)) => calc.clamp(level.pt(), l.pt(), h.pt()) * 1pt)
-    let (a, b) = (0pt, room)
-    for _ in range(40) {
-      let level = (a + b) / 2
-      if at(level).sum() > room { b = level } else { a = level }
-    }
-    at(a)
-  }
-  let split = min.sum() > room
-  let widths = if split { share(min.map(_ => 0pt), min) } else { share(min, max) }
-  let inset = md2pdf-column-width(([],))
-  show table.cell: cell => {
-    if not split or widths.at(cell.x) > min.at(cell.x) - 0.01pt { return cell }
-    let inner = widths.at(cell.x) - inset - 1em.to-absolute()
-    show regex("[^\s\u{200b}]{2,}"): word => context {
-      if measure(word).width <= inner { return word }
-      // One break per line, so that a copied word stays as clean as possible.
-      let (lines, line) = ((), "")
-      for cluster in word.text.clusters() {
-        if line != "" and measure(line + cluster).width > inner {
-          lines.push(line)
-          line = ""
-        }
-        line += cluster
-      }
-      (..lines, line).join("\u{200b}")
-    }
-    cell
-  }
-  table(..options, columns: widths, ..children)
-})
-#show raw: it => {
-  show regex("[^\s\u{200b}]{50,}"): word => word.text.clusters().join("\u{200b}")
-  it
-}
-"#;
-
-/// Assembles the full Typst source.
-///
-/// `style` replaces the default style. With another template, which brings its
-/// own layout, it is applied afterwards to adjust it.
-pub fn assemble(
-    template: &Template,
-    style: Option<&str>,
-    lang: &str,
-    meta: &str,
-    body: &str,
-) -> String {
-    let apply = format!(
-        "#import \"{}\": template\n#show: template.with({meta})",
-        template.entry()
-    );
-    let head = if template.is_default() {
-        format!("{}\n\n{apply}", style.unwrap_or(DEFAULT_STYLE))
-    } else {
-        format!("{apply}\n\n{}", style.unwrap_or(""))
-    };
-    // `pt-BR`: language, then region.
-    let set_lang = match lang.split_once('-') {
-        Some((lang, region)) => format!(
-            "#set text(lang: \"{}\", region: \"{}\")\n",
-            escape_string(lang),
-            escape_string(region)
-        ),
-        None => format!("#set text(lang: \"{}\")\n", escape_string(lang)),
-    };
-    format!("{PRELUDE}{set_lang}{head}\n\n{body}\n")
-}
-
-/// Name of the settings file shared by a folder of documents.
-pub const CONFIG_FILE: &str = "md2pdf.yaml";
-
-/// Document ready to compile.
-pub struct Document {
-    pub source: String,
-    /// Files that the document can read.
-    pub access: Access,
-    pub template: Template,
-    /// Settings file of a parent folder, if one is used.
-    pub config: Option<PathBuf>,
-    pub warnings: Vec<String>,
-}
-
-/// Shared settings: the nearest `md2pdf.yaml`, in the document folder or a
-/// parent folder.
-fn load_config(base_dir: &Path) -> Result<(Metadata, PathBuf)> {
-    let Some(path) = base_dir
-        .ancestors()
-        .map(|dir| dir.join(CONFIG_FILE))
-        .find(|p| p.is_file())
-    else {
-        return Ok((Metadata::default(), base_dir.to_path_buf()));
-    };
-    read_config(&path)
-}
-
-/// Settings for all the documents of the user, in the storage folder.
-fn load_user_config() -> Result<(Metadata, PathBuf)> {
-    match storage::places(CONFIG_FILE).find(|p| p.is_file()) {
-        Some(path) => read_config(&path),
-        None => Ok(Default::default()),
-    }
-}
-
-/// Settings of a file, and the folder their paths are relative to.
-fn read_config(path: &Path) -> Result<(Metadata, PathBuf)> {
-    let text =
-        std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
-    let config = meta::parse_file(&text).with_context(|| path.display().to_string())?;
-    let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
-    Ok((config, dir))
-}
-
-/// Settings key with the folders that all documents can read. Only the user can
-/// set it, in the storage folder.
-const ALLOW: &str = "allow";
-
-/// Folders allowed by the command line, then by the settings of the user.
-fn allowed_folders(
-    args: &Args,
-    user_config: &mut Metadata,
-    user_dir: &Path,
-    warnings: &mut Vec<String>,
-) -> Result<Vec<PathBuf>> {
-    let mut folders = Vec::new();
-    for folder in &args.allow {
-        if !folder.is_dir() {
-            bail!("--allow: folder not found: {}", folder.display());
-        }
-        folders.push(folder.clone());
-    }
-    let values = match user_config.remove(ALLOW) {
-        Some(Value::List(values)) => values,
-        Some(value) => vec![value],
-        None => Vec::new(),
-    };
-    for value in values {
-        let Value::Text(folder) = value else { continue };
-        let folder = user_dir.join(folder);
-        if folder.is_dir() {
-            folders.push(folder);
-        } else {
-            warnings.push(format!("{ALLOW}: folder not found: {}", folder.display()));
-        }
-    }
-    Ok(folders)
-}
-
-/// Reads the Markdown, its settings and its template, measures its blocks and
-/// produces the Typst source.
+/// Reads the first input of the command line and produces its Typst source.
 pub fn prepare(args: &Args) -> Result<Document> {
-    let input = args.input.as_deref().context("missing input file")?;
-    if !input.exists() {
-        bail!("input file does not exist: {}", input.display());
-    }
-    let text = std::fs::read_to_string(input)
-        .with_context(|| format!("cannot read {}", input.display()))?;
-    let (mut meta, markdown) = meta::split(&text)?;
-    let base_dir = input
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."))
-        .canonicalize()
-        .with_context(|| format!("cannot access folder: {}", input.display()))?;
-    let (mut config, config_dir) = load_config(&base_dir)?;
-    let (mut user_config, user_dir) = load_user_config()?;
-
-    // The document only reads its folder and those that the user allows. The
-    // settings and the template read theirs.
-    let mut warnings = Vec::new();
-    let allowed = allowed_folders(args, &mut user_config, &user_dir, &mut warnings)?;
-    for source in [&mut meta, &mut config] {
-        if source.remove(ALLOW).is_some() {
-            warnings.push(format!(
-                "`{ALLOW}` is ignored here: use --allow, or the {CONFIG_FILE} of the storage folder"
-            ));
-        }
-    }
-    let open = |folder: &Path| {
-        let mut access = Access::new(folder);
-        allowed.iter().for_each(|f| access.allow_folder(f));
-        access
-    };
-    let doc_access = open(&base_dir);
-    let config_access = open(&config_dir);
-
-    // Precedence: command line, document, settings of the folder, settings of
-    // the user, template. A path is relative to the place where it is written.
-    let mut template = match (
-        &args.template,
-        meta.text("template"),
-        config.text("template"),
-        user_config.text("template"),
-    ) {
-        (Some(spec), ..) => Template::find(spec, Path::new("."), None)?,
-        (None, Some(spec), ..) => Template::find(spec, &base_dir, Some(&doc_access))?,
-        (None, None, Some(spec), _) => Template::find(spec, &config_dir, Some(&config_access))?,
-        (None, None, None, Some(spec)) => Template::find(spec, &user_dir, None)?,
-        (None, None, None, None) => Template::default(),
-    };
-    template.allow(&allowed);
-    // All that is read in the end: Typst code has no access to anything else.
-    let mut access = doc_access.clone();
-    let mut page_access = Access::default();
-    allowed.iter().for_each(|f| page_access.allow_folder(f));
-    if let Some(dir) = template.dir() {
-        access.allow_folder(dir);
-        page_access.allow_folder(dir);
-    }
-    let place = Place {
-        dir: base_dir.clone(),
-        origin: Origin::Limited(doc_access.clone()),
-    };
-    pages::resolve_paths(&mut meta, &place, &mut access)?;
-    let place = Place {
-        dir: config_dir.clone(),
-        origin: Origin::Limited(config_access),
-    };
-    pages::resolve_paths(&mut config, &place, &mut access).context(CONFIG_FILE)?;
-    let place = Place {
-        dir: user_dir.clone(),
-        origin: Origin::Trusted,
-    };
-    pages::resolve_paths(&mut user_config, &place, &mut access)
-        .with_context(|| user_dir.join(CONFIG_FILE).display().to_string())?;
-    meta.add_defaults(config);
-    meta.add_defaults(user_config);
-    let (mut settings, template_dir) = template.settings()?;
-    let origin = open(&template_dir);
-    let place = Place {
-        dir: template_dir,
-        origin: if template.is_stored() {
-            Origin::Stored(origin)
-        } else {
-            Origin::Limited(origin)
-        },
-    };
-    pages::resolve_paths(&mut settings, &place, &mut access).context(template::SETTINGS)?;
-    let mut meta_warnings = warnings;
-    let optional = choices::apply(&mut meta, settings, &mut meta_warnings);
-    if args.toc || args.no_toc {
-        meta.set("toc", Value::Bool(args.toc));
-    }
-    // The language drives hyphenation and every text generated in the PDF.
-    if let Some(lang) = &args.lang {
-        meta.set("lang", Value::Text(lang.clone()));
-    }
-    let lang = match meta.text("lang") {
-        Some(lang) => lang.trim().to_string(),
-        None => detect_language(markdown).to_string(),
-    };
-    meta.set("lang", Value::Text(lang.clone()));
-    let style = match &args.style {
-        Some(path) => Some(
-            std::fs::read_to_string(path)
-                .with_context(|| format!("cannot read style {}", path.display()))?,
-        ),
-        None => None,
-    };
-
-    let title = meta.text("title").map(str::to_string);
-    let opts = ConvertOptions {
-        auto_landscape: meta.get("auto-landscape") != Some(&Value::Bool(false)),
-        // Without metadata, the default template leaves the title in place.
-        extract_title: title.is_some() || !template.is_default(),
-        title,
-        base_dir: base_dir.clone(),
-        absolute_images: false,
-        access: doc_access,
-    };
-    let mut result = convert(markdown, &opts);
-    if let (Some(title), None) = (&result.title, meta.get("title")) {
-        meta.set("title", Value::Text(title.clone()));
-    }
-    let texts = ConvertOptions {
-        base_dir: opts.base_dir.clone(),
-        access: opts.access.clone(),
-        ..Default::default()
-    };
-    pages::render(
-        &mut meta,
-        &optional,
-        &texts,
-        &page_access,
-        &mut meta_warnings,
-    )?;
-    let meta = meta_to_typst(&meta, &texts, &mut meta_warnings);
-    let build = |body: &str| assemble(&template, style.as_deref(), &lang, &meta, body);
-
-    if !result.probes.is_empty() {
-        let probed = format!("{}{}", result.body, layout::probe_markup(&result.probes));
-        let doc = compile::compile_quiet(&build(&probed), &access, &template)?;
-        result = convert_with(markdown, &opts, &layout::read(&doc));
-    }
-    let mut warnings = result.warnings;
-    warnings.extend(meta_warnings);
-    Ok(Document {
-        source: build(&result.body),
-        access,
-        template,
-        config: (config_dir != base_dir).then(|| config_dir.join(CONFIG_FILE)),
-        warnings,
-    })
-}
-
-/// Languages that can be detected. A short list makes detection reliable on
-/// short documents; any other language is set with `lang`.
-const LANGUAGES: &[(whatlang::Lang, &str)] = {
-    use whatlang::Lang::*;
-    &[
-        (Eng, "en"),
-        (Fra, "fr"),
-        (Deu, "de"),
-        (Spa, "es"),
-        (Ita, "it"),
-        (Por, "pt"),
-        (Nld, "nl"),
-        (Pol, "pl"),
-        (Ces, "cs"),
-        (Swe, "sv"),
-        (Dan, "da"),
-        (Nob, "nb"),
-        (Fin, "fi"),
-        (Hun, "hu"),
-        (Ron, "ro"),
-        (Tur, "tr"),
-        (Ell, "el"),
-        (Rus, "ru"),
-        (Ukr, "uk"),
-        (Ara, "ar"),
-        (Heb, "he"),
-        (Cmn, "zh"),
-        (Jpn, "ja"),
-        (Kor, "ko"),
-        (Vie, "vi"),
-    ]
-};
-
-/// Language of the text, as a two-letter code. English when unsure.
-fn detect_language(markdown: &str) -> &'static str {
-    let allowed = LANGUAGES.iter().map(|(lang, _)| *lang).collect();
-    whatlang::Detector::with_allowlist(allowed)
-        .detect(&convert::plain_text(markdown))
-        .filter(|info| info.is_reliable())
-        .and_then(|info| LANGUAGES.iter().find(|(lang, _)| *lang == info.lang()))
-        .map_or("en", |(_, code)| code)
-}
-
-/// Multi-line metadata texts are Markdown.
-fn meta_to_typst(meta: &Metadata, opts: &ConvertOptions, warnings: &mut Vec<String>) -> String {
-    meta.to_typst(&mut |markdown| {
-        let result = convert(markdown, opts);
-        warnings.extend(result.warnings);
-        result.body.trim_end().to_string()
-    })
+    let input = args.inputs.first().context("missing input file")?;
+    document::build(args, &Input::read(input)?)
 }
 
 /// Creates a template, empty or from an office document.
@@ -474,20 +99,22 @@ fn new_template(spec: &Path, from: Option<&Path>) -> Result<()> {
     match from {
         Some(file) => {
             for note in office::import(file, &dir)? {
-                eprintln!("note: {}", printable(&note));
+                say(&format!("note: {note}"));
             }
-            println!(
+            tell(&format!(
                 "template created in {place} from {}: settings are in template.yaml",
                 file.display()
-            );
+            ));
         }
         None => {
             Template::create(&dir)?;
-            println!("template created in {place}: edit template.yaml, cover.md and last-page.md");
+            tell(&format!(
+                "template created in {place}: edit template.yaml, cover.md and last-page.md"
+            ));
         }
     }
     if dir != spec {
-        println!("use it with: --template {}", spec.display());
+        tell(&format!("use it with: --template {}", spec.display()));
     }
     Ok(())
 }
@@ -504,9 +131,141 @@ pub fn printable(text: &str) -> String {
         .collect()
 }
 
-/// Tells whether two paths lead to the same existing file.
-fn same_file(a: &Path, b: &Path) -> bool {
-    matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+/// Prints a message. That nobody reads it any more is not an error.
+pub fn say(text: &str) {
+    let _ = writeln!(std::io::stderr(), "{}", printable(text));
+}
+
+/// The same on the standard output, for what the user asked for.
+fn tell(text: &str) {
+    let _ = writeln!(std::io::stdout(), "{}", printable(text));
+}
+
+/// Name of a file in the messages, always on one line.
+fn shown(path: &Path) -> String {
+    printable(&path.display().to_string()).replace(['\n', '\t'], "\u{fffd}")
+}
+
+/// `-`, for the standard input or output.
+fn is_standard(path: &Path) -> bool {
+    path.as_os_str() == "-"
+}
+
+/// Where a PDF goes.
+#[derive(Debug, PartialEq)]
+enum Output {
+    File(PathBuf),
+    Standard,
+}
+
+/// One document to convert.
+#[derive(Debug)]
+struct Job {
+    input: PathBuf,
+    /// Name of the input in the messages.
+    name: String,
+    output: Output,
+}
+
+/// Folder given by `--output`, which may not exist yet.
+fn output_folder(args: &Args) -> Option<&Path> {
+    let output = args.output.as_deref().filter(|o| !is_standard(o))?;
+    let ends = output.to_string_lossy().ends_with(std::path::is_separator);
+    (ends || output.is_dir()).then_some(output)
+}
+
+/// Documents of the command line. All that can be refused before the first
+/// conversion is refused here.
+fn plan(args: &Args) -> Result<Vec<Job>> {
+    let mut inputs = Vec::new();
+    for input in &args.inputs {
+        if cfg!(windows) && disk::is_pattern(input) {
+            inputs.extend(disk::expand(input)?);
+        } else {
+            inputs.push(input.clone());
+        }
+    }
+    if inputs.iter().filter(|i| is_standard(i)).count() > 1 {
+        bail!("`-`, the standard input, can only be given once");
+    }
+    let folder = output_folder(args);
+    if let (Some(output), None, true) = (&args.output, folder, inputs.len() > 1) {
+        if is_standard(output) {
+            bail!("the standard output can only receive one PDF: give one input, or a folder");
+        }
+        bail!(
+            "with several inputs, --output must be a folder: {} is not one \
+             (to create it, end its name with /)",
+            shown(output)
+        );
+    }
+    let mut jobs = Vec::new();
+    for input in inputs {
+        let standard = is_standard(&input);
+        let output = match (folder, &args.output) {
+            (Some(_), _) if standard => {
+                bail!("the standard input has no file name: give the one of the PDF with --output")
+            }
+            (Some(folder), _) => match input.file_name() {
+                Some(name) => Output::File(folder.join(default_output(Path::new(name)))),
+                None => bail!("not a file: {}", shown(&input)),
+            },
+            (None, Some(output)) if is_standard(output) => Output::Standard,
+            (None, Some(output)) => Output::File(output.clone()),
+            (None, None) if standard => Output::Standard,
+            (None, None) => Output::File(default_output(&input)),
+        };
+        jobs.push(Job {
+            name: if standard {
+                "<stdin>".to_string()
+            } else {
+                shown(&input)
+            },
+            input,
+            output,
+        });
+    }
+    if !args.dry_run {
+        check_outputs(&jobs)?;
+    }
+    Ok(jobs)
+}
+
+/// Refuses to lose an input or a PDF.
+fn check_outputs(jobs: &[Job]) -> Result<()> {
+    let sources: HashSet<PathBuf> = jobs
+        .iter()
+        .filter(|job| !is_standard(&job.input) && job.input.exists())
+        .map(|job| disk::identity(&job.input))
+        .collect();
+    let mut taken = HashMap::new();
+    for job in jobs {
+        let Output::File(output) = &job.output else {
+            if std::io::stdout().is_terminal() {
+                bail!(
+                    "a PDF cannot be shown in a terminal: write it to a file with \
+                     `--output file.pdf`, or send it to another program"
+                );
+            }
+            continue;
+        };
+        let place = disk::identity(output);
+        if sources.contains(&place) {
+            bail!(
+                "the PDF of {} would replace an input file: {}",
+                job.name,
+                shown(output)
+            );
+        }
+        if let Some(other) = taken.insert(place, &job.name) {
+            bail!(
+                "{other} and {} would be written to the same PDF: {}",
+                job.name,
+                shown(output)
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Entry point, separate from `main` for tests.
@@ -518,86 +277,128 @@ pub fn run(args: Args) -> Result<()> {
     if let Some(spec) = &args.new_template {
         return new_template(spec, args.from.as_deref());
     }
-    let input = args.input.as_deref().unwrap_or_else(|| Path::new(""));
-    let output = args.output.clone().unwrap_or_else(|| default_output(input));
-    if !args.dry_run && same_file(input, &output) {
-        bail!(
-            "the output is the input file, which would be lost: {}",
-            output.display()
-        );
+    let jobs = plan(&args)?;
+    if let (Some(folder), false) = (output_folder(&args), args.dry_run) {
+        std::fs::create_dir_all(folder)
+            .with_context(|| format!("cannot create {}", shown(folder)))?;
     }
-    let document = prepare(&args)?;
-    for warning in &document.warnings {
-        eprintln!("warning: {}", printable(warning));
+    let mut run = Run {
+        args: &args,
+        several: jobs.len() > 1,
+        pdf_on_stdout: jobs.iter().any(|job| job.output == Output::Standard),
+        configs: HashSet::new(),
+    };
+    if let [job] = &jobs[..] {
+        return run.convert(job);
     }
-    if let Some(config) = &document.config {
-        eprintln!("note: settings read from {}", config.display());
+    let mut failed = 0;
+    for job in &jobs {
+        if let Err(err) = run.convert(job) {
+            say(&format!("error: {err:#}"));
+            failed += 1;
+        }
+        // Nothing of a document is kept for the next one.
+        compile::clear_cache();
     }
-    let Document {
-        source,
-        access,
-        template,
-        ..
-    } = &document;
-    if args.dry_run {
-        // Compile only, without writing a PDF.
-        let doc = compile_doc(source, access, template)
-            .with_context(|| format!("could not validate {}", input.display()))?;
-        println!(
-            "dry run: valid document ({} page(s)), no file written",
-            doc.pages().len()
-        );
-        return Ok(());
+    if failed > 0 {
+        bail!("{failed} of {} files failed", jobs.len());
     }
-    let bytes = compile_pdf(source, access, template)
-        .with_context(|| format!("could not generate the PDF from {}", input.display()))?;
-    std::fs::write(&output, &bytes)
-        .with_context(|| format!("cannot write {}", output.display()))?;
     Ok(())
+}
+
+/// Conversion of the documents of the command line.
+struct Run<'a> {
+    args: &'a Args,
+    several: bool,
+    /// The standard output is a PDF: no text can go there.
+    pdf_on_stdout: bool,
+    /// Settings files already announced.
+    configs: HashSet<PathBuf>,
+}
+
+impl Run<'_> {
+    /// Warning with its place, written as in the errors: `report.md:12: ...`.
+    fn place(&self, name: &str, warning: &str) -> String {
+        let at_line = warning
+            .strip_prefix("line ")
+            .and_then(|rest| rest.split_once(": "))
+            .filter(|(line, _)| line.parse::<usize>().is_ok());
+        match at_line {
+            Some((line, message)) => format!("{name}:{line}: {message}"),
+            None if self.several => format!("{name}: {warning}"),
+            None => warning.to_string(),
+        }
+    }
+
+    /// Converts one document. The error names it if there are several.
+    fn convert(&mut self, job: &Job) -> Result<()> {
+        let name = &job.name;
+        let input = Input::read(&job.input)?;
+        let document = document::build(self.args, &input).map_err(|err| {
+            if self.several {
+                err.context(name.clone())
+            } else {
+                err
+            }
+        })?;
+        for warning in &document.warnings {
+            say(&format!("warning: {}", self.place(name, warning)));
+        }
+        if let Some(config) = &document.config {
+            if self.configs.insert(config.clone()) {
+                say(&format!("note: settings read from {}", config.display()));
+            }
+        }
+        let compiler = Compiler::new(&document, name);
+        let (doc, warnings) = compiler.compile();
+        for warning in &warnings {
+            say(&format!("warning: {warning}"));
+        }
+        let failure = if self.args.dry_run {
+            format!("could not validate {name}")
+        } else {
+            format!("could not generate the PDF from {name}")
+        };
+        let doc = doc.with_context(|| failure.clone())?;
+        let count = document.warnings.len() + warnings.len();
+        if self.args.strict && count > 0 {
+            bail!("{failure}: {count} warning(s), which --strict refuses");
+        }
+        if self.args.dry_run {
+            let name = if self.several {
+                format!("{name}: ")
+            } else {
+                String::new()
+            };
+            let text = format!(
+                "dry run: {name}valid document ({} page(s)), no file written",
+                doc.pages().len()
+            );
+            if self.pdf_on_stdout {
+                say(&text);
+            } else {
+                tell(&text);
+            }
+            return Ok(());
+        }
+        let bytes = compiler.pdf(&doc).context(failure)?;
+        match &job.output {
+            Output::File(path) => std::fs::write(path, &bytes)
+                .with_context(|| format!("cannot write {}", shown(path))),
+            Output::Standard => {
+                let mut stdout = std::io::stdout().lock();
+                stdout
+                    .write_all(&bytes)
+                    .and_then(|()| stdout.flush())
+                    .context("cannot write the PDF to the standard output")
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn style_replaces_the_default_one_but_follows_a_template() {
-        let default = assemble(&Template::default(), Some("STYLE"), "en", "(:)", "BODY");
-        assert!(default.find("STYLE") < default.find("#import"));
-        let report = Template::find("report", Path::new("."), None).unwrap();
-        let layered = assemble(&report, Some("STYLE"), "en", "(:)", "BODY");
-        assert!(layered.find("#import") < layered.find("STYLE"));
-        assert!(layered.ends_with("BODY\n"));
-    }
-
-    #[test]
-    fn default_style_has_required_rules() {
-        assert!(DEFAULT_STYLE.contains("#set page("));
-        assert!(DEFAULT_STYLE.contains("#set text("));
-        assert!(DEFAULT_STYLE.contains("#show heading"));
-    }
-
-    #[test]
-    fn example_style_matches_default() {
-        let example = std::fs::read_to_string("examples/style.typ").unwrap();
-        let asset = std::fs::read_to_string("assets/style.typ").unwrap();
-        assert_eq!(example, asset);
-    }
-
-    #[test]
-    fn language_is_detected_from_the_prose() {
-        let fr = "# Audit\n\nCe document présente les résultats de la vérification annuelle.\n";
-        assert_eq!(detect_language(fr), "fr");
-        let en = "This document describes the results of the yearly review.\n";
-        assert_eq!(detect_language(en), "en");
-        assert_eq!(detect_language(""), "en");
-    }
-
-    #[test]
-    fn language_and_region_reach_typst() {
-        let source = assemble(&Template::default(), None, "pt-BR", "(:)", "");
-        assert!(source.contains("lang: \"pt\", region: \"BR\""));
-    }
 
     #[test]
     fn dry_run_does_not_write_pdf() {

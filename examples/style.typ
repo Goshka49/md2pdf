@@ -18,14 +18,18 @@
 #set text(size: 11pt)
 
 // --- Headings: navy blue, rule under level 1 headings ---
+// The settings of the document (`color`, `headings`...) apply over these rules:
+// the rule under a heading takes the color of its text.
 #show heading: set text(fill: rgb("#1a365d"))
-#show heading.where(level: 1): it => {
-  block(above: 1.6em, below: 0.9em, width: 100%)[
-    #it
-    #v(-0.6em)
-    #line(length: 100%, stroke: 0.6pt + rgb("#1a365d"))
-  ]
-}
+#show heading.where(level: 1): set block(above: 1.6em, below: 0.9em)
+#show heading.where(level: 1): set line(length: 100%)
+#show heading.where(level: 1): it => block(width: 100%)[
+  // Around the text and the rule themselves.
+  #set block(above: 1.8em / 1.4, below: 0.75em / 1.4)
+  #it
+  #v(-0.6em)
+  #context line(stroke: 0.6pt + text.fill)
+]
 
 // --- Code: DejaVu Sans Mono on light gray ---
 #show raw.where(block: true): it => block(
