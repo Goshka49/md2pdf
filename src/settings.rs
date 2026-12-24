@@ -12,11 +12,11 @@ use typst::text::Region;
 use crate::access::Access;
 use crate::meta::{Metadata, Value};
 use crate::template::Template;
-use crate::{choices, disk, pages};
+use crate::{choices, disk, math, mermaid, pages, refs};
 
 /// What a setting accepts. A key without value is always accepted.
 #[derive(Clone, Copy)]
-enum Kind {
+pub enum Kind {
     /// Not checked: only the template knows.
     Any,
     Text,
@@ -56,7 +56,7 @@ enum Kind {
     OrText(&'static Kind),
 }
 
-type Keys = &'static [(&'static str, Kind)];
+pub type Keys = &'static [(&'static str, Kind)];
 
 use Kind::*;
 
@@ -170,6 +170,10 @@ const COMMON: Keys = &[
     ("auto-landscape", Flag),
     ("alerts", Group(ALERTS)),
     ("elements", Group(&[("details", ELEMENT), ("kbd", ELEMENT)])),
+    ("math", math::KIND),
+    ("mermaid", mermaid::KIND),
+    ("figures", refs::KIND),
+    ("remote-images", Any),
     ("allow", Any),
     (choices::KEY, Any),
 ];

@@ -25,6 +25,11 @@ pub enum Event<'e> {
     End,
     Text(CowStr<'e>),
     Code(CowStr<'e>),
+    /// LaTeX formula, in the text or on its own line.
+    Math {
+        latex: CowStr<'e>,
+        display: bool,
+    },
     SoftBreak,
     HardBreak,
     Rule,
@@ -148,20 +153,21 @@ impl Lines {
     }
 }
 
-fn options(definitions: bool) -> Options {
+fn options(definitions: bool, math: bool) -> Options {
     let mut options = Options::ENABLE_TABLES
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_GFM;
     options.set(Options::ENABLE_DEFINITION_LIST, definitions);
+    options.set(Options::ENABLE_MATH, math);
     options
 }
 
 /// Places of the `:` that are read as definitions, and should not be: those
 /// without a space after, as in `:warning:`, and those that follow several lines
 /// of text, as a term has a single line.
-fn false_definitions(markdown: &str) -> Vec<usize> {
+fn false_definitions(markdown: &str, math: bool) -> Vec<usize> {
     let mut found = Vec::new();
     // Nothing to search in most documents.
     let marker = |line: &str| line.trim_start_matches([' ', '\t', '>']).starts_with(':');
@@ -169,7 +175,7 @@ fn false_definitions(markdown: &str) -> Vec<usize> {
         return found;
     }
     let (mut in_term, mut long) = (false, false);
-    for (event, range) in Parser::new_ext(markdown, options(true)).into_offset_iter() {
+    for (event, range) in Parser::new_ext(markdown, options(true, math)).into_offset_iter() {
         match event {
             Md::Start(MdTag::DefinitionListTitle) => (in_term, long) = (true, false),
             Md::End(TagEnd::DefinitionListTitle) => in_term = false,
@@ -189,12 +195,12 @@ fn false_definitions(markdown: &str) -> Vec<usize> {
 
 /// The text of a document, where a `:` that is not a definition is escaped, and
 /// whether it can hold definition lists.
-pub fn prepare(markdown: &str) -> (Cow<'_, str>, bool) {
+pub fn prepare(markdown: &str, math: bool) -> (Cow<'_, str>, bool) {
     let mut text = Cow::Borrowed(markdown);
     // Once escaped, a line belongs to the paragraph before, and the next one can
     // then follow several lines.
     for _ in 0..8 {
-        let found = false_definitions(&text);
+        let found = false_definitions(&text, math);
         if found.is_empty() {
             return (text, true);
         }
@@ -212,10 +218,10 @@ pub fn prepare(markdown: &str) -> (Cow<'_, str>, bool) {
 }
 
 /// Reads a document.
-pub fn read(markdown: &str, definitions: bool) -> Reading<'_> {
+pub fn read(markdown: &str, definitions: bool, math: bool) -> Reading<'_> {
     let lines = Lines::new(markdown);
     let mut parts: Vec<(Part, usize)> = Vec::new();
-    let parser = Parser::new_ext(markdown, options(definitions)).into_offset_iter();
+    let parser = Parser::new_ext(markdown, options(definitions, math)).into_offset_iter();
     // HTML block: its text, and where each piece of it starts in the document.
     let mut block: Option<(String, Vec<(usize, usize)>)> = None;
     for (event, range) in TextMergeWithOffset::new(parser) {
@@ -1297,8 +1303,14 @@ impl<'e> Builder<'e> {
             }
             Md::FootnoteReference(name) => self.leaf(Event::FootnoteReference(name)),
             Md::TaskListMarker(checked) => self.leaf(Event::TaskListMarker(checked)),
-            // Not enabled.
-            Md::InlineMath(text) | Md::DisplayMath(text) => self.text(text),
+            Md::InlineMath(latex) => self.leaf(Event::Math {
+                latex,
+                display: false,
+            }),
+            Md::DisplayMath(latex) => self.leaf(Event::Math {
+                latex,
+                display: true,
+            }),
             Md::Html(_) | Md::InlineHtml(_) => {}
         }
     }

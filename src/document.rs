@@ -7,7 +7,7 @@ use crate::meta::{self, Metadata, Value};
 use crate::pages::{self, Origin, Place};
 use crate::settings::{self, Source};
 use crate::template::{self, Template};
-use crate::{choices, compile, layout, storage, Args};
+use crate::{choices, compile, layout, math, mermaid, refs, remote, storage, Args};
 
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
@@ -165,6 +165,8 @@ pub const CONFIG_FILE: &str = "md2pdf.yaml";
 
 /// Markdown to convert, from a file or from another source.
 pub struct Input {
+    /// File, unless it is the standard input.
+    pub path: Option<PathBuf>,
     pub text: String,
     /// Canonical folder that its relative paths start from.
     pub base_dir: PathBuf,
@@ -187,7 +189,11 @@ impl Input {
             .unwrap_or_else(|| Path::new("."))
             .canonicalize()
             .with_context(|| format!("cannot access folder: {}", path.display()))?;
-        Ok(Self { text, base_dir })
+        Ok(Self {
+            path: Some(path.to_path_buf()),
+            text,
+            base_dir,
+        })
     }
 
     /// Markdown of the standard input: its paths start from the current folder.
@@ -202,7 +208,11 @@ impl Input {
         let base_dir = Path::new(".")
             .canonicalize()
             .context("cannot access the current folder")?;
-        Ok(Self { text, base_dir })
+        Ok(Self {
+            path: None,
+            text,
+            base_dir,
+        })
     }
 }
 
@@ -212,6 +222,9 @@ pub struct Document {
     /// Lines of the Markdown file: byte offset in `source` and 1-based line,
     /// in ascending order.
     pub lines: Vec<(usize, usize)>,
+    /// With several inputs, where each one starts in `source`, and its name in
+    /// the messages. In ascending order.
+    pub chapters: Vec<(usize, String)>,
     /// Files that the document can read.
     pub access: Access,
     pub template: Template,
@@ -287,7 +300,10 @@ fn allowed_folders(
 
 /// Reads the Markdown, its settings and its template, measures its blocks and
 /// produces the Typst source.
-pub fn build(args: &Args, input: &Input) -> Result<Document> {
+pub fn build(args: &Args, inputs: &[Input]) -> Result<Document> {
+    let [input] = inputs else {
+        bail!("--merge is not available yet");
+    };
     let (mut meta, markdown) = meta::split(&input.text)?;
     // Lines are counted in the file, header included.
     let header = &input.text[..input.text.len() - markdown.len()];
@@ -300,7 +316,16 @@ pub fn build(args: &Args, input: &Input) -> Result<Document> {
     // settings and the template read theirs.
     let mut warnings = Vec::new();
     let allowed = allowed_folders(args, &mut user_config, &user_dir, &mut warnings)?;
+    // Only the user can let the documents use the network.
+    let remote = remote::Options::read(args, &mut user_config, &mut warnings);
     for source in [&mut meta, &mut config] {
+        if source.remove(remote::KEY).is_some() {
+            warnings.push(format!(
+                "`{}` is ignored here: use --remote-images, or the {CONFIG_FILE} of the \
+                 storage folder",
+                remote::KEY
+            ));
+        }
         if source.remove(ALLOW).is_some() {
             warnings.push(format!(
                 "`{ALLOW}` is ignored here: use --allow, or the {CONFIG_FILE} of the storage folder"
@@ -428,16 +453,26 @@ pub fn build(args: &Args, input: &Input) -> Result<Document> {
         absolute_images: false,
         access: doc_access,
         first_line: Some(first_line),
+        math: math::is_enabled(&meta),
+        mermaid: mermaid::Options::read(&meta),
+        remote,
     };
     let mut result = convert(markdown, &opts);
     if let (Some(title), None) = (&result.title, meta.get("title")) {
         meta.set("title", Value::Text(title.clone()));
     }
     let title = result.heading.as_deref();
-    let head = properties(&meta, title) + &elements(&meta);
+    let head = properties(&meta, title)
+        + &elements(&meta)
+        + &math::head(&meta)
+        + &mermaid::head(&meta)
+        + &refs::head(&meta);
     let texts = ConvertOptions {
         base_dir: opts.base_dir.clone(),
         access: opts.access.clone(),
+        math: opts.math,
+        mermaid: opts.mermaid.clone(),
+        remote: opts.remote.clone(),
         ..Default::default()
     };
     pages::render(
@@ -469,6 +504,7 @@ pub fn build(args: &Args, input: &Input) -> Result<Document> {
             .map(|(at, l)| (start + at, *l))
             .collect(),
         source,
+        chapters: Vec::new(),
         access,
         template,
         config: (config_dir != base_dir).then(|| config_dir.join(CONFIG_FILE)),

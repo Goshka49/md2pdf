@@ -1,10 +1,10 @@
 //! Compiles Typst source to PDF with the typst, typst-pdf and typst-kit crates.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ops::Range;
-use std::path::Path;
-use std::sync::OnceLock;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use anyhow::{anyhow, Result};
 use typst::diag::{FileError, FileResult, SourceDiagnostic, Warned};
@@ -58,6 +58,8 @@ struct MdWorld {
     template: Template,
     fonts: FontStore,
     library: LazyHash<Library>,
+    /// Files of the disk asked by Typst, found or not.
+    asked: Mutex<BTreeSet<PathBuf>>,
 }
 
 impl MdWorld {
@@ -76,6 +78,7 @@ impl MdWorld {
             template: template.clone(),
             fonts,
             library: LazyHash::new(Library::default()),
+            asked: Mutex::default(),
         }
     }
 
@@ -111,7 +114,12 @@ impl MdWorld {
             Ok(path) => path,
             Err(refusal) => match self.access.resolve(Path::new(raw)) {
                 Ok(path) => path,
-                Err(_) if refusal == Refusal::Missing => return Err(FileError::NotFound(asked)),
+                Err(_) if refusal == Refusal::Missing => {
+                    if let Ok(mut files) = self.asked.lock() {
+                        files.insert(asked.clone());
+                    }
+                    return Err(FileError::NotFound(asked));
+                }
                 Err(_) => {
                     let message = "file outside the folders that the document can read \
                                    (see --allow)";
@@ -119,6 +127,9 @@ impl MdWorld {
                 }
             },
         };
+        if let Ok(mut files) = self.asked.lock() {
+            files.insert(path.clone());
+        }
         match std::fs::read(&path) {
             Ok(data) => Ok(Bytes::new(data)),
             Err(e) => Err(FileError::from_io(e, &path)),
@@ -242,6 +253,8 @@ pub struct Compiler {
     name: String,
     /// See `Document::lines`.
     lines: Vec<(usize, usize)>,
+    /// See `Document::chapters`.
+    chapters: Vec<(usize, String)>,
 }
 
 impl Compiler {
@@ -251,7 +264,17 @@ impl Compiler {
             world: MdWorld::new(source, &document.access, &document.template),
             name: name.to_string(),
             lines: document.lines.clone(),
+            chapters: document.chapters.clone(),
         }
+    }
+
+    /// Files of the disk that the compilations asked for, found or not.
+    pub fn files(&self) -> BTreeSet<PathBuf> {
+        self.world
+            .asked
+            .lock()
+            .map(|f| f.clone())
+            .unwrap_or_default()
     }
 
     /// Laid out document, and the warnings of Typst.
@@ -301,12 +324,17 @@ impl Compiler {
             .cloned()
             .chain(diag.trace.iter().filter_map(|p| self.place(p.span)))
             .filter(|(id, _)| *id == main)
-            .find_map(|(_, range)| line_at(&self.lines, range.start));
+            .find_map(|(_, range)| Some((line_at(&self.lines, range.start)?, range.start)));
         let file = own
             .as_ref()
             .filter(|(id, _)| *id != main)
             .and_then(|(id, range)| self.place_in_file(*id, range.start));
-        let (name, message) = (&self.name, &diag.message);
+        let name = match line {
+            Some((_, at)) => self.name_at(at),
+            None => &self.name,
+        };
+        let line = line.map(|(line, _)| line);
+        let message = &diag.message;
         let mut text = match (line, file, own) {
             (Some(line), Some(file), _) => format!("{name}:{line}: {message} (in {file})"),
             (Some(line), None, _) => format!("{name}:{line}: {message}"),
@@ -325,6 +353,15 @@ impl Compiler {
             }
         }
         text
+    }
+
+    /// Name of the input that wrote this place of the source.
+    fn name_at(&self, offset: usize) -> &str {
+        let next = self.chapters.partition_point(|(start, _)| *start <= offset);
+        match next.checked_sub(1).and_then(|i| self.chapters.get(i)) {
+            Some((_, name)) => name,
+            None => &self.name,
+        }
     }
 
     /// File and bytes that a span leads to.
@@ -372,6 +409,7 @@ pub fn compile_doc(source: &str, access: &Access, template: &Template) -> Result
         world: MdWorld::new(source.to_string(), access, template),
         name: "input.typ".to_string(),
         lines: Vec::new(),
+        chapters: Vec::new(),
     };
     compiler.compile().0
 }
@@ -387,6 +425,7 @@ mod tests {
             world: MdWorld::new(source.to_string(), &Access::new(dir), &Template::default()),
             name: "report.md".to_string(),
             lines: lines.iter().map(|(s, l)| (offset(s), *l)).collect(),
+            chapters: Vec::new(),
         }
     }
 

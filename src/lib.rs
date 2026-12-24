@@ -11,12 +11,17 @@ mod document;
 pub mod escape;
 mod html;
 pub mod layout;
+mod math;
+mod mermaid;
 pub mod meta;
 mod office;
 pub mod pages;
+mod refs;
+pub mod remote;
 mod settings;
 mod storage;
 pub mod template;
+mod watch;
 
 pub use document::{assemble, Document, Input, CONFIG_FILE, DEFAULT_STYLE};
 
@@ -70,6 +75,15 @@ pub struct Args {
     /// Folder that the document can read, besides its own (repeatable).
     #[arg(long, value_name = "FOLDER")]
     pub allow: Vec<PathBuf>,
+    /// Make a single PDF from all the inputs, in their order.
+    #[arg(long)]
+    pub merge: bool,
+    /// Convert again each time a file of the document changes, until Ctrl+C.
+    #[arg(long, conflicts_with = "dry_run")]
+    pub watch: bool,
+    /// Download the images whose address starts with `https://`.
+    #[arg(long)]
+    pub remote_images: bool,
     /// Check the document without writing the PDF.
     #[arg(long)]
     pub dry_run: bool,
@@ -89,7 +103,7 @@ pub fn default_output(input: &Path) -> PathBuf {
 /// Reads the first input of the command line and produces its Typst source.
 pub fn prepare(args: &Args) -> Result<Document> {
     let input = args.inputs.first().context("missing input file")?;
-    document::build(args, &Input::read(input)?)
+    document::build(args, &[Input::read(input)?])
 }
 
 /// Creates a template, empty or from an office document.
@@ -161,7 +175,8 @@ enum Output {
 /// One document to convert.
 #[derive(Debug)]
 struct Job {
-    input: PathBuf,
+    /// Several ones with `--merge`.
+    inputs: Vec<PathBuf>,
     /// Name of the input in the messages.
     name: String,
     output: Output,
@@ -189,7 +204,7 @@ fn plan(args: &Args) -> Result<Vec<Job>> {
         bail!("`-`, the standard input, can only be given once");
     }
     let folder = output_folder(args);
-    if let (Some(output), None, true) = (&args.output, folder, inputs.len() > 1) {
+    if let (Some(output), None, true) = (&args.output, folder, inputs.len() > 1 && !args.merge) {
         if is_standard(output) {
             bail!("the standard output can only receive one PDF: give one input, or a folder");
         }
@@ -199,8 +214,17 @@ fn plan(args: &Args) -> Result<Vec<Job>> {
             shown(output)
         );
     }
+    let documents: Vec<Vec<PathBuf>> = if args.merge {
+        vec![inputs]
+    } else {
+        inputs.into_iter().map(|input| vec![input]).collect()
+    };
     let mut jobs = Vec::new();
-    for input in inputs {
+    for inputs in documents {
+        // The first one names the PDF.
+        let Some(input) = inputs.first().cloned() else {
+            continue;
+        };
         let standard = is_standard(&input);
         let output = match (folder, &args.output) {
             (Some(_), _) if standard => {
@@ -221,7 +245,7 @@ fn plan(args: &Args) -> Result<Vec<Job>> {
             } else {
                 shown(&input)
             },
-            input,
+            inputs,
             output,
         });
     }
@@ -235,8 +259,9 @@ fn plan(args: &Args) -> Result<Vec<Job>> {
 fn check_outputs(jobs: &[Job]) -> Result<()> {
     let sources: HashSet<PathBuf> = jobs
         .iter()
-        .filter(|job| !is_standard(&job.input) && job.input.exists())
-        .map(|job| disk::identity(&job.input))
+        .flat_map(|job| &job.inputs)
+        .filter(|input| !is_standard(input) && input.exists())
+        .map(|input| disk::identity(input))
         .collect();
     let mut taken = HashMap::new();
     for job in jobs {
@@ -276,6 +301,9 @@ pub fn run(args: Args) -> Result<()> {
     }
     if let Some(spec) = &args.new_template {
         return new_template(spec, args.from.as_deref());
+    }
+    if args.watch {
+        return watch::run(&args);
     }
     let jobs = plan(&args)?;
     if let (Some(folder), false) = (output_folder(&args), args.dry_run) {
@@ -333,8 +361,9 @@ impl Run<'_> {
     /// Converts one document. The error names it if there are several.
     fn convert(&mut self, job: &Job) -> Result<()> {
         let name = &job.name;
-        let input = Input::read(&job.input)?;
-        let document = document::build(self.args, &input).map_err(|err| {
+        let inputs = job.inputs.iter().map(|input| Input::read(input));
+        let inputs = inputs.collect::<Result<Vec<_>>>()?;
+        let document = document::build(self.args, &inputs).map_err(|err| {
             if self.several {
                 err.context(name.clone())
             } else {
