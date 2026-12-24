@@ -39,9 +39,15 @@ fn shared_fonts() -> &'static FontStore {
             }
         }
         fonts.extend(embedded());
-        fonts.extend(system());
+        fonts.extend(system().filter(|(_, info)| !is_last_resort(info)));
         fonts
     })
+}
+
+/// Font of macOS that has an empty box for every character. Typst would choose it
+/// for a sign that another font can really show.
+fn is_last_resort(info: &FontInfo) -> bool {
+    info.family.trim_start_matches('.') == "LastResort"
 }
 
 /// Font of `shared_fonts`, by its index.
@@ -223,7 +229,7 @@ impl Fonts {
                 fonts.push((font, info));
             }
         }
-        fonts.extend(system());
+        fonts.extend(system().filter(|(_, info)| !is_last_resort(info)));
         Fonts(fonts)
     }
 

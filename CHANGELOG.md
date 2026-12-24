@@ -20,6 +20,12 @@
   time. With `--watch`, only what has changed is laid out again.
 - An image without text is described by its caption. Without a caption, it is marked as
   a decoration. Mermaid diagrams are described by their labels.
+- The boxes of the task lists look the same on every computer.
+
+### Fixed
+
+- On macOS, a sign that the font does not have could show as an empty box, even when
+  another font had it.
 
 ## 0.3.0
 

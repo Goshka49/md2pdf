@@ -1102,7 +1102,12 @@ impl<'a, 'e> TypstWriter<'a, 'e> {
             Some(Event::Image(image)) => self.inline_image(image),
             Some(Event::FootnoteReference(name)) => self.footnote_at(&name),
             Some(Event::TaskListMarker(checked)) => {
-                self.out.push_str(if checked { "☑ " } else { "☐ " });
+                // The font of the code is always there: another one could be missing,
+                // or show an emoji.
+                let mark = if checked { '☑' } else { '☐' };
+                self.out.push_str(&format!(
+                    "#text(font: \"DejaVu Sans Mono\", size: 1.25em)[{mark}] "
+                ));
             }
             Some(Event::Anchor(label)) => {
                 self.write_anchor(&format!("#[#metadata(none)<{label}>]"));
