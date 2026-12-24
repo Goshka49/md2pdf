@@ -38,6 +38,8 @@ pub struct ConvertOptions {
     pub absolute_images: bool,
     /// Files that can be read, besides those of `base_dir`.
     pub access: Access,
+    /// Line of the file where the Markdown starts. Warnings then tell their line.
+    pub first_line: Option<usize>,
 }
 
 impl Default for ConvertOptions {
@@ -49,6 +51,7 @@ impl Default for ConvertOptions {
             base_dir: PathBuf::new(),
             absolute_images: false,
             access: Access::default(),
+            first_line: None,
         }
     }
 }
@@ -59,6 +62,11 @@ pub struct ConvertResult {
     pub warnings: Vec<String>,
     /// Title extracted from the Markdown (see `extract_title`).
     pub title: Option<String>,
+    /// Title of the document, even when it stays in the body.
+    pub heading: Option<String>,
+    /// Lines of the Markdown file: byte offset in `body` and 1-based line, in
+    /// ascending order.
+    pub lines: Vec<(usize, usize)>,
     /// Typst probe of each block to measure, in document order.
     pub probes: Vec<String>,
 }
@@ -84,6 +92,7 @@ pub fn convert_with(
 
     let events = TextMergeStream::new(Parser::new_ext(markdown, md_opts)).collect();
     let (mut events, flattened) = limit_depth(events);
+    let heading = opening_title(&events).map(|(_, text)| text);
     let title = if opts.extract_title {
         extract_title(&mut events, opts.title.as_deref())
     } else {
@@ -115,6 +124,7 @@ pub fn convert_with(
     w.blocks(&mut it);
     let mut result = w.finish();
     result.title = title;
+    result.heading = heading;
     result
 }
 
@@ -188,25 +198,36 @@ fn is_inline_tag(tag: &TagEnd) -> bool {
     )
 }
 
+/// Level 1 heading that opens the document, if it is the only one at that
+/// level: index of its last event, and text.
+fn opening_title(events: &[Event]) -> Option<(usize, String)> {
+    let is_h1 = |e: &&Event| matches!(e, Event::Start(Tag::Heading { level, .. }) if *level == HeadingLevel::H1);
+    events.first().filter(is_h1)?;
+    let end = events
+        .iter()
+        .position(|e| matches!(e, Event::End(TagEnd::Heading(_))))?;
+    let text = visible_text(&events[1..end]).trim().to_string();
+    (events.iter().filter(is_h1).count() == 1 && !text.is_empty()).then_some((end, text))
+}
+
 /// Removes the document title from the body and promotes the other headings:
 /// the first section is at level 1, whether the document starts at `#` or `##`.
 ///
-/// A level 1 heading opening the document is its title if it is the only one at
-/// that level, or if it repeats the title from the metadata.
+/// The title from the metadata replaces the one of the Markdown. When there are
+/// several level 1 headings, the first one is only removed if it repeats it.
 fn extract_title(events: &mut Vec<Event>, known: Option<&str>) -> Option<String> {
-    let is_h1 = |e: &Event| matches!(e, Event::Start(Tag::Heading { level, .. }) if *level == HeadingLevel::H1);
     let mut found = None;
-    if events.first().is_some_and(is_h1) {
+    if let Some((end, text)) = opening_title(events) {
+        events.drain(..=end);
+        found = Some(text);
+    } else if let (Some(known), Some(Event::Start(Tag::Heading { level, .. }))) =
+        (known, events.first())
+    {
         let end = events
             .iter()
             .position(|e| matches!(e, Event::End(TagEnd::Heading(_))))?;
         let text = visible_text(&events[1..end]).trim().to_string();
-        let alone = events.iter().filter(|e| is_h1(e)).count() == 1;
-        let is_title = match known {
-            Some(known) => known.trim() == text,
-            None => alone && !text.is_empty(),
-        };
-        if is_title {
+        if *level == HeadingLevel::H1 && known.trim() == text {
             events.drain(..=end);
             found = Some(text);
         }
@@ -497,6 +518,8 @@ impl<'a, 'e> TypstWriter<'a> {
             body,
             warnings: self.warnings,
             title: None,
+            heading: None,
+            lines: Vec::new(),
             probes: self.probes,
         }
     }
@@ -2288,7 +2311,8 @@ mod tests {
     #[test]
     fn known_title_is_not_repeated() {
         assert_eq!(titled("# T\n\n## A", Some("T")).body, "= A\n");
-        assert_eq!(titled("# X\n\n## A", Some("T")).body, "= X\n\n== A\n");
+        // The title of the metadata replaces the one of the document.
+        assert_eq!(titled("# X\n\n## A", Some("T")).body, "= A\n");
     }
 
     #[test]
