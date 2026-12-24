@@ -125,7 +125,11 @@ pub struct Input {
 }
 
 impl Input {
+    /// Reads a file, or the standard input for `-`.
     pub fn read(path: &Path) -> Result<Self> {
+        if path.as_os_str() == "-" {
+            return Self::read_from(std::io::stdin().lock());
+        }
         if !path.exists() {
             bail!("input file does not exist: {}", path.display());
         }
@@ -137,6 +141,21 @@ impl Input {
             .unwrap_or_else(|| Path::new("."))
             .canonicalize()
             .with_context(|| format!("cannot access folder: {}", path.display()))?;
+        Ok(Self { text, base_dir })
+    }
+
+    /// Markdown of the standard input: its paths start from the current folder.
+    fn read_from(mut stdin: impl std::io::Read) -> Result<Self> {
+        let mut data = Vec::new();
+        stdin
+            .read_to_end(&mut data)
+            .context("cannot read the standard input")?;
+        let Ok(text) = String::from_utf8(data) else {
+            bail!("the standard input is not UTF-8 text");
+        };
+        let base_dir = Path::new(".")
+            .canonicalize()
+            .context("cannot access the current folder")?;
         Ok(Self { text, base_dir })
     }
 }
