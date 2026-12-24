@@ -1,7 +1,8 @@
 //! Layout markers, written as HTML comments.
 //!
 //! `<!-- page-break -->`, `<!-- landscape -->` … `<!-- /landscape -->` and
-//! `<!-- portrait -->` … `<!-- /portrait -->`. A comment is invisible in other
+//! `<!-- portrait -->` … `<!-- /portrait -->`, `<!-- list-of-figures -->` and
+//! `<!-- list-of-tables -->`. A comment is invisible in other
 //! tools (Git hosting, editors), so the document stays clean there.
 
 /// Orientation forced on part of the document.
@@ -20,17 +21,45 @@ impl Zone {
     }
 }
 
+/// List of what has a caption.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum List {
+    Figures,
+    Tables,
+}
+
+impl List {
+    pub const ALL: [List; 2] = [List::Figures, List::Tables];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            List::Figures => "figures",
+            List::Tables => "tables",
+        }
+    }
+
+    /// Name of its marker, and of its title in the labels.
+    pub fn marker(self) -> &'static str {
+        match self {
+            List::Figures => "list-of-figures",
+            List::Tables => "list-of-tables",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Directive {
     Open(Zone),
     Close(Zone),
     PageBreak,
+    List(List),
 }
 
 impl std::fmt::Display for Directive {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             Directive::PageBreak => write!(f, "<!-- page-break -->"),
+            Directive::List(list) => write!(f, "<!-- {} -->", list.marker()),
             Directive::Open(zone) => write!(f, "<!-- {} -->", zone.name()),
             Directive::Close(zone) => write!(f, "<!-- /{} -->", zone.name()),
         }
@@ -51,7 +80,10 @@ pub fn parse(html: &str) -> Option<Directive> {
         "/landscape" => Some(Directive::Close(Zone::Landscape)),
         "portrait" => Some(Directive::Open(Zone::Portrait)),
         "/portrait" => Some(Directive::Close(Zone::Portrait)),
-        _ => None,
+        name => List::ALL
+            .into_iter()
+            .find(|list| list.marker() == name)
+            .map(Directive::List),
     }
 }
 
@@ -70,6 +102,10 @@ mod tests {
             Some(Directive::Close(Zone::Portrait))
         );
         assert_eq!(parse("<!-- page-break -->"), Some(Directive::PageBreak));
+        assert_eq!(
+            parse("<!-- list-of-tables -->"),
+            Some(Directive::List(List::Tables))
+        );
     }
 
     #[test]

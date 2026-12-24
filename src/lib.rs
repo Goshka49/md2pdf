@@ -11,12 +11,18 @@ mod document;
 pub mod escape;
 mod html;
 pub mod layout;
+mod math;
+mod mermaid;
 pub mod meta;
 mod office;
+mod output;
 pub mod pages;
+mod refs;
+pub mod remote;
 mod settings;
 mod storage;
 pub mod template;
+mod watch;
 
 pub use document::{assemble, Document, Input, CONFIG_FILE, DEFAULT_STYLE};
 
@@ -70,6 +76,15 @@ pub struct Args {
     /// Folder that the document can read, besides its own (repeatable).
     #[arg(long, value_name = "FOLDER")]
     pub allow: Vec<PathBuf>,
+    /// Make a single PDF from all the inputs, in their order.
+    #[arg(long)]
+    pub merge: bool,
+    /// Convert again each time a file of the document changes, until Ctrl+C.
+    #[arg(long, conflicts_with = "dry_run")]
+    pub watch: bool,
+    /// Download the images whose address starts with `https://`.
+    #[arg(long)]
+    pub remote_images: bool,
     /// Check the document without writing the PDF.
     #[arg(long)]
     pub dry_run: bool,
@@ -86,10 +101,16 @@ pub fn default_output(input: &Path) -> PathBuf {
     input.with_extension("pdf")
 }
 
-/// Reads the first input of the command line and produces its Typst source.
+/// Reads the first input of the command line, or all with `--merge`, and
+/// produces the Typst source.
 pub fn prepare(args: &Args) -> Result<Document> {
-    let input = args.inputs.first().context("missing input file")?;
-    document::build(args, &Input::read(input)?)
+    let count = if args.merge { args.inputs.len() } else { 1 };
+    let inputs = args
+        .inputs
+        .iter()
+        .take(count)
+        .map(|input| Input::read(input));
+    document::build(args, &inputs.collect::<Result<Vec<_>>>()?)
 }
 
 /// Creates a template, empty or from an office document.
@@ -161,7 +182,8 @@ enum Output {
 /// One document to convert.
 #[derive(Debug)]
 struct Job {
-    input: PathBuf,
+    /// Several ones with `--merge`.
+    inputs: Vec<PathBuf>,
     /// Name of the input in the messages.
     name: String,
     output: Output,
@@ -172,6 +194,13 @@ fn output_folder(args: &Args) -> Option<&Path> {
     let output = args.output.as_deref().filter(|o| !is_standard(o))?;
     let ends = output.to_string_lossy().ends_with(std::path::is_separator);
     (ends || output.is_dir()).then_some(output)
+}
+
+fn create_output_folder(args: &Args) -> Result<()> {
+    let Some(folder) = output_folder(args) else {
+        return Ok(());
+    };
+    std::fs::create_dir_all(folder).with_context(|| format!("cannot create {}", shown(folder)))
 }
 
 /// Documents of the command line. All that can be refused before the first
@@ -189,7 +218,7 @@ fn plan(args: &Args) -> Result<Vec<Job>> {
         bail!("`-`, the standard input, can only be given once");
     }
     let folder = output_folder(args);
-    if let (Some(output), None, true) = (&args.output, folder, inputs.len() > 1) {
+    if let (Some(output), None, true) = (&args.output, folder, inputs.len() > 1 && !args.merge) {
         if is_standard(output) {
             bail!("the standard output can only receive one PDF: give one input, or a folder");
         }
@@ -199,8 +228,17 @@ fn plan(args: &Args) -> Result<Vec<Job>> {
             shown(output)
         );
     }
+    let documents: Vec<Vec<PathBuf>> = if args.merge {
+        vec![inputs]
+    } else {
+        inputs.into_iter().map(|input| vec![input]).collect()
+    };
     let mut jobs = Vec::new();
-    for input in inputs {
+    for inputs in documents {
+        // The first one names the PDF.
+        let Some(input) = inputs.first().cloned() else {
+            continue;
+        };
         let standard = is_standard(&input);
         let output = match (folder, &args.output) {
             (Some(_), _) if standard => {
@@ -221,7 +259,7 @@ fn plan(args: &Args) -> Result<Vec<Job>> {
             } else {
                 shown(&input)
             },
-            input,
+            inputs,
             output,
         });
     }
@@ -235,8 +273,9 @@ fn plan(args: &Args) -> Result<Vec<Job>> {
 fn check_outputs(jobs: &[Job]) -> Result<()> {
     let sources: HashSet<PathBuf> = jobs
         .iter()
-        .filter(|job| !is_standard(&job.input) && job.input.exists())
-        .map(|job| disk::identity(&job.input))
+        .flat_map(|job| &job.inputs)
+        .filter(|input| !is_standard(input) && input.exists())
+        .map(|input| disk::identity(input))
         .collect();
     let mut taken = HashMap::new();
     for job in jobs {
@@ -277,17 +316,14 @@ pub fn run(args: Args) -> Result<()> {
     if let Some(spec) = &args.new_template {
         return new_template(spec, args.from.as_deref());
     }
-    let jobs = plan(&args)?;
-    if let (Some(folder), false) = (output_folder(&args), args.dry_run) {
-        std::fs::create_dir_all(folder)
-            .with_context(|| format!("cannot create {}", shown(folder)))?;
+    if args.watch {
+        return watch::run(&args);
     }
-    let mut run = Run {
-        args: &args,
-        several: jobs.len() > 1,
-        pdf_on_stdout: jobs.iter().any(|job| job.output == Output::Standard),
-        configs: HashSet::new(),
-    };
+    let jobs = plan(&args)?;
+    if !args.dry_run {
+        create_output_folder(&args)?;
+    }
+    let mut run = Run::new(&args, &jobs);
     if let [job] = &jobs[..] {
         return run.convert(job);
     }
@@ -299,6 +335,7 @@ pub fn run(args: Args) -> Result<()> {
         }
         // Nothing of a document is kept for the next one.
         compile::clear_cache();
+        remote::trim();
     }
     if failed > 0 {
         bail!("{failed} of {} files failed", jobs.len());
@@ -316,7 +353,16 @@ struct Run<'a> {
     configs: HashSet<PathBuf>,
 }
 
-impl Run<'_> {
+impl<'a> Run<'a> {
+    fn new(args: &'a Args, jobs: &[Job]) -> Self {
+        Self {
+            args,
+            several: jobs.len() > 1,
+            pdf_on_stdout: jobs.iter().any(|job| job.output == Output::Standard),
+            configs: HashSet::new(),
+        }
+    }
+
     /// Warning with its place, written as in the errors: `report.md:12: ...`.
     fn place(&self, name: &str, warning: &str) -> String {
         let at_line = warning
@@ -333,8 +379,9 @@ impl Run<'_> {
     /// Converts one document. The error names it if there are several.
     fn convert(&mut self, job: &Job) -> Result<()> {
         let name = &job.name;
-        let input = Input::read(&job.input)?;
-        let document = document::build(self.args, &input).map_err(|err| {
+        let inputs = job.inputs.iter().map(|input| Input::read(input));
+        let inputs = inputs.collect::<Result<Vec<_>>>()?;
+        let document = document::build(self.args, &inputs).map_err(|err| {
             if self.several {
                 err.context(name.clone())
             } else {
@@ -383,6 +430,13 @@ impl Run<'_> {
         }
         let bytes = compiler.pdf(&doc).context(failure)?;
         match &job.output {
+            // With --watch, the PDF can be open in a reader, and the last good one
+            // is kept.
+            Output::File(path) if self.args.watch => {
+                output::replace(path, &bytes).with_context(|| {
+                    format!("cannot write {} (next try at the next change)", shown(path))
+                })
+            }
             Output::File(path) => std::fs::write(path, &bytes)
                 .with_context(|| format!("cannot write {}", shown(path))),
             Output::Standard => {

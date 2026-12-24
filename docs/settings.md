@@ -38,6 +38,10 @@ revisions:                 # reference and page count are filled in
 ---
 ```
 
+Other keys have their own guide: `math` ([formulas](math.md#settings)), `mermaid`
+([diagrams](diagrams.md#look)), `figures` ([figures and tables](references.md#settings))
+and `merge` ([several files](merge.md#settings-and-titles)).
+
 All keys, including those unknown to md2pdf, are passed to the template. Values
 are kept as written: `1.10` stays `1.10`, and a date keeps your format. Full
 example: [`examples/report.md`](../examples/report.md).

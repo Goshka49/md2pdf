@@ -46,7 +46,7 @@ found=$("$program" --version | tr -d '\r')
 [ "$found" = "md2pdf $version" ] || die "version is '$found', not 'md2pdf $version'"
 echo "ok: $found"
 
-for example in sample report; do
+for example in sample report technical; do
   "$program" "$root/examples/$example.md" -o "$example.pdf"
   check_pdf "$example.pdf"
 done
@@ -65,6 +65,9 @@ case "$archive" in
 esac
 check_pdf pdfs/a.pdf
 check_pdf pdfs/b.pdf
+
+"$program" --merge several/a.md several/b.md -o merged.pdf
+check_pdf merged.pdf
 
 # Standard input and output: the bytes of the PDF must not change on the way.
 "$program" - --strict <several/a.md >stdout.pdf

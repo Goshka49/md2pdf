@@ -43,6 +43,7 @@
   show heading: it => decorate(headings.at("level-" + str(it.level), default: (:)), it)
   show: heading-levels.with(headings)
   show: table-look.with(meta.at("table", default: (:)))
+  show: figure-look.with(meta)
 
   if title != none {
     align(center, block(below: 2em, {
@@ -62,11 +63,16 @@
     }))
   }
 
-  if is-true(meta.at("toc", default: false)) {
+  // The table of contents, and the lists of figures and tables.
+  show outline: it => {
     show heading: it => if "toc-style" in meta { styled-title(meta.toc-style, it.body) } else { it }
+    it
+  }
+  if is-true(meta.at("toc", default: false)) {
     outline(title: contents-title(meta), indent: auto)
     pagebreak(weak: true)
   }
+  figure-lists(meta)
 
   body
 }

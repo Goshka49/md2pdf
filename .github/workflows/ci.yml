@@ -68,4 +68,5 @@ jobs:
         run: cargo clippy --all-targets --locked -- -D warnings
 
       - name: Tests
-        run: cargo test --locked
+        # All the failures at once: a run without cache is long on Windows.
+        run: cargo test --locked --no-fail-fast

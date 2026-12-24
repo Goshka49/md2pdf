@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
 use anyhow::{anyhow, Result};
@@ -21,6 +22,7 @@ use crate::access::{Access, Refusal};
 use crate::disk;
 use crate::document::Document;
 use crate::template::{embedded_fonts, Template};
+use crate::{remote, watch};
 
 /// Fonts of the program and of the system. They are the same for all the
 /// documents, and searching the system takes time: this is done once.
@@ -88,8 +90,8 @@ impl MdWorld {
         .intern()
     }
 
-    /// Content of a virtual file: template, file of the disk, file from the
-    /// document folder, or else absolute path on disk (such as `/tmp/x.png`).
+    /// Content of a virtual file: template, downloaded image, file of the disk,
+    /// file from the document folder, or else absolute path on disk (such as `/tmp/x.png`).
     /// Typst code also goes through here: this is what limits the files it reads.
     fn read(&self, id: FileId) -> FileResult<Bytes> {
         let vpath = id.get().vpath();
@@ -101,6 +103,9 @@ impl MdWorld {
                 Err(e) => Err(FileError::from_io(e, Path::new(raw))),
             };
         }
+        if let Some(data) = remote::file(raw) {
+            return Ok(data);
+        }
         let asked = match disk::real_path(raw) {
             Some(path) => path,
             None => vpath
@@ -111,7 +116,10 @@ impl MdWorld {
             Ok(path) => path,
             Err(refusal) => match self.access.resolve(Path::new(raw)) {
                 Ok(path) => path,
-                Err(_) if refusal == Refusal::Missing => return Err(FileError::NotFound(asked)),
+                Err(_) if refusal == Refusal::Missing => {
+                    watch::note(&asked);
+                    return Err(FileError::NotFound(asked));
+                }
                 Err(_) => {
                     let message = "file outside the folders that the document can read \
                                    (see --allow)";
@@ -119,6 +127,7 @@ impl MdWorld {
                 }
             },
         };
+        watch::note(&path);
         match std::fs::read(&path) {
             Ok(data) => Ok(Bytes::new(data)),
             Err(e) => Err(FileError::from_io(e, &path)),
@@ -242,6 +251,8 @@ pub struct Compiler {
     name: String,
     /// See `Document::lines`.
     lines: Vec<(usize, usize)>,
+    /// See `Document::chapters`.
+    chapters: Vec<(usize, String)>,
 }
 
 impl Compiler {
@@ -251,6 +262,7 @@ impl Compiler {
             world: MdWorld::new(source, &document.access, &document.template),
             name: name.to_string(),
             lines: document.lines.clone(),
+            chapters: document.chapters.clone(),
         }
     }
 
@@ -301,12 +313,17 @@ impl Compiler {
             .cloned()
             .chain(diag.trace.iter().filter_map(|p| self.place(p.span)))
             .filter(|(id, _)| *id == main)
-            .find_map(|(_, range)| line_at(&self.lines, range.start));
+            .find_map(|(_, range)| Some((line_at(&self.lines, range.start)?, range.start)));
         let file = own
             .as_ref()
             .filter(|(id, _)| *id != main)
             .and_then(|(id, range)| self.place_in_file(*id, range.start));
-        let (name, message) = (&self.name, &diag.message);
+        let name = match line {
+            Some((_, at)) => self.name_at(at),
+            None => &self.name,
+        };
+        let line = line.map(|(line, _)| line);
+        let message = &diag.message;
         let mut text = match (line, file, own) {
             (Some(line), Some(file), _) => format!("{name}:{line}: {message} (in {file})"),
             (Some(line), None, _) => format!("{name}:{line}: {message}"),
@@ -325,6 +342,15 @@ impl Compiler {
             }
         }
         text
+    }
+
+    /// Name of the input that wrote this place of the source.
+    fn name_at(&self, offset: usize) -> &str {
+        let next = self.chapters.partition_point(|(start, _)| *start <= offset);
+        match next.checked_sub(1).and_then(|i| self.chapters.get(i)) {
+            Some((_, name)) => name,
+            None => &self.name,
+        }
     }
 
     /// File and bytes that a span leads to.
@@ -361,9 +387,19 @@ fn excerpt(text: &str, range: Range<usize>) -> String {
     short
 }
 
+/// Number of times that `clear_cache` was called.
+static CLEARED: AtomicUsize = AtomicUsize::new(0);
+
 /// Forgets the results that Typst keeps in memory for the next compilation.
 pub fn clear_cache() {
     typst::comemo::evict(0);
+    CLEARED.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Changes each time the results are forgotten: what is known about the files has
+/// to be forgotten too.
+pub fn generation() -> usize {
+    CLEARED.load(Ordering::Relaxed)
 }
 
 /// Compiles Typst source to a paged document, without its warnings.
@@ -372,6 +408,7 @@ pub fn compile_doc(source: &str, access: &Access, template: &Template) -> Result
         world: MdWorld::new(source.to_string(), access, template),
         name: "input.typ".to_string(),
         lines: Vec::new(),
+        chapters: Vec::new(),
     };
     compiler.compile().0
 }
@@ -387,6 +424,7 @@ mod tests {
             world: MdWorld::new(source.to_string(), &Access::new(dir), &Template::default()),
             name: "report.md".to_string(),
             lines: lines.iter().map(|(s, l)| (offset(s), *l)).collect(),
+            chapters: Vec::new(),
         }
     }
 

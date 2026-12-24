@@ -1,6 +1,6 @@
 [package]
 name = "md2pdf"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "Markdown to PDF converter with an embedded Typst engine"
 license = "MIT"
@@ -24,7 +24,22 @@ zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
 roxmltree = "0.21"
 ttf-parser = "0.25"
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+merman = { version = "0.13.1", features = ["parity-svg"] }
 clap_complete = { version = "4.6.12", features = ["unstable-dynamic"] }
+# Remote images. TLS uses `ring`, which builds for all the targets with Zig. The
+# modules of ureq that choose the address to connect to can change in any minor
+# version.
+ureq = { version = "~3.6", default-features = false, features = ["rustls-no-provider", "socks-proxy"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+url = "2.5"
+
+# Certificates of the system, which include those of a company.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+ureq = { version = "~3.6", default-features = false, features = ["platform-verifier"] }
+
+# Those of macOS need its development kit to build: the list of Mozilla is used.
+[target.'cfg(target_os = "macos")'.dependencies]
+ureq = { version = "~3.6", default-features = false, features = ["rustls-webpki-roots"] }
 
 [dev-dependencies]
 tempfile = "3"

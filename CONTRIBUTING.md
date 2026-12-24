@@ -26,8 +26,8 @@ Do not open a public issue. Use the private form of GitHub: on the
 choose "Report a vulnerability". Only the maintainers see the report.
 
 A document that reads a file outside the [allowed
-folders](docs/settings.md#files-that-a-document-can-read), or that runs Typst code
-from its text, is a security problem.
+folders](docs/settings.md#files-that-a-document-can-read), that runs Typst code
+from its text, or that uses the network without `--remote-images`, is a security problem.
 
 ## Development
 
@@ -58,7 +58,14 @@ known vulnerabilities and unexpected licenses in the dependencies (`deny.toml`).
 - `src/office/`: templates created from Word and LibreOffice documents.
 - `src/directives.rs`: layout markers.
 - `src/layout.rs`: block measurement in the real layout.
-- `src/convert.rs`: Markdown to Typst markup.
+- `src/convert/`: Markdown to Typst markup (`mod.rs`), with its images, tables, code,
+  anchors, formulas, diagrams and merged chapters.
+- `src/math.rs`, `src/math/latex.rs`: LaTeX to Typst formulas, with the commands of
+  `templates/math/`.
+- `src/mermaid.rs`: diagrams.
+- `src/refs.rs`: references and lists of figures.
+- `src/remote.rs`: download of remote images.
+- `src/watch.rs`, `src/output.rs`: `--watch`, and replacement of the PDF in one step.
 - `src/html.rs`: HTML and Markdown in one stream of events.
 - `src/escape.rs`: Typst escaping.
 - `src/compile.rs`: Typst world (files, fonts) and PDF output.

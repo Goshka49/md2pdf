@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.3.0
+
+### Added
+
+- LaTeX formulas: `$...$`, `$$...$$` and `math` code blocks, with numbers on request.
+- Mermaid diagrams, drawn in the colors and the font of the document, without a browser.
+- References: `[](#name)` shows "Table 3", "Figure 2" or "Section 1.2", and `#` alone in
+  the text of a link becomes the number.
+- Lists of figures and tables, with a marker or the `figures` setting, which also sets the
+  look of the captions.
+- `--merge`: a single PDF from several files, whose links lead to the merged chapters.
+- `--watch`: converts again each time a file of the document changes.
+- `--remote-images`: downloads the images in `https://`. Off by default, it can only be
+  allowed by the user, for all the servers or for some of them.
+
+### Changed
+
+- `$x$` is now a formula. Prices such as `$5 and $10` stay text. For the others, write
+  `\$`, or set `math: false`.
+- A `mermaid` code block is now drawn. `mermaid: false` keeps the code.
+- An image after an anchor, in the same paragraph, keeps its caption.
+- An SVG image in the document (`data:`) that uses other files is refused.
+
 ## 0.2.0
 
 ### Added
