@@ -986,3 +986,33 @@ fn words_too_long_for_the_page_are_split() {
         assert!(all.contains(&hash) && all.contains(&code), "{all}");
     }
 }
+
+#[test]
+fn blocks_measured_apart_and_in_the_document_keep_their_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let wide = format!("| {} | end |\n|---|---|\n| a | b |\n", "x".repeat(120));
+    let small = "| a | b |\n|---|---|\n| 1 | 2 |\n";
+    // A note needs the whole document, unlike the other tables.
+    let noted = wide.replace("| b |", "| b[^1] |");
+    let md = format!(
+        "# Report\n\n{small}\nText.\n\n{noted}\nText.\n\n{small}\nText.\n\n{wide}\nText.\n\n\
+         [^1]: A note.\n"
+    );
+    let flipped: Vec<bool> = render(dir.path(), &md, &[])
+        .iter()
+        .map(|(width, height)| width > height)
+        .collect();
+    assert_eq!(flipped, [false, true, false, true, false]);
+}
+
+#[test]
+fn nothing_of_the_measurements_stays_in_the_document() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("doc.md");
+    let md = "---\nfigures: {list: true}\n---\n# A\n\n[](#b)\n\n| a |\n|---|\n| x[^1] |\n\n\
+              ```\ncode\n```\n\n## B\n\n[^1]: Note.\n";
+    std::fs::write(&input, md).unwrap();
+    let args = test_args(&input, Path::new("unused.pdf"), None);
+    let source = prepare(&args).unwrap().source;
+    assert!(!source.contains("probe"), "{source}");
+}

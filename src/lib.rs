@@ -23,6 +23,7 @@ pub mod pages;
 mod refs;
 pub mod remote;
 mod settings;
+mod source;
 mod standards;
 mod storage;
 pub mod template;

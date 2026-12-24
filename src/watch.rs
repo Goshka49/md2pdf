@@ -333,8 +333,9 @@ impl Watched<'_> {
         }
         self.sources = sources;
         self.changes = Changes::new(stamps);
-        // Nothing is kept for the next conversion, or the memory would grow.
-        compile::clear_cache();
+        // What this conversion used makes the next one faster. The rest would make
+        // the memory grow.
+        compile::trim_cache();
         remote::trim();
     }
 }
@@ -363,6 +364,8 @@ pub fn run(args: &Args) -> Result<()> {
             sources: Sources::default(),
             changes: Changes::default(),
         };
+        // What the cache keeps is only for the last document.
+        compile::clear_cache();
         document.convert(&mut run, &outputs);
         documents.push(document);
     }
@@ -371,19 +374,24 @@ pub fn run(args: &Args) -> Result<()> {
         jobs => format!("{} documents", jobs.len()),
     };
     say(&format!("watching {what} (Ctrl+C to stop)"));
+    let mut last = documents.len().saturating_sub(1);
     loop {
         let start = Instant::now();
         let mut seen = Stamps::new();
         let mut due = Vec::new();
-        for document in &mut documents {
+        for (number, document) in documents.iter_mut().enumerate() {
             let stamps = document.sources.stamps(&outputs, &mut seen);
             if document.changes.look(stamps, Instant::now()) {
-                due.push(document);
+                due.push((number, document));
             }
         }
         // Slow files are looked at less often: this takes little of the time.
         let pause = (start.elapsed() * 20).clamp(PAUSE, LONG_PAUSE);
-        for document in due {
+        for (number, document) in due {
+            if number != last {
+                compile::clear_cache();
+                last = number;
+            }
             document.convert(&mut run, &outputs);
         }
         std::thread::sleep(pause);
