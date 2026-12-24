@@ -20,6 +20,7 @@ use typst::visualize::{
 };
 
 mod anchors;
+mod chapters;
 mod code;
 mod images;
 mod math;
@@ -27,6 +28,7 @@ mod mermaid;
 mod tables;
 
 use anchors::*;
+pub use chapters::{convert_chapters, Chapter};
 use code::*;
 use images::*;
 use mermaid::is_mermaid;
@@ -41,6 +43,9 @@ pub struct ConvertOptions {
     /// The template displays the document title: a level 1 heading opening the
     /// Markdown is not repeated in the body.
     pub extract_title: bool,
+    /// Keep this heading in the body, unless it repeats the title of the metadata:
+    /// it is the one of a chapter.
+    pub keep_heading: bool,
     /// Title given by the metadata, if any.
     pub title: Option<String>,
     /// Folder of the input Markdown file, used to resolve images.
@@ -66,6 +71,7 @@ impl Default for ConvertOptions {
         Self {
             auto_landscape: true,
             extract_title: false,
+            keep_heading: false,
             title: None,
             base_dir: PathBuf::new(),
             absolute_images: false,
@@ -107,56 +113,13 @@ pub fn convert_with(
     opts: &ConvertOptions,
     layouts: &[BlockLayout],
 ) -> ConvertResult {
-    // Kept for the line marks.
-    let markdown: Cow<str> = if markdown.contains(MARK) {
-        markdown.replace(MARK, "\u{fffd}").into()
-    } else {
-        markdown.into()
+    let chapter = Chapter {
+        markdown,
+        opts: opts.clone(),
+        file: None,
+        title: None,
     };
-    let (markdown, definitions) = html::prepare(&markdown, opts.math);
-    let html::Reading {
-        mut items,
-        mut warnings,
-    } = html::read(&markdown, definitions, opts.math);
-    let heading = opening_title(&items).map(|(_, text)| text);
-    let title = if opts.extract_title {
-        extract_title(&mut items, opts.title.as_deref())
-    } else {
-        None
-    };
-    let mut wanted = Wanted::default();
-    for (url, content) in links(&items) {
-        if let Some(name) = url.strip_prefix('#') {
-            wanted.add(decode(name), content);
-        }
-    }
-    let (names, numbered) = resolve_anchors(&mut items, &wanted, &opts.prefix);
-    let targets = links(&items)
-        .filter_map(|(url, _)| {
-            let name = decode(url.strip_prefix('#')?);
-            Some((url.to_string(), names.get(&name).cloned()))
-        })
-        .collect();
-    if let Some(line) = markdown.lines().position(|l| l.starts_with(":::")) {
-        warnings.push((
-            line + 1,
-            "`:::` blocks are not supported: use <!-- landscape --> … \
-             <!-- /landscape --> or <!-- page-break -->"
-                .to_string(),
-        ));
-    }
-    let mut w = TypstWriter::new(opts, targets);
-    w.numbered = numbered;
-    w.layouts = layouts;
-    w.warnings = warnings;
-    w.repeated_footnotes = repeated_footnotes(&items);
-    let (footnotes, body) = split_footnotes(items);
-    w.footnotes = footnotes;
-    w.blocks(&mut Events::new(body));
-    let mut result = w.finish();
-    result.title = title;
-    result.heading = heading;
-    result
+    convert_chapters(&[chapter], layouts).remove(0)
 }
 
 /// Events left to read.
@@ -254,9 +217,10 @@ fn first_heading(items: &[Item]) -> Option<(std::ops::Range<usize>, String)> {
 ///
 /// The title from the metadata replaces the one of the Markdown. When there are
 /// several level 1 headings, the first one is only removed if it repeats it.
-fn extract_title(items: &mut Vec<Item>, known: Option<&str>) -> Option<String> {
+fn extract_title(items: &mut Vec<Item>, known: Option<&str>, keep: bool) -> Option<String> {
     let mut found = None;
-    if let Some((place, text)) = opening_title(items) {
+    let opening = opening_title(items).filter(|_| !keep || known.is_none());
+    if let Some((place, text)) = opening {
         items.drain(place);
         found = Some(text);
     } else if let (Some(known), Some((place, text))) = (known, first_heading(items)) {

@@ -273,6 +273,7 @@ fn page_content(
                     base_dir: file.parent().map(Path::to_path_buf).unwrap_or_default(),
                     absolute_images: true,
                     access: access.clone(),
+                    prefix: format!("{place}-"),
                     ..Default::default()
                 },
             );

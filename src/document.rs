@@ -1,13 +1,13 @@
 //! Document: settings, template and Markdown, assembled in one Typst source.
 
 use crate::access::Access;
-use crate::convert::{self, convert, convert_with, ConvertOptions};
+use crate::convert::{self, convert, convert_chapters, Chapter, ConvertOptions, ConvertResult};
 use crate::escape::{escape_string, escape_text};
 use crate::meta::{self, Metadata, Value};
 use crate::pages::{self, Origin, Place};
 use crate::settings::{self, Source};
 use crate::template::{self, Template};
-use crate::{choices, compile, layout, math, mermaid, refs, remote, storage, Args};
+use crate::{choices, compile, layout, math, mermaid, refs, remote, shown, storage, Args};
 
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
@@ -173,6 +173,19 @@ pub struct Input {
 }
 
 impl Input {
+    /// Name in the messages.
+    fn name(&self) -> String {
+        match &self.path {
+            Some(path) => shown(path),
+            None => "<stdin>".to_string(),
+        }
+    }
+
+    /// Its place, without following a link: the one that other files name.
+    fn place(&self) -> Option<PathBuf> {
+        Some(self.base_dir.join(self.path.as_ref()?.file_name()?))
+    }
+
     /// Reads a file, or the standard input for `-`.
     pub fn read(path: &Path) -> Result<Self> {
         if path.as_os_str() == "-" {
@@ -231,6 +244,13 @@ pub struct Document {
     /// Settings file of a parent folder, if one is used.
     pub config: Option<PathBuf>,
     pub warnings: Vec<String>,
+}
+
+impl Document {
+    /// Document made of one input, or of several ones as `--merge` does.
+    pub fn new(args: &Args, inputs: &[Input]) -> Result<Self> {
+        build(args, inputs)
+    }
 }
 
 /// Shared settings: the nearest `md2pdf.yaml`, in the document folder or a
@@ -298,16 +318,117 @@ fn allowed_folders(
     Ok(folders)
 }
 
-/// Reads the Markdown, its settings and its template, measures its blocks and
-/// produces the Typst source.
-pub fn build(args: &Args, inputs: &[Input]) -> Result<Document> {
-    let [input] = inputs else {
-        bail!("--merge is not available yet");
-    };
-    let (mut meta, markdown) = meta::split(&input.text)?;
-    // Lines are counted in the file, header included.
+/// Text of an input after the first one, without its header.
+struct Following<'a> {
+    input: &'a Input,
+    markdown: &'a str,
+    first_line: usize,
+    title: Option<String>,
+}
+
+impl<'a> Following<'a> {
+    /// The header of the first input counts for the whole PDF: only the title is
+    /// read in the others.
+    fn read(input: &'a Input, warnings: &mut Vec<String>) -> Result<Self> {
+        let (mut meta, markdown) = meta::split(&input.text).with_context(|| input.name())?;
+        let title = match meta.remove("title") {
+            Some(Value::Text(title)) if !title.trim().is_empty() => Some(title),
+            _ => None,
+        };
+        if !meta.0.is_empty() {
+            let keys: Vec<&str> = meta.0.iter().map(|(key, _)| key.as_str()).collect();
+            warnings.push(format!(
+                "{}: only the header of the first file counts, ignored here: {}",
+                input.name(),
+                keys.join(", ")
+            ));
+        }
+        Ok(Self {
+            input,
+            markdown,
+            first_line: first_line(input, markdown),
+            title,
+        })
+    }
+}
+
+/// Line where the Markdown starts: lines are counted in the file, header
+/// included.
+fn first_line(input: &Input, markdown: &str) -> usize {
     let header = &input.text[..input.text.len() - markdown.len()];
-    let first_line = header.matches('\n').count() + 1;
+    header.matches('\n').count() + 1
+}
+
+/// Whether each merged file starts on a new page.
+fn breaks_pages(meta: &Metadata) -> bool {
+    let Some(Value::Map(merge)) = meta.get("merge") else {
+        return true;
+    };
+    let value = merge.iter().find(|(key, _)| key == "page-break");
+    !settings::is_false(value.map(|(_, value)| value))
+}
+
+/// Text of the document, from the ones of its chapters.
+#[derive(Default)]
+struct Body {
+    text: String,
+    /// See `Document`: the offsets are the ones in `text`.
+    lines: Vec<(usize, usize)>,
+    chapters: Vec<(usize, String)>,
+}
+
+impl Body {
+    fn new(results: &[ConvertResult], inputs: &[Input], new_page: bool) -> Self {
+        let mut body = Self::default();
+        for (result, input) in results.iter().zip(inputs) {
+            if !body.chapters.is_empty() {
+                let page = if new_page {
+                    "#pagebreak(weak: true)\n\n"
+                } else {
+                    ""
+                };
+                body.text.push_str(&format!("\n{page}"));
+            }
+            let start = body.text.len();
+            body.chapters.push((start, input.name()));
+            body.lines
+                .extend(result.lines.iter().map(|(at, line)| (start + at, *line)));
+            body.text.push_str(&result.body);
+        }
+        body
+    }
+}
+
+/// Warnings of the chapters. With several ones, each has the name of its file.
+fn chapter_warnings(results: Vec<ConvertResult>, inputs: &[Input]) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for (result, input) in results.into_iter().zip(inputs) {
+        warnings.extend(result.warnings.into_iter().map(|warning| {
+            match warning
+                .strip_prefix("line ")
+                .and_then(|w| w.split_once(": "))
+            {
+                _ if inputs.len() == 1 => warning,
+                Some((line, message)) => format!("{}:{line}: {message}", input.name()),
+                None => format!("{}: {warning}", input.name()),
+            }
+        }));
+    }
+    warnings
+}
+
+/// Reads the Markdown, its settings and its template, measures its blocks and
+/// produces the Typst source. Several inputs become the chapters of one document.
+pub fn build(args: &Args, inputs: &[Input]) -> Result<Document> {
+    let [input, others @ ..] = inputs else {
+        bail!("missing input file");
+    };
+    let split = meta::split(&input.text);
+    let (mut meta, markdown) = if others.is_empty() {
+        split?
+    } else {
+        split.with_context(|| input.name())?
+    };
     let base_dir = input.base_dir.clone();
     let (mut config, config_dir) = load_config(&base_dir)?;
     let (mut user_config, user_dir) = load_user_config()?;
@@ -315,6 +436,10 @@ pub fn build(args: &Args, inputs: &[Input]) -> Result<Document> {
     // The document only reads its folder and those that the user allows. The
     // settings and the template read theirs.
     let mut warnings = Vec::new();
+    let others = others
+        .iter()
+        .map(|input| Following::read(input, &mut warnings))
+        .collect::<Result<Vec<_>>>()?;
     let allowed = allowed_folders(args, &mut user_config, &user_dir, &mut warnings)?;
     // Only the user can let the documents use the network.
     let remote = remote::Options::read(args, &mut user_config, &mut warnings);
@@ -377,6 +502,10 @@ pub fn build(args: &Args, inputs: &[Input]) -> Result<Document> {
     template.allow(&allowed);
     // All that is read in the end: Typst code has no access to anything else.
     let mut access = doc_access.clone();
+    // The converter only lets each chapter read its own folder.
+    others
+        .iter()
+        .for_each(|other| access.allow_folder(&other.input.base_dir));
     let mut page_access = Access::default();
     allowed.iter().for_each(|f| page_access.allow_folder(f));
     if let Some(dir) = template.dir() {
@@ -428,7 +557,10 @@ pub fn build(args: &Args, inputs: &[Input]) -> Result<Document> {
     }
     let lang = match meta.text("lang") {
         Some(lang) => lang.trim().to_string(),
-        None => detect_language(markdown).to_string(),
+        None => {
+            let texts = std::iter::once(markdown).chain(others.iter().map(|o| o.markdown));
+            detect_language(&texts.collect::<Vec<_>>().join("\n\n")).to_string()
+        }
     };
     meta.set("lang", Value::Text(lang.clone()));
     settings::check(&sources, &meta, &template, &access, &mut meta_warnings)?;
@@ -448,21 +580,44 @@ pub fn build(args: &Args, inputs: &[Input]) -> Result<Document> {
     let opts = ConvertOptions {
         auto_landscape: !settings::is_false(meta.get("auto-landscape")),
         extract_title: takes_title || !template.is_default(),
+        keep_heading: !others.is_empty(),
         title,
         base_dir: base_dir.clone(),
         absolute_images: false,
         access: doc_access,
-        first_line: Some(first_line),
+        first_line: Some(first_line(input, markdown)),
         math: math::is_enabled(&meta),
         mermaid: mermaid::Options::read(&meta),
         remote,
         prefix: String::new(),
     };
-    let mut result = convert(markdown, &opts);
-    if let (Some(title), None) = (&result.title, meta.get("title")) {
+    let mut chapters = vec![Chapter {
+        markdown,
+        opts: opts.clone(),
+        file: input.place(),
+        title: None,
+    }];
+    chapters.extend(others.iter().enumerate().map(|(i, other)| Chapter {
+        markdown: other.markdown,
+        opts: ConvertOptions {
+            extract_title: false,
+            base_dir: other.input.base_dir.clone(),
+            // Typst starts from the folder of the first chapter.
+            absolute_images: true,
+            access: open(&other.input.base_dir),
+            first_line: Some(other.first_line),
+            prefix: format!("c{}-", i + 2),
+            ..opts.clone()
+        },
+        file: other.input.place(),
+        title: other.title.clone(),
+    }));
+    let mut results = convert_chapters(&chapters, &[]);
+    let opening = &results[0];
+    if let (Some(title), None) = (&opening.title, meta.get("title")) {
         meta.set("title", Value::Text(title.clone()));
     }
-    let title = result.heading.as_deref();
+    let title = opening.heading.as_deref();
     let head = properties(&meta, title)
         + &elements(&meta)
         + &math::head(&meta)
@@ -485,21 +640,25 @@ pub fn build(args: &Args, inputs: &[Input]) -> Result<Document> {
     )?;
     // Lists that the template shows.
     let lists = refs::lists(&meta);
+    let new_page = breaks_pages(&meta);
     let meta = meta_to_typst(&meta, &texts, &mut meta_warnings);
     let build = |body: &str| assemble(&template, style.as_deref(), &lang, &head, &meta, body);
 
-    let mut probes = result.probes.clone();
+    let count: usize = results.iter().map(|result| result.probes.len()).sum();
+    let mut probes: Vec<String> = Vec::new();
+    probes.extend(results.iter().flat_map(|result| result.probes.clone()));
     probes.extend(
         lists
             .iter()
             .map(|(_, list)| format!("missing-probe(md2pdf-is-empty(\"{}\"))", list.name())),
     );
     if !probes.is_empty() {
-        let probed = format!("{}{}", result.body, layout::probe_markup(&probes));
+        let body = Body::new(&results, inputs, new_page).text;
+        let probed = format!("{body}{}", layout::probe_markup(&probes));
         // A failure is left to the final compilation, which knows its line.
         if let Ok(doc) = compile::compile_doc(&build(&probed), &access, &template) {
             let layouts = layout::read(&doc);
-            let blocks = layouts.len().min(result.probes.len());
+            let blocks = layouts.len().min(count);
             let (blocks, empty) = layouts.split_at(blocks);
             for ((key, list), _) in lists.iter().zip(empty).filter(|(_, e)| e.missing) {
                 let what = list.name();
@@ -508,22 +667,25 @@ pub fn build(args: &Args, inputs: &[Input]) -> Result<Document> {
                      shown"
                 ));
             }
-            result = convert_with(markdown, &opts, blocks);
+            results = convert_chapters(&chapters, blocks);
         }
     }
-    let mut warnings = result.warnings;
+    let body = Body::new(&results, inputs, new_page);
+    let mut warnings = chapter_warnings(results, inputs);
     warnings.extend(meta_warnings);
-    let source = build(&result.body);
+    let source = build(&body.text);
     // The body ends the source, followed by a line break.
-    let start = source.len() - 1 - result.body.len();
+    let start = source.len() - 1 - body.text.len();
+    let lines = body.lines.into_iter().map(|(at, line)| (start + at, line));
+    let mut places = body.chapters;
+    places.iter_mut().for_each(|(at, _)| *at += start);
+    if others.is_empty() {
+        places.clear();
+    }
     Ok(Document {
-        lines: result
-            .lines
-            .iter()
-            .map(|(at, l)| (start + at, *l))
-            .collect(),
+        lines: lines.collect(),
         source,
-        chapters: Vec::new(),
+        chapters: places,
         access,
         template,
         config: (config_dir != base_dir).then(|| config_dir.join(CONFIG_FILE)),
@@ -576,8 +738,14 @@ fn detect_language(markdown: &str) -> &'static str {
 
 /// Multi-line metadata texts are Markdown.
 fn meta_to_typst(meta: &Metadata, opts: &ConvertOptions, warnings: &mut Vec<String>) -> String {
+    let mut count = 0;
     meta.to_typst(&mut |markdown| {
-        let result = convert(markdown, opts);
+        count += 1;
+        let opts = ConvertOptions {
+            prefix: format!("text{count}-"),
+            ..opts.clone()
+        };
+        let result = convert(markdown, &opts);
         warnings.extend(result.warnings);
         result.body.trim_end().to_string()
     })

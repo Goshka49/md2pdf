@@ -31,6 +31,10 @@ pub(super) struct Wanted {
 }
 
 impl Wanted {
+    pub(super) fn has(&self, name: &str) -> bool {
+        self.names.contains(name)
+    }
+
     pub(super) fn add(&mut self, name: String, content: &[Item]) {
         if wants_number(content) {
             self.numbered.insert(name.clone());
@@ -171,7 +175,7 @@ fn is_caption(items: &[Item], after: &[Item]) -> bool {
 /// whose number is shown.
 pub(super) fn resolve_anchors(
     items: &mut Vec<Item>,
-    wanted: &Wanted,
+    wanted: &[&Wanted],
     prefix: &str,
 ) -> (HashMap<String, Target>, HashSet<String>) {
     let mut places: Vec<Place> = Vec::new();
@@ -254,7 +258,11 @@ pub(super) fn resolve_anchors(
     let mut numbered: HashSet<String> = HashSet::new();
     let mut labels: HashMap<usize, (String, bool)> = HashMap::new();
     for (rank, place) in places.into_iter().enumerate() {
-        for name in place.names.into_iter().filter(|n| wanted.names.contains(n)) {
+        for name in place
+            .names
+            .into_iter()
+            .filter(|n| wanted.iter().any(|w| w.has(n)))
+        {
             if targets.contains_key(&name) {
                 continue;
             }
@@ -264,7 +272,7 @@ pub(super) fn resolve_anchors(
                     Some(rank) => (format!("{prefix}heading-{rank}"), true),
                     None => (format!("{prefix}anchor-{}", rank + 1), false),
                 });
-            if wanted.numbered.contains(&name) {
+            if wanted.iter().any(|w| w.numbered.contains(&name)) {
                 numbered.insert(label.0.clone());
             }
             let text = place.text.clone().filter(|text| !text.is_empty());
