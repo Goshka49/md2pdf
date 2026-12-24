@@ -1,6 +1,8 @@
 //! md2pdf: Markdown to PDF conversion through Typst.
 
 pub mod access;
+mod attachments;
+mod bibliography;
 pub mod choices;
 pub mod compile;
 pub mod completion;
@@ -11,6 +13,7 @@ mod document;
 pub mod escape;
 mod html;
 pub mod layout;
+mod lists;
 mod math;
 mod mermaid;
 pub mod meta;
@@ -20,6 +23,7 @@ pub mod pages;
 mod refs;
 pub mod remote;
 mod settings;
+mod standards;
 mod storage;
 pub mod template;
 mod watch;
@@ -85,6 +89,10 @@ pub struct Args {
     /// Download the images whose address starts with `https://`.
     #[arg(long)]
     pub remote_images: bool,
+    /// PDF standard to follow, such as `a-2b` to archive the document or `ua-1`
+    /// for accessibility (repeatable).
+    #[arg(long, value_name = "STANDARD", value_delimiter = ',')]
+    pub pdf_standard: Vec<String>,
     /// Check the document without writing the PDF.
     #[arg(long)]
     pub dry_run: bool,
@@ -412,6 +420,10 @@ impl<'a> Run<'a> {
             bail!("{failure}: {count} warning(s), which --strict refuses");
         }
         if self.args.dry_run {
+            // A standard is only checked when the PDF is made.
+            if document.standards.is_set() {
+                compiler.pdf(&doc).context(failure)?;
+            }
             let name = if self.several {
                 format!("{name}: ")
             } else {

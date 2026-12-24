@@ -4,6 +4,7 @@
 //! a template folder that stays editable. No office suite is needed.
 
 mod docx;
+mod metafile;
 mod odt;
 mod write;
 
@@ -659,7 +660,21 @@ impl Images {
             return name.clone();
         }
         let ext = path.rsplit('.').next().unwrap_or("").to_lowercase();
-        let name = if !["png", "jpg", "jpeg", "gif", "svg", "webp"].contains(&ext.as_str()) {
+        // Drawings of Windows, which Typst cannot display.
+        let name = if ["emf", "wmf", "emz", "wmz"].contains(&ext.as_str()) {
+            let svg = package.bytes(path).and_then(|data| metafile::to_svg(&data));
+            if svg.is_none() {
+                self.warnings.push(format!(
+                    "{} image skipped, it cannot be read: save it as PNG or SVG in the model",
+                    ext.to_uppercase()
+                ));
+            }
+            svg.map(|svg| {
+                let name = format!("images/image-{}.svg", self.files.len() + 1);
+                self.files.push((name.clone(), svg));
+                name
+            })
+        } else if !["png", "jpg", "jpeg", "gif", "svg", "webp"].contains(&ext.as_str()) {
             self.warnings.push(format!(
                 "image skipped, {} format is not supported: save it as PNG or SVG in the model",
                 clean(&ext).to_uppercase()

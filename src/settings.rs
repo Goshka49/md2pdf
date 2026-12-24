@@ -12,7 +12,9 @@ use typst::text::Region;
 use crate::access::Access;
 use crate::meta::{Metadata, Value};
 use crate::template::Template;
-use crate::{choices, disk, math, mermaid, pages, refs};
+use crate::{
+    attachments, bibliography, choices, disk, lists, math, mermaid, pages, refs, standards,
+};
 
 /// What a setting accepts. A key without value is always accepted.
 #[derive(Clone, Copy)]
@@ -173,6 +175,11 @@ const COMMON: Keys = &[
     ("math", math::KIND),
     ("mermaid", mermaid::KIND),
     ("figures", refs::KIND),
+    ("pdf-standard", standards::KIND),
+    (attachments::KEY, attachments::KIND),
+    (bibliography::KEY, bibliography::KIND),
+    ("citation-style", Text),
+    (lists::KEY, lists::KIND),
     ("merge", Group(&[("page-break", Flag)])),
     ("remote-images", Any),
     ("allow", Any),

@@ -62,6 +62,8 @@ pub struct ConvertOptions {
     pub mermaid: crate::mermaid::Options,
     /// Images that can be downloaded.
     pub remote: remote::Options,
+    /// Sources that can be cited.
+    pub bibliography: crate::bibliography::Options,
     /// Start of the Typst labels, which are unique in the whole PDF.
     pub prefix: String,
 }
@@ -80,6 +82,7 @@ impl Default for ConvertOptions {
             math: true,
             mermaid: Default::default(),
             remote: Default::default(),
+            bibliography: Default::default(),
             prefix: String::new(),
         }
     }

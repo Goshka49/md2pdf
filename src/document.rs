@@ -6,8 +6,12 @@ use crate::escape::{escape_string, escape_text};
 use crate::meta::{self, Metadata, Value};
 use crate::pages::{self, Origin, Place};
 use crate::settings::{self, Source};
+use crate::standards::Standards;
 use crate::template::{self, Template};
-use crate::{choices, compile, layout, math, mermaid, refs, remote, shown, storage, Args};
+use crate::{
+    attachments, bibliography, choices, compile, layout, lists, math, mermaid, refs, remote, shown,
+    storage, Args,
+};
 
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
@@ -84,17 +88,19 @@ const PRELUDE: &str = r#"#set smartquote(enabled: false)
 /// `head` holds the Typst code that comes before the template: the properties
 /// of the PDF, and what the converted Markdown calls. `style` replaces the
 /// default style. With another template, which brings its
-/// own layout, it is applied afterwards to adjust it.
+/// own layout, it is applied afterwards to adjust it. `rules` come between the
+/// template and `style`.
 pub fn assemble(
     template: &Template,
     style: Option<&str>,
     lang: &str,
     head: &str,
     meta: &str,
+    rules: &str,
     body: &str,
 ) -> String {
     let apply = format!(
-        "#import \"{}\": template\n#show: template.with({meta})",
+        "#import \"{}\": template\n#show: template.with({meta})\n{rules}",
         template.entry()
     );
     let layout = if template.is_default() {
@@ -241,6 +247,7 @@ pub struct Document {
     /// Files that the document can read.
     pub access: Access,
     pub template: Template,
+    pub standards: Standards,
     /// Settings file of a parent folder, if one is used.
     pub config: Option<PathBuf>,
     pub warnings: Vec<String>,
@@ -589,6 +596,7 @@ pub fn build(args: &Args, inputs: &[Input]) -> Result<Document> {
         math: math::is_enabled(&meta),
         mermaid: mermaid::Options::read(&meta),
         remote,
+        bibliography: bibliography::Options::read(&meta, &access, &mut meta_warnings)?,
         prefix: String::new(),
     };
     let mut chapters = vec![Chapter {
@@ -618,7 +626,10 @@ pub fn build(args: &Args, inputs: &[Input]) -> Result<Document> {
         meta.set("title", Value::Text(title.clone()));
     }
     let title = opening.heading.as_deref();
+    let standards = Standards::read(&args.pdf_standard, &meta, title, &mut meta_warnings)?;
     let head = properties(&meta, title)
+        + &attachments::head(&meta)
+        + &bibliography::head(&meta)
         + &elements(&meta)
         + &math::head(&meta)
         + &mermaid::head(&meta)
@@ -639,11 +650,22 @@ pub fn build(args: &Args, inputs: &[Input]) -> Result<Document> {
         &page_access,
         &mut meta_warnings,
     )?;
+    let rules = lists::rules(&meta);
     // Lists that the template shows.
     let lists = refs::lists(&meta);
     let new_page = breaks_pages(&meta);
     let meta = meta_to_typst(&meta, &texts, &mut meta_warnings);
-    let build = |body: &str| assemble(&template, style.as_deref(), &lang, &head, &meta, body);
+    let build = |body: &str| {
+        assemble(
+            &template,
+            style.as_deref(),
+            &lang,
+            &head,
+            &meta,
+            &rules,
+            body,
+        )
+    };
 
     let count: usize = results.iter().map(|result| result.probes.len()).sum();
     let mut probes: Vec<String> = Vec::new();
@@ -689,6 +711,7 @@ pub fn build(args: &Args, inputs: &[Input]) -> Result<Document> {
         chapters: places,
         access,
         template,
+        standards,
         config: (config_dir != base_dir).then(|| config_dir.join(CONFIG_FILE)),
         warnings,
     })
@@ -758,10 +781,18 @@ mod tests {
 
     #[test]
     fn style_replaces_the_default_one_but_follows_a_template() {
-        let default = assemble(&Template::default(), Some("STYLE"), "en", "", "(:)", "BODY");
+        let default = assemble(
+            &Template::default(),
+            Some("STYLE"),
+            "en",
+            "",
+            "(:)",
+            "",
+            "BODY",
+        );
         assert!(default.find("STYLE") < default.find("#import"));
         let report = Template::find("report", Path::new("."), None).unwrap();
-        let layered = assemble(&report, Some("STYLE"), "en", "", "(:)", "BODY");
+        let layered = assemble(&report, Some("STYLE"), "en", "", "(:)", "", "BODY");
         assert!(layered.find("#import") < layered.find("STYLE"));
         assert!(layered.ends_with("BODY\n"));
     }
@@ -791,7 +822,7 @@ mod tests {
 
     #[test]
     fn language_and_region_reach_typst() {
-        let source = assemble(&Template::default(), None, "pt-BR", "", "(:)", "");
+        let source = assemble(&Template::default(), None, "pt-BR", "", "(:)", "", "");
         assert!(source.contains("lang: \"pt\", region: \"BR\""));
     }
 }

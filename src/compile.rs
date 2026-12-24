@@ -16,11 +16,12 @@ use typst::utils::LazyHash;
 use typst::{compile, Library, LibraryExt, World, WorldExt};
 use typst_kit::fonts::{embedded, scan, system, FontSource, FontStore};
 use typst_layout::PagedDocument;
-use typst_pdf::{pdf, PdfOptions};
+use typst_pdf::pdf;
 
 use crate::access::{Access, Refusal};
 use crate::disk;
 use crate::document::Document;
+use crate::standards::{self, Standards};
 use crate::template::{embedded_fonts, Template};
 use crate::{remote, watch};
 
@@ -247,6 +248,7 @@ impl Fonts {
 /// Compiles a document. Messages give the lines of its Markdown.
 pub struct Compiler {
     world: MdWorld,
+    standards: Standards,
     /// Name of the document in the messages.
     name: String,
     /// See `Document::lines`.
@@ -260,6 +262,7 @@ impl Compiler {
         let source = document.source.clone();
         Self {
             world: MdWorld::new(source, &document.access, &document.template),
+            standards: document.standards.clone(),
             name: name.to_string(),
             lines: document.lines.clone(),
             chapters: document.chapters.clone(),
@@ -292,7 +295,7 @@ impl Compiler {
 
     /// PDF of a document given by `compile`.
     pub fn pdf(&self, doc: &PagedDocument) -> Result<Vec<u8>> {
-        pdf(doc, &PdfOptions::default())
+        pdf(doc, &self.standards.options())
             .map_err(|diags| anyhow!("PDF generation failed:\n{}", self.join(&diags)))
     }
 
@@ -323,7 +326,10 @@ impl Compiler {
             None => &self.name,
         };
         let line = line.map(|(line, _)| line);
-        let message = &diag.message;
+        let (message, hints) = standards::reword(&diag.message).unwrap_or_else(|| {
+            let hints = diag.hints.iter().map(|hint| hint.v.to_string());
+            (diag.message.to_string(), hints.collect())
+        });
         let mut text = match (line, file, own) {
             (Some(line), Some(file), _) => format!("{name}:{line}: {message} (in {file})"),
             (Some(line), None, _) => format!("{name}:{line}: {message}"),
@@ -335,10 +341,10 @@ impl Compiler {
             }
             _ => format!("{name}: {message}"),
         };
-        for hint in &diag.hints {
+        for hint in &hints {
             // Option of the `typst` program, which does not exist here.
-            if !hint.v.contains("--root") {
-                text.push_str(&format!("\n  hint: {}", hint.v));
+            if !hint.contains("--root") {
+                text.push_str(&format!("\n  hint: {hint}"));
             }
         }
         text
@@ -406,6 +412,7 @@ pub fn generation() -> usize {
 pub fn compile_doc(source: &str, access: &Access, template: &Template) -> Result<PagedDocument> {
     let compiler = Compiler {
         world: MdWorld::new(source.to_string(), access, template),
+        standards: Standards::default(),
         name: "input.typ".to_string(),
         lines: Vec::new(),
         chapters: Vec::new(),
@@ -422,6 +429,7 @@ mod tests {
         let offset = |start: &str| source.find(start).unwrap();
         Compiler {
             world: MdWorld::new(source.to_string(), &Access::new(dir), &Template::default()),
+            standards: Standards::default(),
             name: "report.md".to_string(),
             lines: lines.iter().map(|(s, l)| (offset(s), *l)).collect(),
             chapters: Vec::new(),
