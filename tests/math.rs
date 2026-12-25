@@ -152,6 +152,26 @@ fn symbols_are_those_of_latex() {
     }
 }
 
+/// `[t]` is the place of the lines beside the text, which has no use here.
+#[test]
+fn the_position_of_an_environment_is_not_shown() {
+    for start in [
+        "{aligned}[t]",
+        "{gathered}[b]",
+        "{alignedat}[c]{2}",
+        "{array}[t]{l}",
+    ] {
+        let name = &start[..=start.find('}').unwrap()];
+        for around in ["", "x = "] {
+            let out = render(&format!(r"$${around}\begin{start}a\\b\end{name}$$"));
+            assert_eq!(out.warnings, [""; 0], "{start}");
+            assert!(!out.text.contains('['), "{start}: {}", out.text);
+        }
+    }
+    let out = render(r"$$\begin{aligned}[a, b]\end{aligned}$$");
+    assert!(out.text.contains('['), "{}", out.text);
+}
+
 #[test]
 fn environments_of_lines() {
     for (environment, columns) in [
