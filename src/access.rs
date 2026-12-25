@@ -137,6 +137,16 @@ pub fn normalize(path: &Path) -> PathBuf {
     out
 }
 
+/// Place that a refused path names, for a message. A link gives the one that it
+/// leads to: this is what has to be allowed.
+pub fn target(path: &Path) -> PathBuf {
+    if !is_network(path) && path.is_symlink() {
+        real_place(path, MAX_LINKS)
+    } else {
+        normalize(path)
+    }
+}
+
 /// Whether a path only goes down: no `..`, root or drive.
 pub fn is_below(path: &Path) -> bool {
     path.components()

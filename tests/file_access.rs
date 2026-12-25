@@ -454,6 +454,11 @@ fn the_links_of_a_template_do_not_leave_its_folder() {
     };
     link("other/settings.yaml", "docs/brand/template.yaml");
     refused(md, &[]);
+    // The message names the folder to allow, not the one of the link.
+    let out = home.run(md, &[]);
+    let real = home.path("other").canonicalize().unwrap();
+    let hint = format!("--allow \"{}\"", real.display());
+    assert!(out.err.contains(&hint), "{}", out.err);
     refused("text\n", &["-t", "./docs/brand"]);
     fs::remove_file(home.path("docs/brand/template.yaml")).unwrap();
     home.write("docs/brand/template.yaml", "toc: false\n");

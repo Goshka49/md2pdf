@@ -379,7 +379,7 @@ pub fn available() -> Vec<(String, &'static str)> {
 
 /// Error message for a path that a document or a template cannot use.
 pub fn outside(path: &Path) -> String {
-    let path = crate::access::normalize(path);
+    let path = crate::access::target(path);
     let folder = path.parent().unwrap_or(&path).display().to_string();
     format!(
         "{} is outside the folder of the file that names it: to accept it, add --allow \"{folder}\"",
