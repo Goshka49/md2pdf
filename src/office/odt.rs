@@ -1362,7 +1362,7 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
 }
 
 /// Path in the template folder of an embedded font. `None` if Typst cannot
-/// read it.
+/// read it. Windows keeps some names, such as `CON.ttf`, for its devices.
 fn font_file(target: &str) -> Option<String> {
     let file = target.rsplit('/').next().unwrap_or(target);
     let (name, ext) = file.rsplit_once('.')?;
@@ -1377,10 +1377,16 @@ fn font_file(target: &str) -> Option<String> {
             '-'
         }
     };
-    Some(format!(
-        "fonts/{}.{ext}",
-        name.chars().map(safe).collect::<String>()
-    ))
+    let mut name: String = name.chars().map(safe).collect();
+    let stem = name.split('.').next().unwrap_or("").to_lowercase();
+    let numbered = |device| {
+        stem.strip_prefix(device)
+            .is_some_and(|n| n.chars().count() == 1)
+    };
+    if ["con", "prn", "aux", "nul"].contains(&stem.as_str()) || numbered("com") || numbered("lpt") {
+        name.insert(0, '-');
+    }
+    Some(format!("fonts/{name}.{ext}"))
 }
 
 /// Table that directly holds a row or a column.
@@ -1599,6 +1605,22 @@ mod tests {
         ];
         assert_eq!(shape, Some(Shape::Path(expected)));
         assert_eq!(outline("M ?f1 0", Some("0 0 1 1")), None);
+    }
+
+    #[test]
+    fn fonts_have_a_safe_file_name() {
+        for (target, expected) in [
+            ("Fonts/My Font.ttf", Some("fonts/My-Font.ttf")),
+            ("../a/../b.otf", Some("fonts/b.otf")),
+            ("Fonts/con.ttf", Some("fonts/-con.ttf")),
+            ("NUL.a.ttf", Some("fonts/-NUL.a.ttf")),
+            ("COM1.ttf", Some("fonts/-COM1.ttf")),
+            ("lpt¹.ttf", Some("fonts/-lpt¹.ttf")),
+            ("Common.ttf", Some("fonts/Common.ttf")),
+            ("a.exe", None),
+        ] {
+            assert_eq!(font_file(target).as_deref(), expected);
+        }
     }
 
     #[test]
