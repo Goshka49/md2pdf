@@ -214,6 +214,85 @@ fn the_text_of_a_choice_has_its_fields_on_the_standard_cover() {
     assert!(words.join(" ").contains("Property Plan"), "{text}");
 }
 
+/// What Typst would refuse, or not understand.
+#[test]
+fn values_that_typst_refuses_are_explained() {
+    let dir = tempfile::tempdir().unwrap();
+    for (header, message) in [
+        ("font: \"a\\nb\"", "font: \"a\u{fffd}b\" is not a font name"),
+        ("font: [\"a\\nb\"]", "font: a list is not a font name"),
+        ("math: { font: \"a\\nb\" }", "math.font: "),
+        ("headings: { font: \"a\\nb\" }", "headings.font: "),
+        ("numbering: \"1\\n1\"", "numbering: "),
+        ("lang: \"a\\nb\"", "lang: \"a\u{fffd}b\" is not a language"),
+        ("lang: ' french '", "lang: \" french \" is not a language"),
+        ("lang: ''", "lang: \"\" is not a language"),
+        ("date: { a: b }", "date: a group of settings is not a text"),
+        ("organization: true", "organization: true is not a text"),
+        ("contact: [[a]]", "contact: a list is not a text"),
+        ("notice: { a: b }", "notice: a group of settings is not"),
+        (
+            "tags: [{ a: 1 }, { a: 1, a: 2 }]",
+            "tags.2.a: this key is written twice",
+        ),
+        (
+            "revisions: [{ version: 1, version: 2 }]",
+            "revisions.1.version: this key is written twice",
+        ),
+        (
+            "revisions-table: { columns: [[a]] }",
+            "revisions-table.columns.1: a list is not a column",
+        ),
+        (
+            "revisions-table: { columns: [{ field: \"a\\nb\" }] }",
+            "revisions-table.columns.1.field: \"a\u{fffd}b\" is not a text on one line",
+        ),
+    ] {
+        let err = error(dir.path(), header, REPORT);
+        let expected = format!("the header of the document: {message}");
+        assert!(err.contains(&expected), "{header}: {err}");
+    }
+    let err = error(dir.path(), "", &["-l", "french"]);
+    assert_eq!(
+        err,
+        "the command line: lang: \"french\" is not a language code \
+         (expected a value such as fr or pt-BR)"
+    );
+    let found = warnings(dir.path(), "lang: french", &["-l", "fr"]);
+    assert_eq!(found.len(), 1, "{found:?}");
+}
+
+#[test]
+fn unusual_values_give_a_document() {
+    let dir = tempfile::tempdir().unwrap();
+    for header in [
+        "title: A\ndate: [Monday, Tuesday]\norganization: [A, B]\ncontact: [C, D]\nnotice: [E]",
+        "title: A\nreference: [R, S]\nconfidential: [T, U]\norganization: []",
+        "revisions: false\nrecipients: false",
+        "recipients: [{ name: Ana, role: { a: b } }, { name: Bo, role: [true, author] }]",
+        "revisions: [{ version: 1, pages: }]\n\
+         revisions-table: { columns: [version, null, { field: pages, width: , align: }] }",
+    ] {
+        for template in ["default", "report"] {
+            let found = warnings(dir.path(), header, &["-t", template]);
+            let found = found.iter().filter(|w| !w.contains("has no effect"));
+            assert_eq!(found.count(), 0, "{template}: {header}");
+        }
+    }
+    // An unknown key only gives a warning.
+    let found = warnings(dir.path(), "page: { margins: { a: b, top: 1cm } }", REPORT);
+    assert_eq!(found.len(), 1, "{found:?}");
+
+    let header = "date: [Monday, Tuesday]\nreference: [R, S]\norganization: [A, B]\n\
+                  revisions: [{ version: 1, pages: , author: [Ana, Bo] }]";
+    let text = joined(&document(dir.path(), header, REPORT).unwrap());
+    for expected in ["Monday, Tuesday", "R, S", "A, B", "Ana, Bo"] {
+        let found = text.replace(' ', "").contains(&expected.replace(' ', ""));
+        assert!(found, "{expected}: {text}");
+    }
+    assert!(!text.contains('('), "{text}");
+}
+
 #[test]
 fn the_title_of_the_text_is_never_lost() {
     let dir = tempfile::tempdir().unwrap();
@@ -306,6 +385,12 @@ fn problems_are_located_in_shared_settings_and_choices() {
         err.contains("template.yaml: choices.level.A.color: \"red\" is not a color"),
         "{err}"
     );
+    // The field gives a wrong value to the choice.
+    let err = error(dir.path(), "level: B\nmain: rouge", template);
+    assert!(
+        err.contains("template.yaml: choices.level.B.color: \"rouge\" is not a color"),
+        "{err}"
+    );
     let found = warnings(dir.path(), "level: B", template);
     assert!(
         found.len() == 1 && found[0].contains("choices.level.A.color"),
@@ -331,6 +416,16 @@ fn templates_with_code_decide_on_their_keys() {
     let header = "color: blue\npage: A\ntitel: B\nalerts: [c]\nfont-size: big\ntable: { a: 1 }";
     let found = warnings(dir.path(), header, template);
     assert!(found.is_empty(), "{found:?}");
+
+    // md2pdf uses these ones itself.
+    write("#let template(meta, body) = { [#meta.lang $math.pi$]; show math.equation: it => it; body }");
+    for (header, message) in [
+        ("lang: french", "lang: \"french\" is not"),
+        ("math: { color: rouge }", "math.color: \"rouge\" is not"),
+    ] {
+        let err = error(dir.path(), header, template);
+        assert!(err.contains(message), "{header}: {err}");
+    }
 
     // Based on "report": the keys it does not read itself are checked, also
     // through a file that it imports.

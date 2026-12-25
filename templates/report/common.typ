@@ -5,6 +5,9 @@
   if value == none { () } else if type(value) == array { value } else { (value,) }
 }
 
+// A list of texts, such as two dates, as one text.
+#let as-text(value) = if type(value) == array { value.map(x => [#x]).join([, ]) } else { value }
+
 // "bottom left", "center", "top"… as a Typst alignment.
 #let read-align(spec) = {
   let words = lower(spec).split()
@@ -35,7 +38,9 @@
 #let read-margins(margins, fallback) = {
   if type(margins) != dictionary { return if margins == none { fallback } else { to-length(margins) } }
   let given = (:)
-  for (key, value) in margins { given.insert(key, to-length(value)) }
+  for key in ("left", "right", "inside", "outside", "top", "bottom", "x", "y", "rest") {
+    if key in margins { given.insert(key, to-length(margins.at(key))) }
+  }
   let result = (:)
   let inner = "inside" in given or "outside" in given
   for (side, group) in (left: "x", right: "x", inside: "x", outside: "x", top: "y", bottom: "y") {
@@ -56,12 +61,13 @@
 #let is-true(value) = value == true or (type(value) == str and lower(value) in ("true", "yes", "on"))
 #let is-false(value) = value == false or (type(value) == str and lower(value) in ("false", "no", "off"))
 
-// A key without value counts as not set.
+// A key without value counts as not set, also in the groups of a list.
 #let without-none(settings) = {
+  if type(settings) == array { return settings.filter(it => it != none).map(without-none) }
+  if type(settings) != dictionary { return settings }
   let result = (:)
   for (key, value) in settings {
-    if type(value) == dictionary { value = without-none(value) }
-    if value != none { result.insert(key, value) }
+    if value != none { result.insert(key, without-none(value)) }
   }
   result
 }
@@ -132,7 +138,7 @@
         show regex("\\$(title|created|version)\\$"): field => value(field.text.trim("$"))
         v
       }
-    } else if type(v) == array { v.map(x => [#x]).join([, ]) }
+    } else if type(v) == array { as-text(v) }
   }
   value
 }

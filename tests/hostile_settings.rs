@@ -212,6 +212,18 @@ fn numbers_of_a_list_do_not_fill_the_memory() {
     }
 }
 
+#[test]
+fn a_wrong_value_stays_on_one_line_in_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    for settings in [
+        r#"color: "x\nnote: fake""#,
+        r#"page: { "x\nnote: fake": 1, "x\nnote: fake": 2 }"#,
+    ] {
+        let err = convert(dir.path(), settings).unwrap_err();
+        assert!(!err.contains("\nnote: fake"), "{settings}: {err}");
+    }
+}
+
 /// The document can show any setting: a link would let it read other files.
 #[cfg(unix)]
 #[test]

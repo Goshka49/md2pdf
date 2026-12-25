@@ -570,7 +570,13 @@ pub fn build(args: &Args, inputs: &[Input]) -> Result<Document> {
     }
     // The language drives hyphenation and every text generated in the PDF.
     if let Some(lang) = &args.lang {
-        meta.set("lang", Value::Text(lang.clone()));
+        let lang = ("lang".to_string(), Value::Text(lang.clone()));
+        meta.set("lang", lang.1.clone());
+        sources.push(Source {
+            place: "the command line".to_string(),
+            settings: Metadata(vec![lang]),
+            own: false,
+        });
     }
     let lang = match meta.text("lang") {
         Some(lang) => lang.trim().to_string(),

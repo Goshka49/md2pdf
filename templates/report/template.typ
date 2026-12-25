@@ -38,7 +38,7 @@
       let title = c.at("title", default: labels.at(label, default: c.field))
       text(fill: rgb(look.at("header-text-color", default: white)), weight: "bold", if title != false { title })
     })),
-    ..rows.map(row => columns.map(c => [#cell(row, c.field)])).flatten(),
+    ..rows.map(row => columns.map(c => [#as-text(cell(row, c.field))])).flatten(),
   ))
 }
 
@@ -51,7 +51,7 @@
   ("name", "company", "author", "approver", "recipient"),
   recipients.map(r => if type(r) == dictionary { r } else { (name: r) }),
   (row, field) => {
-    let roles = as-list(row.at("role", default: none)).map(lower)
+    let roles = as-list(row.at("role", default: none)).filter(role => type(role) in (str, content)).map(lower)
     row.at(field, default: if lower(field) in roles { "X" })
   },
 )
@@ -97,16 +97,18 @@
     // It repeats the name of the organization: screen readers skip it.
     if source != none { pdf.artifact(source) }
   }
-  let organization = shown("organization", organization)
-  let contact = shown("contact", contact)
+  let organization = as-text(shown("organization", organization))
+  let contact = as-text(shown("contact", contact))
   let labels = read-labels(meta)
   let look-of-headings = setting("headings", (:))
   let look-of-tables = setting("table", (:))
-  let notice = shown("notice", if notice == auto { labels.rights } else { notice })
+  let notice = as-text(shown("notice", if notice == auto { labels.rights } else { notice }))
   let title = shown("title", none)
   let authors = as-list(shown("author", none))
-  let revisions = as-list(setting("revisions", none))
-  let recipients = as-list(setting("recipients", none))
+  let date = as-text(shown("date", none))
+  let reference = as-text(shown("reference", none))
+  let revisions = as-list(shown("revisions", none))
+  let recipients = as-list(shown("recipients", none))
   let with-sidebar = not is-false(setting("sidebar", true))
   let cover = setting("cover", (:))
   let last-page = setting("last-page", false)
@@ -125,7 +127,7 @@
       recipients-table(setting("recipients-table", (:)), color, labels, recipients)
     },
     revisions: if revisions.len() > 0 {
-      revisions-table(setting("revisions-table", (:)), color, labels, setting("reference", none), revisions)
+      revisions-table(setting("revisions-table", (:)), color, labels, reference, revisions)
     },
     title: title,
     author: authors.join([, ]),
@@ -312,8 +314,8 @@
         }
         set text(weight: "bold")
         for author in authors { block(author) }
-        if shown("date", none) != none { block(meta.date) }
-        if shown("reference", none) != none { block[#labels.reference#if meta.at("lang", default: "en").starts-with("fr") [ ]: #meta.reference] }
+        if date != none { block(date) }
+        if reference != none { block[#labels.reference#if meta.at("lang", default: "en").starts-with("fr") [ ]: #reference] }
         if recipients.len() > 0 and setting("recipients-table", (:)) != false {
           v(1cm)
           block(text(size: 13pt, fill: color, labels.recipients))
@@ -362,7 +364,7 @@
   if revisions.len() > 0 and setting("revisions-table", (:)) != false {
     pagebreak(weak: true)
     block(below: 1em, text(size: 13pt, weight: "bold", fill: color, labels.revisions))
-    align(center, revisions-table(setting("revisions-table", (:)), color, labels, setting("reference", none), revisions))
+    align(center, revisions-table(setting("revisions-table", (:)), color, labels, reference, revisions))
   }
 
   if last-page != false {
