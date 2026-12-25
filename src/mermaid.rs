@@ -572,6 +572,10 @@ fn chosen_theme(source: &str) -> Option<&str> {
         let is_key = before.is_empty() || before.contains('{') || before.starts_with(['"', '\'']);
         let after = source[at + word.len()..].trim_start_matches(['"', '\'']);
         let value = after.trim_start().strip_prefix(':').filter(|_| is_key)?;
+        // Past the first word of the diagram, only a directive has settings.
+        if !before.starts_with("%%{") && !kind(&source[..line]).is_empty() {
+            return None;
+        }
         let value = value.trim_start_matches([' ', '"', '\'']);
         let end = value.find(|c: char| !c.is_ascii_alphanumeric());
         Some(&value[..end.unwrap_or(value.len())])
@@ -710,7 +714,11 @@ fn finish(svg: &str, fonts: &str) -> Result<(String, f64, f64), String> {
     const UNREADABLE: &str = "the drawing cannot be read";
 
     // Typst source uses this character for the lines.
-    let svg = svg.replace('\0', "");
+    let mut svg = svg.replace('\0', "");
+    // Some texts with a `<` are escaped twice, and would show `&lt;`.
+    for sign in ["lt;", "gt;", "amp;"] {
+        svg = svg.replace(&format!("&amp;{sign}"), &format!("&{sign}"));
+    }
     let xml = roxmltree::Document::parse(&svg).map_err(|_| UNREADABLE)?;
     let mut edits: Edits = Vec::new();
     for node in xml.descendants().filter(|n| n.is_element()) {
