@@ -215,6 +215,38 @@ fn no_file_is_lost() {
     assert!(text.contains("x.md: valid") && text.contains("x.markdown: valid"));
 }
 
+#[cfg(unix)]
+#[test]
+fn a_link_does_not_choose_the_file_to_replace() {
+    use std::os::unix::fs::symlink;
+    let folder = Folder::new(&[("docs/a.md", "# A\n"), ("mine", "mine"), ("docs/in/b", "")]);
+    let pdf = folder.path("docs/a.pdf");
+    for target in ["../mine", "../new"] {
+        symlink(target, &pdf).unwrap();
+        for args in [
+            &["docs/a.md"][..],
+            &["docs/a.md", "-o", "docs"],
+            &["docs/a.md", "--watch"],
+        ] {
+            folder.refuses(args, "leads out of its folder");
+        }
+        assert_eq!(folder.run(&["docs/a.md", "--dry-run"]).code, Some(0));
+        fs::remove_file(&pdf).unwrap();
+    }
+    assert_eq!(fs::read_to_string(folder.path("mine")).unwrap(), "mine");
+    // The user names the link, or it stays in the folder.
+    symlink("../new", &pdf).unwrap();
+    let out = folder.run(&["docs/a.md", "-o", "docs/a.pdf"]);
+    assert_eq!(out.code, Some(0), "{}", out.err);
+    assert!(folder.is_pdf("new"));
+    fs::remove_file(&pdf).unwrap();
+    symlink("in/later.pdf", &pdf).unwrap();
+    let mut command = folder.command(&["a.md"]);
+    let out = command.current_dir(folder.path("docs")).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(folder.is_pdf("docs/in/later.pdf"));
+}
+
 #[test]
 fn a_failure_does_not_stop_the_other_files() {
     let folder = Folder::new(&[

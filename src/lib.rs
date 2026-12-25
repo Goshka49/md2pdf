@@ -31,6 +31,7 @@ mod watch;
 
 pub use document::{assemble, Document, Input, CONFIG_FILE, DEFAULT_STYLE};
 
+use access::{Access, Refusal};
 use compile::Compiler;
 use template::Template;
 
@@ -282,9 +283,37 @@ fn plan(args: &Args) -> Result<Vec<Job>> {
         });
     }
     if !args.dry_run {
+        check_links(args, &jobs)?;
         check_outputs(&jobs)?;
     }
     Ok(jobs)
+}
+
+/// Refuses a PDF whose place is chosen by a link, unless the user named it. The
+/// folder of a document received from someone can hold a `report.pdf` that leads
+/// to any file of the user, which would be replaced.
+fn check_links(args: &Args, jobs: &[Job]) -> Result<()> {
+    for job in jobs {
+        let Output::File(output) = &job.output else {
+            continue;
+        };
+        if args.output.as_ref() == Some(output) || !output.is_symlink() {
+            continue;
+        }
+        let folder = match output.parent() {
+            Some(folder) if !folder.as_os_str().is_empty() => folder,
+            _ => Path::new("."),
+        };
+        let place = folder.join(output.file_name().unwrap_or_default());
+        if Access::new(folder).resolve(&place) == Err(Refusal::Outside) {
+            bail!(
+                "{} is a link that leads out of its folder: to write there, give the \
+                 file with --output",
+                shown(output)
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Refuses to lose an input or a PDF.
