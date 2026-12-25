@@ -872,3 +872,13 @@ fn a_nul_character_never_hides_nor_runs_the_text() {
         assert!(out.text.contains("//"), "{}", out.source);
     }
 }
+
+#[test]
+fn a_citation_can_follow_a_style() {
+    let dir = folder();
+    let source = "@book{k, title = {T}, author = {Au, B}, year = 2000}";
+    fs::write(dir.path().join("r.bib"), source).unwrap();
+    let md = "---\nbibliography: r.bib\n---\n**a**[see @k] *b*[see @k]";
+    let out = try_render(dir.path(), md).unwrap_or_else(|e| panic!("{e}"));
+    assert!(out.text.contains("asee"), "{}", out.text);
+}

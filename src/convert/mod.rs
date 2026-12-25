@@ -980,9 +980,12 @@ impl<'a, 'e> TypstWriter<'a, 'e> {
         let after = match it.peek() {
             Some(Event::Text(t)) => t.starts_with(char::is_alphanumeric),
             // These can show nothing, or plain text that follows directly.
-            Some(Event::FootnoteReference(_) | Event::Anchor(_) | Event::Start(Tag::Link(_))) => {
-                true
-            }
+            Some(
+                Event::FootnoteReference(_)
+                | Event::Anchor(_)
+                | Event::Cite(_)
+                | Event::Start(Tag::Link(_)),
+            ) => true,
             Some(Event::End) => self.in_link,
             _ => false,
         };
