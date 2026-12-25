@@ -177,6 +177,24 @@ fn many_groups_inside_each_other_do_not_crash() {
     }
 }
 
+#[test]
+fn numbers_without_limits_do_not_crash() {
+    let dir = tempfile::tempdir().unwrap();
+    let many = "9".repeat(400);
+    for settings in [
+        format!("page: {{ margins: {many}pt }}"),
+        format!("page: {{ margins: {{ left: -{many}pt }} }}"),
+        format!("page: {{ margins: {many}% }}"),
+        format!("cover: {{ margins: {many}cm }}"),
+        format!(
+            "revisions: [{{ version: 1 }}]\n\
+             revisions-table: {{ columns: [{{ field: version, width: {many}pt }}] }}"
+        ),
+    ] {
+        convert(dir.path(), &settings).unwrap_or_else(|e| panic!("{settings}: {e}"));
+    }
+}
+
 /// The document can show any setting: a link would let it read other files.
 #[cfg(unix)]
 #[test]
