@@ -11,8 +11,11 @@ use anyhow::{bail, Context, Result};
 
 /// Prefix of these files in the virtual tree.
 const PREFIX: &str = "/@disk/";
-/// Stands for a `\` in a file name, which is allowed outside Windows.
-const BACKSLASH: &str = "\u{f05c}";
+/// Starts what stands for a `\` in a file name, which is allowed outside Windows,
+/// and for this character itself.
+const MARK: &str = "\u{f05c}";
+const BACKSLASH: &str = "\u{f05c}b";
+const MARK_ITSELF: &str = "\u{f05c}m";
 
 /// Virtual path of a file, from its canonical path.
 pub fn virtual_path(path: &Path) -> String {
@@ -26,7 +29,8 @@ pub fn real_path(path: &str) -> Option<PathBuf> {
 
 fn to_virtual(path: &str, windows: bool) -> String {
     if !windows {
-        let path = path.trim_start_matches('/').replace('\\', BACKSLASH);
+        let path = path.trim_start_matches('/');
+        let path = path.replace(MARK, MARK_ITSELF).replace('\\', BACKSLASH);
         return format!("{PREFIX}{path}");
     }
     // `canonicalize` gives `\\?\C:\…`, or `\\?\UNC\server\…` for a network path.
@@ -45,7 +49,8 @@ fn to_real(path: &str, windows: bool) -> Option<String> {
     Some(if windows {
         format!(r"\\?\{}", rest.replace('/', r"\"))
     } else {
-        format!("/{}", rest.replace(BACKSLASH, "\\"))
+        let rest = rest.replace(BACKSLASH, "\\").replace(MARK_ITSELF, MARK);
+        format!("/{rest}")
     })
 }
 
@@ -224,7 +229,12 @@ mod tests {
 
     #[test]
     fn unix_paths() {
-        for path in ["/home/me/logo.png", r"/tmp/a\b 100%.png"] {
+        for path in [
+            "/home/me/logo.png",
+            r"/tmp/a\b 100%.png",
+            // The character that stands for `\`, which a name can hold too.
+            "/tmp/\u{f05c}/a\u{f05c}b\\b\\\\m\u{f05c}m.png",
+        ] {
             assert_eq!(there_and_back(path, false).1, path);
         }
         assert_eq!(to_real("/images/logo.png", false), None);
