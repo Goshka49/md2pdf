@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::io::Cursor;
+use std::time::{Duration, Instant};
 
 use image::{DynamicImage, ImageDecoder, ImageReader};
 use roxmltree::{Document, ParsingOptions};
@@ -11,8 +12,8 @@ use typst::visualize::{ExchangeFormat, SvgImage};
 use super::metafile;
 use super::model::Table;
 use super::package::{
-    is_deeper, is_reasonable, Package, MAX_COLUMNS, MAX_DEPTH, MAX_DRAWINGS, MAX_IMAGE, MAX_IMAGES,
-    MAX_PIXELS,
+    is_deeper, is_reasonable, Package, MAX_COLUMNS, MAX_DEPTH, MAX_DRAWINGS, MAX_DRAWING_TIME,
+    MAX_DRAWN, MAX_IMAGE, MAX_IMAGES, MAX_PIXELS,
 };
 use super::xml::clean;
 
@@ -26,8 +27,10 @@ pub struct Images {
     pixels: u64,
     /// Pixels read so far.
     read: u64,
-    /// EMF and WMF images converted so far.
+    /// EMF and WMF images converted so far, bytes written for them and time taken.
     drawings: usize,
+    drawn: usize,
+    spent: Duration,
 }
 
 impl Images {
@@ -91,8 +94,17 @@ impl Images {
             }
             return None;
         }
+        let start = Instant::now();
         let svg = package.bytes(path).and_then(|data| metafile::to_svg(&data));
-        if svg.is_none() {
+        self.spent += start.elapsed();
+        self.drawn += svg.as_ref().map_or(0, Vec::len);
+        if self.spent > MAX_DRAWING_TIME || self.drawn > MAX_DRAWN {
+            self.drawings = MAX_DRAWINGS + 1;
+            self.warnings.push(
+                "the EMF and WMF images of the model are too large: the others are skipped"
+                    .to_string(),
+            );
+        } else if svg.is_none() {
             self.warnings.push(unreadable(ext));
         }
         svg
@@ -207,7 +219,44 @@ pub(super) fn duotone(
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
+
     use super::*;
+
+    const EMF: &[u8] = include_bytes!("../../tests/fixtures/metafile/logo.emf");
+
+    fn package(parts: &[(&str, &[u8])]) -> Package {
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, data) in parts {
+            zip.start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(data).unwrap();
+        }
+        Package::new(zip.finish().unwrap().into_inner()).unwrap()
+    }
+
+    #[test]
+    fn drawings_share_a_size_and_a_time() {
+        let mut package = package(&[("a.emf", EMF), ("b.emf", EMF), ("c.emf", EMF)]);
+        for used in [
+            Images {
+                drawn: MAX_DRAWN - 1,
+                ..Default::default()
+            },
+            Images {
+                spent: MAX_DRAWING_TIME,
+                ..Default::default()
+            },
+        ] {
+            let mut images = used;
+            // The one that reaches the limit is there.
+            assert!(images.add(&mut package, "a.emf").is_some());
+            assert!(images.add(&mut package, "b.emf").is_none());
+            assert!(images.add(&mut package, "c.emf").is_none());
+            assert_eq!(images.warnings.len(), 1);
+            assert!(images.warnings[0].contains("too large"));
+        }
+    }
 
     #[test]
     fn images_share_a_number_of_pixels() {

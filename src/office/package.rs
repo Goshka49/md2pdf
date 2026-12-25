@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::io::Read;
 use std::path::Path;
+use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use roxmltree::{Document, ParsingOptions};
@@ -41,6 +42,9 @@ pub(super) const MAX_IMAGE: u64 = 100_000_000;
 pub(super) const MAX_IMAGES: u64 = 1_000_000_000;
 /// EMF and WMF images converted in one file.
 pub(super) const MAX_DRAWINGS: usize = 100;
+/// Bytes written for them, and time taken. A small one can ask for a lot.
+pub(super) const MAX_DRAWN: usize = 100 << 20;
+pub(super) const MAX_DRAWING_TIME: Duration = Duration::from_secs(20);
 
 /// Zip archive of an office document.
 pub struct Package {
