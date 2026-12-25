@@ -1,6 +1,6 @@
 [package]
 name = "md2pdf"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 description = "Markdown to PDF converter with an embedded Typst engine"
 license = "MIT"
@@ -17,12 +17,18 @@ typst-kit = { version = "0.15", features = ["embedded-fonts", "scan-fonts"] }
 yaml-rust2 = { version = "0.13.2", default-features = false }
 imagesize = "0.15"
 percent-encoding = "2.3.2"
+# The sources of the citations are read, and cleaned, before Typst: the same
+# versions as Typst.
+hayagriva = "0.10"
+biblatex = "0.12"
 # Same line breaks as Typst.
 icu_segmenter = "2.2"
 whatlang = "0.18.0"
 zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
 roxmltree = "0.21"
 ttf-parser = "0.25"
+# Compressed drawings of Windows (EMZ, WMZ).
+flate2 = "1.1"
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 merman = { version = "0.13.1", features = ["parity-svg"] }
 clap_complete = { version = "4.6.12", features = ["unstable-dynamic"] }

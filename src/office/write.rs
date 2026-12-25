@@ -6,10 +6,12 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 
-use super::{
-    clean, odt::height, plain, weight, Align, Block, Fill, Heading, Image, Line, Model, Page, Par,
+use super::lists;
+use super::model::{
+    height, plain, weight, Align, Bands, Block, Fill, Heading, Image, Line, Model, Page, Par,
     ParStyle, Placed, Role, Run, Segment, Shape, Stroke, Table, TextStyle,
 };
+use super::xml::clean;
 use crate::compile::{substitute, Fonts};
 use crate::escape::{escape_string, escape_text};
 
@@ -68,6 +70,7 @@ pub fn write(mut model: Model, dir: &Path) -> Result<Vec<String>> {
         base: model.text.clone(),
         line,
         page: pages.page.clone(),
+        in_text: false,
     };
     files.clear();
     let mut notes = std::mem::take(&mut model.warnings);
@@ -82,10 +85,12 @@ pub fn write(mut model: Model, dir: &Path) -> Result<Vec<String>> {
     let mut parts = Parts {
         background: add(
             "background.typ",
-            writer.background(&[&pages.header, &pages.footer]),
+            writer.by_page(&pages, |(header, footer)| {
+                writer.fixed(&[header, footer], &pages.page)
+            }),
         ),
-        header: add("header.typ", writer.band(&pages.header, true)),
-        footer: add("footer.typ", writer.band(&pages.footer, false)),
+        header: add("header.typ", writer.band(&pages, true)),
+        footer: add("footer.typ", writer.band(&pages, false)),
         ..Default::default()
     };
     if let Some(sheet) = &pages.cover {
@@ -206,8 +211,10 @@ struct Sheet {
 
 struct Pages {
     page: Page,
-    header: Vec<Block>,
-    footer: Vec<Block>,
+    bands: Bands,
+    /// Those of the first page and of the even pages, when they differ.
+    first: Option<Bands>,
+    even: Option<Bands>,
     cover: Option<Sheet>,
     last: Option<Sheet>,
     contents: bool,
@@ -222,7 +229,9 @@ impl Pages {
     fn weight(&self) -> usize {
         let sheets = [&self.cover, &self.last].into_iter().flatten();
         let sheets = sheets.flat_map(|s| [&s.header, &s.footer, &s.blocks]);
-        let parts = [&self.header, &self.footer].into_iter().chain(sheets);
+        let bands = [Some(&self.bands), self.first.as_ref(), self.even.as_ref()];
+        let bands = bands.into_iter().flatten().flat_map(|(h, f)| [h, f]);
+        let parts = bands.chain(sheets);
         parts.map(|blocks| weight(blocks)).sum()
     }
 }
@@ -238,7 +247,10 @@ fn split(model: &mut Model) -> Pages {
         let page = section.page.clone();
         pin(&mut section.header, &page, true);
         pin(&mut section.footer, &page, false);
-        if let Some((header, footer)) = &mut section.first {
+        for (header, footer) in [&mut section.first, &mut section.even]
+            .into_iter()
+            .flatten()
+        {
             pin(header, &page, true);
             pin(footer, &page, false);
         }
@@ -374,22 +386,36 @@ fn split(model: &mut Model) -> Pages {
             footer: 36.0,
         };
     }
+    // The first page of the documents is only like the one of the model when
+    // this one is not the cover.
+    let bands = (section.header, section.footer);
+    let mut first = section.first.filter(|f| cover.is_none() && *f != bands);
+    let mut even = section.even.filter(|e| *e != bands);
     // A tall header or footer pushes the text.
-    page.margins[0] = page.margins[0].max(page.header + height(&section.header));
-    page.margins[2] = page.margins[2].max(page.footer + height(&section.footer));
-    if cover.is_none() && section.first.is_some() {
+    let push = |margins: &mut [f64; 4], (header, footer): &Bands| {
+        margins[0] = margins[0].max(page.header + height(header));
+        margins[2] = margins[2].max(page.footer + height(footer));
+    };
+    let mut margins = page.margins;
+    push(&mut margins, &bands);
+    even.iter().for_each(|e| push(&mut margins, e));
+    let usual = margins;
+    first.iter().for_each(|f| push(&mut margins, f));
+    if margins != usual {
         notes.push(
-            "the model has another header on its first page: only the one of the next pages is kept"
+            "the first page of the model has a taller header or footer: all the pages leave room \
+             for it, see page.margins in template.yaml"
                 .to_string(),
         );
     }
+    page.margins = margins;
 
     let mut titles: Vec<String> = model.title.iter().cloned().collect();
     let mut subtitle = None;
     if let Some(sheet) = &mut cover {
         subtitle = fill_fields(sheet, model, &mut titles, &mut notes);
     }
-    let mut header = section.header;
+    let mut bands = bands;
     if let (None, Some(body)) = (&cover, parts.first()) {
         // Letters often hold their logo in a frame of the first page.
         let in_margin = |p: &&Placed| {
@@ -403,7 +429,16 @@ fn split(model: &mut Model) -> Pages {
             Block::Placed(p) => Some(p),
             _ => None,
         });
-        header.extend(frames.filter(in_margin).cloned().map(Block::Placed));
+        let frames = frames.filter(in_margin).cloned().map(Block::Placed);
+        match (&mut first, &mut even) {
+            (Some((header, _)), _) => header.extend(frames),
+            (None, Some((header, _))) => {
+                let frames: Vec<Block> = frames.collect();
+                header.extend(frames.iter().cloned());
+                bands.0.extend(frames);
+            }
+            _ => bands.0.extend(frames),
+        }
     }
     if subtitle.is_none() {
         let value = model.values.iter().find(|(name, _)| name == "subtitle");
@@ -411,8 +446,9 @@ fn split(model: &mut Model) -> Pages {
     }
     let mut pages = Pages {
         page,
-        header,
-        footer: section.footer,
+        bands,
+        first,
+        even,
         cover,
         last,
         contents,
@@ -420,7 +456,12 @@ fn split(model: &mut Model) -> Pages {
         subtitle,
         notes,
     };
-    for blocks in [&mut pages.header, &mut pages.footer] {
+    let bands = [
+        Some(&mut pages.bands),
+        pages.first.as_mut(),
+        pages.even.as_mut(),
+    ];
+    for blocks in bands.into_iter().flatten().flat_map(|(h, f)| [h, f]) {
         each_par(blocks, &mut |par| {
             if titles.contains(&par_text(par)) {
                 set_field(par, "title");
@@ -671,7 +712,7 @@ fn fill_fields(
     subtitle
 }
 
-fn pt(value: f64) -> String {
+pub(super) fn pt(value: f64) -> String {
     // Longer than any page: a damaged value.
     let value = if value.is_nan() {
         0.0
@@ -794,6 +835,9 @@ struct Writer {
     line: (f64, f64),
     /// Page of the body.
     page: Page,
+    /// In the text, where a reader of the PDF finds each image. Headers, footers
+    /// and backgrounds are only decoration.
+    in_text: bool,
 }
 
 impl Writer {
@@ -814,11 +858,35 @@ impl Writer {
         )
     }
 
-    /// Elements at a fixed place on the page.
-    fn background(&self, parts: &[&[Block]]) -> Option<String> {
-        self.fixed(parts, &self.page)
+    /// File whose content depends on the page when the first one or the even
+    /// ones have their own header and footer.
+    fn by_page(&self, pages: &Pages, content: impl Fn(&Bands) -> Option<String>) -> Option<String> {
+        let usual = content(&pages.bands);
+        let first = pages.first.as_ref().map(&content);
+        let even = pages.even.as_ref().map(&content);
+        let first = first.filter(|own| *own != usual);
+        let even = even.filter(|own| *own != usual);
+        let all = [Some(&usual), first.as_ref(), even.as_ref()];
+        if all.into_iter().flatten().all(Option::is_none) {
+            return None;
+        }
+        let block = |body: Option<String>| format!("[\n{}]", indent(&body.unwrap_or_default(), 2));
+        let mut out = String::new();
+        if let Some(body) = first {
+            let _ = write!(out, "if here().page() == 1 {} else ", block(body));
+        }
+        if let Some(body) = even {
+            // `page` is the function of the file.
+            let test = "calc.even(counter(std.page).get().first())";
+            let _ = write!(out, "if {test} {} else ", block(body));
+        }
+        if out.is_empty() {
+            return usual.map(|body| self.file(&body));
+        }
+        Some(self.file(&format!("#context {out}{}\n", block(usual))))
     }
 
+    /// Elements at a fixed place on the page.
     fn fixed(&self, parts: &[&[Block]], page: &Page) -> Option<String> {
         let mut out = String::new();
         for part in parts {
@@ -834,11 +902,12 @@ impl Writer {
                 out.push_str(&self.on_page(placed, page));
             }
         }
-        (!out.is_empty()).then(|| self.file(&out))
+        (!out.is_empty()).then_some(out)
     }
 
     fn sheet_background(&self, sheet: &Sheet) -> Option<String> {
-        self.fixed(&[&sheet.header, &sheet.footer, &sheet.blocks], &sheet.page)
+        let parts: [&[Block]; 3] = [&sheet.header, &sheet.footer, &sheet.blocks];
+        self.fixed(&parts, &sheet.page).map(|body| self.file(&body))
     }
 
     /// Element drawn from the nearest edges, so that it also suits landscape
@@ -899,10 +968,10 @@ impl Writer {
             )
         };
         let shape = match &placed.shape {
-            Shape::Image(i) if text.is_empty() => image(i, width, height),
+            Shape::Image(i) if text.is_empty() => self.image(i, width, height),
             Shape::Image(i) => format!(
                 "block({size}, {{ place({}); block({size}, {inset}{text}) }})",
-                image(i, width, height)
+                self.image(i, width, height)
             ),
             Shape::Rect => format!("rect({size}, {paint}, {inset}{text})"),
             Shape::Round(radius) => {
@@ -944,28 +1013,39 @@ impl Writer {
     }
 
     /// Header or footer, in the whole margin.
-    fn band(&self, blocks: &[Block], header: bool) -> Option<String> {
-        let flow: Vec<Block> = blocks
-            .iter()
-            .filter(|b| !matches!(b, Block::Placed(_)))
-            .cloned()
-            .collect();
-        if is_blank(&flow) {
-            return None;
-        }
-        let side = if header {
-            format!("top: {}", pt(self.page.header))
-        } else {
-            format!("bottom: {}", pt(self.page.footer))
-        };
-        Some(self.file(&format!(
-            "#pad({side})[\n{}]\n",
-            indent(&self.blocks(&flow), 2)
-        )))
+    fn band(&self, pages: &Pages, header: bool) -> Option<String> {
+        self.by_page(pages, |(top, bottom)| {
+            let blocks = if header { top } else { bottom };
+            let flow: Vec<Block> = blocks
+                .iter()
+                .filter(|b| !matches!(b, Block::Placed(_)))
+                .cloned()
+                .collect();
+            if is_blank(&flow) {
+                return None;
+            }
+            let side = if header {
+                format!("top: {}", pt(self.page.header))
+            } else {
+                format!("bottom: {}", pt(self.page.footer))
+            };
+            let body = indent(&self.blocks(&flow), 2);
+            Some(format!("#pad({side})[\n{body}]\n"))
+        })
     }
 
     /// Cover or last page. The content never flows onto a second page.
     fn sheet(&self, sheet: &Sheet) -> String {
+        let writer = Writer {
+            base: self.base.clone(),
+            page: self.page.clone(),
+            in_text: true,
+            ..*self
+        };
+        writer.sheet_text(sheet)
+    }
+
+    fn sheet_text(&self, sheet: &Sheet) -> String {
         let page = &sheet.page;
         let mut out = String::new();
         for (blocks, header) in [(&sheet.header, true), (&sheet.footer, false)] {
@@ -1185,7 +1265,7 @@ impl Writer {
                 Run::Image(img) => {
                     out.push_str(&format!(
                         "#box({})",
-                        image(img, &pt(img.width), &pt(img.height))
+                        self.image(img, &pt(img.width), &pt(img.height))
                     ));
                     i += 1;
                     continue;
@@ -1212,6 +1292,18 @@ impl Writer {
             append(&mut out, &piece);
         }
         out
+    }
+
+    /// In the text, an image needs a description, or to be told apart as a
+    /// decoration, for the PDF to be accessible.
+    fn image(&self, i: &Image, width: &str, height: &str) -> String {
+        match &i.alt {
+            Some(alt) if self.in_text => image(i, width, height, Some(alt)),
+            None if self.in_text => {
+                format!("pdf.artifact({})", image(i, width, height, None))
+            }
+            _ => image(i, width, height, None),
+        }
     }
 
     fn table(&self, table: &Table, out: &mut String) {
@@ -1275,20 +1367,37 @@ impl Writer {
     }
 }
 
-fn image(i: &Image, width: &str, height: &str) -> String {
+fn image(i: &Image, width: &str, height: &str, alt: Option<&str>) -> String {
     let [l, t, r, b] = i.crop;
+    let alt = alt.map_or(String::new(), |alt| {
+        format!(", alt: \"{}\"", escape_string(&clean(alt)))
+    });
     // Nothing is left of an image cropped too much: the values are wrong.
     let mut out = if i.crop == [0.0; 4] || l + r > 0.99 || t + b > 0.99 {
         format!(
-            "image(\"{}\", width: {width}, height: {height}, fit: \"stretch\")",
+            "image(\"{}\", width: {width}, height: {height}, fit: \"stretch\"{alt})",
             i.file
         )
-    } else {
+    } else if alt.is_empty() {
         format!(
             "cropped(read(\"{}\", encoding: none), {}, {}, ({l:.4}, {t:.4}, {r:.4}, {b:.4}))",
             i.file,
             pt(i.width),
             pt(i.height)
+        )
+    } else {
+        // `cropped` takes no description.
+        let (w, h) = (i.width / (1.0 - l - r), i.height / (1.0 - t - b));
+        format!(
+            "box(width: {}, height: {}, clip: true, place(dx: {}, dy: {}, \
+             image(\"{}\", width: {}, height: {}, fit: \"stretch\"{alt})))",
+            pt(i.width),
+            pt(i.height),
+            pt(-l * w),
+            pt(-t * h),
+            i.file,
+            pt(w),
+            pt(h)
         )
     };
     if i.flip != (false, false) {
@@ -1307,7 +1416,7 @@ fn indent(text: &str, by: usize) -> String {
         .collect()
 }
 
-fn quoted(text: &str) -> String {
+pub(super) fn quoted(text: &str) -> String {
     let text = clean(text);
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
@@ -1369,8 +1478,10 @@ fn logo(pages: &Pages) -> Option<String> {
         }
     }
     let limit = pages.page.width * 0.5;
-    search(&pages.header, limit)
-        .or_else(|| search(&pages.footer, limit))
+    let bands = [Some(&pages.bands), pages.first.as_ref()];
+    let mut bands = bands.into_iter().flatten();
+    bands
+        .find_map(|(header, footer)| search(header, limit).or_else(|| search(footer, limit)))
         .or_else(|| {
             let cover = pages.cover.as_ref()?;
             search(&cover.header, limit).or_else(|| search(&cover.blocks, limit))
@@ -1528,6 +1639,11 @@ fn settings(
     if let (None, Some(title)) = (&pages.cover, &model.title_style) {
         let look = heading_look(title, model, pitch * size);
         let _ = writeln!(out, "title-style: {{ {look} }}");
+    }
+
+    let lists = lists::setting([&model.lists[0], &model.lists[1]], &model.text);
+    if let Some(lines) = lists.filter(|lines| !lines.is_empty()) {
+        let _ = write!(out, "\n# Lists: docs/lists.md\nlists:\n{lines}");
     }
 
     let table = &model.table;

@@ -3,11 +3,17 @@
 use crate::access::Access;
 use crate::convert::{self, convert, convert_chapters, Chapter, ConvertOptions, ConvertResult};
 use crate::escape::{escape_string, escape_text};
+use crate::layout::BlockLayout;
 use crate::meta::{self, Metadata, Value};
 use crate::pages::{self, Origin, Place};
 use crate::settings::{self, Source};
+use crate::source::Use;
+use crate::standards::Standards;
 use crate::template::{self, Template};
-use crate::{choices, compile, layout, math, mermaid, refs, remote, shown, storage, Args};
+use crate::{
+    attachments, bibliography, choices, compile, layout, lists, math, mermaid, refs, remote, shown,
+    storage, Args,
+};
 
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
@@ -84,17 +90,19 @@ const PRELUDE: &str = r#"#set smartquote(enabled: false)
 /// `head` holds the Typst code that comes before the template: the properties
 /// of the PDF, and what the converted Markdown calls. `style` replaces the
 /// default style. With another template, which brings its
-/// own layout, it is applied afterwards to adjust it.
+/// own layout, it is applied afterwards to adjust it. `rules` come between the
+/// template and `style`.
 pub fn assemble(
     template: &Template,
     style: Option<&str>,
     lang: &str,
     head: &str,
     meta: &str,
+    rules: &str,
     body: &str,
 ) -> String {
     let apply = format!(
-        "#import \"{}\": template\n#show: template.with({meta})",
+        "#import \"{}\": template\n#show: template.with({meta})\n{rules}",
         template.entry()
     );
     let layout = if template.is_default() {
@@ -241,6 +249,9 @@ pub struct Document {
     /// Files that the document can read.
     pub access: Access,
     pub template: Template,
+    pub standards: Standards,
+    /// Files that the PDF will hold.
+    pub attached: Vec<String>,
     /// Settings file of a parent folder, if one is used.
     pub config: Option<PathBuf>,
     pub warnings: Vec<String>,
@@ -589,6 +600,7 @@ pub fn build(args: &Args, inputs: &[Input]) -> Result<Document> {
         math: math::is_enabled(&meta),
         mermaid: mermaid::Options::read(&meta),
         remote,
+        bibliography: bibliography::Options::read(&meta, &access, &mut meta_warnings)?,
         prefix: String::new(),
     };
     let mut chapters = vec![Chapter {
@@ -618,7 +630,11 @@ pub fn build(args: &Args, inputs: &[Input]) -> Result<Document> {
         meta.set("title", Value::Text(title.clone()));
     }
     let title = opening.heading.as_deref();
+    let standards = Standards::read(&args.pdf_standard, &meta, title, &mut meta_warnings)?;
+    let attached = attachments::list(&meta);
     let head = properties(&meta, title)
+        + &attachments::head(&meta)
+        + &bibliography::head(&meta)
         + &elements(&meta)
         + &math::head(&meta)
         + &mermaid::head(&meta)
@@ -639,37 +655,67 @@ pub fn build(args: &Args, inputs: &[Input]) -> Result<Document> {
         &page_access,
         &mut meta_warnings,
     )?;
+    let rules = lists::rules(&meta);
     // Lists that the template shows.
     let lists = refs::lists(&meta);
     let new_page = breaks_pages(&meta);
     let meta = meta_to_typst(&meta, &texts, &mut meta_warnings);
-    let build = |body: &str| assemble(&template, style.as_deref(), &lang, &head, &meta, body);
+    let build = |body: &str| {
+        assemble(
+            &template,
+            style.as_deref(),
+            &lang,
+            &head,
+            &meta,
+            &rules,
+            body,
+        )
+    };
 
-    let count: usize = results.iter().map(|result| result.probes.len()).sum();
-    let mut probes: Vec<String> = Vec::new();
-    probes.extend(results.iter().flat_map(|result| result.probes.clone()));
+    let mut probes: Vec<String> = results.iter().flat_map(|r| r.probes.clone()).collect();
+    let count = probes.len();
     probes.extend(
         lists
             .iter()
             .map(|(_, list)| format!("missing-probe(md2pdf-is-empty(\"{}\"))", list.name())),
     );
-    if !probes.is_empty() {
-        let body = Body::new(&results, inputs, new_page).text;
-        let probed = format!("{body}{}", layout::probe_markup(&probes));
-        // A failure is left to the final compilation, which knows its line.
-        if let Ok(doc) = compile::compile_doc(&build(&probed), &access, &template) {
-            let layouts = layout::read(&doc);
-            let blocks = layouts.len().min(count);
-            let (blocks, empty) = layouts.split_at(blocks);
-            for ((key, list), _) in lists.iter().zip(empty).filter(|(_, e)| e.missing) {
-                let what = list.name();
-                meta_warnings.push(format!(
-                    "figures.{key}: the document has no {what} with a caption, the list is not \
-                     shown"
-                ));
-            }
-            results = convert_chapters(&chapters, blocks);
+    let mut layouts = vec![BlockLayout::default(); probes.len()];
+    // A failure is left to the final compilation, which knows its line.
+    let mut measure = |which: &[usize], before: &str, goal| {
+        let asked = which.iter().map(|&i| probes[i].as_str());
+        let source = build(&format!("{before}{}", layout::probe_markup(asked)));
+        let doc = compile::compile_step(&source, goal, &access, &template);
+        let found = doc.map(|doc| layout::read(&doc)).unwrap_or_default();
+        for (&i, found) in which.iter().zip(found) {
+            layouts[i] = found;
         }
+        convert_chapters(&chapters, &layouts[..count])
+    };
+    // The blocks first, without the document: this is faster, and the document is
+    // then laid out in its final form. The Typst code of the user could make them
+    // depend on the document.
+    let has_code = style.is_some() || template.has_code();
+    let (alone, linked): (Vec<usize>, Vec<usize>) =
+        (0..probes.len()).partition(|&i| !has_code && layout::is_alone(&probes[i]));
+    if !alone.is_empty() {
+        results = measure(&alone, "", Use::Blocks);
+        if !args.watch {
+            compile::free_memory();
+        }
+    }
+    if !linked.is_empty() {
+        let body = Body::new(&results, inputs, new_page).text;
+        results = measure(&linked, &body, Use::Probes);
+    }
+    for ((key, list), _) in lists
+        .iter()
+        .zip(&layouts[count..])
+        .filter(|(_, e)| e.missing)
+    {
+        let what = list.name();
+        meta_warnings.push(format!(
+            "figures.{key}: the document has no {what} with a caption, the list is not shown"
+        ));
     }
     let body = Body::new(&results, inputs, new_page);
     let mut warnings = chapter_warnings(results, inputs);
@@ -689,6 +735,8 @@ pub fn build(args: &Args, inputs: &[Input]) -> Result<Document> {
         chapters: places,
         access,
         template,
+        standards,
+        attached,
         config: (config_dir != base_dir).then(|| config_dir.join(CONFIG_FILE)),
         warnings,
     })
@@ -758,10 +806,18 @@ mod tests {
 
     #[test]
     fn style_replaces_the_default_one_but_follows_a_template() {
-        let default = assemble(&Template::default(), Some("STYLE"), "en", "", "(:)", "BODY");
+        let default = assemble(
+            &Template::default(),
+            Some("STYLE"),
+            "en",
+            "",
+            "(:)",
+            "",
+            "BODY",
+        );
         assert!(default.find("STYLE") < default.find("#import"));
         let report = Template::find("report", Path::new("."), None).unwrap();
-        let layered = assemble(&report, Some("STYLE"), "en", "", "(:)", "BODY");
+        let layered = assemble(&report, Some("STYLE"), "en", "", "(:)", "", "BODY");
         assert!(layered.find("#import") < layered.find("STYLE"));
         assert!(layered.ends_with("BODY\n"));
     }
@@ -791,7 +847,7 @@ mod tests {
 
     #[test]
     fn language_and_region_reach_typst() {
-        let source = assemble(&Template::default(), None, "pt-BR", "", "(:)", "");
+        let source = assemble(&Template::default(), None, "pt-BR", "", "(:)", "", "");
         assert!(source.contains("lang: \"pt\", region: \"BR\""));
     }
 }

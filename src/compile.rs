@@ -16,11 +16,13 @@ use typst::utils::LazyHash;
 use typst::{compile, Library, LibraryExt, World, WorldExt};
 use typst_kit::fonts::{embedded, scan, system, FontSource, FontStore};
 use typst_layout::PagedDocument;
-use typst_pdf::{pdf, PdfOptions};
+use typst_pdf::pdf;
 
 use crate::access::{Access, Refusal};
 use crate::disk;
 use crate::document::Document;
+use crate::source::{self, Use};
+use crate::standards::{self, Standards};
 use crate::template::{embedded_fonts, Template};
 use crate::{remote, watch};
 
@@ -37,9 +39,15 @@ fn shared_fonts() -> &'static FontStore {
             }
         }
         fonts.extend(embedded());
-        fonts.extend(system());
+        fonts.extend(system().filter(|(_, info)| !is_last_resort(info)));
         fonts
     })
+}
+
+/// Font of macOS that has an empty box for every character. Typst would choose it
+/// for a sign that another font can really show.
+fn is_last_resort(info: &FontInfo) -> bool {
+    info.family.trim_start_matches('.') == "LastResort"
 }
 
 /// Font of `shared_fonts`, by its index.
@@ -63,7 +71,7 @@ struct MdWorld {
 }
 
 impl MdWorld {
-    fn new(source: String, access: &Access, template: &Template) -> Self {
+    fn new(source: Source, access: &Access, template: &Template) -> Self {
         let mut fonts = FontStore::new();
         // Template fonts come before system fonts.
         if let Some(dir) = template.font_dir() {
@@ -73,7 +81,7 @@ impl MdWorld {
             (0..).map_while(|i| Some((SharedFont(i), shared_fonts().book().info(i)?.clone())));
         fonts.extend(shared);
         Self {
-            source: Source::new(Self::main_id(), source),
+            source,
             access: access.clone(),
             template: template.clone(),
             fonts,
@@ -221,7 +229,7 @@ impl Fonts {
                 fonts.push((font, info));
             }
         }
-        fonts.extend(system());
+        fonts.extend(system().filter(|(_, info)| !is_last_resort(info)));
         Fonts(fonts)
     }
 
@@ -247,6 +255,7 @@ impl Fonts {
 /// Compiles a document. Messages give the lines of its Markdown.
 pub struct Compiler {
     world: MdWorld,
+    standards: Standards,
     /// Name of the document in the messages.
     name: String,
     /// See `Document::lines`.
@@ -257,9 +266,10 @@ pub struct Compiler {
 
 impl Compiler {
     pub fn new(document: &Document, name: &str) -> Self {
-        let source = document.source.clone();
+        let source = source::open(MdWorld::main_id(), &document.source, Use::Final);
         Self {
             world: MdWorld::new(source, &document.access, &document.template),
+            standards: document.standards.clone(),
             name: name.to_string(),
             lines: document.lines.clone(),
             chapters: document.chapters.clone(),
@@ -292,7 +302,7 @@ impl Compiler {
 
     /// PDF of a document given by `compile`.
     pub fn pdf(&self, doc: &PagedDocument) -> Result<Vec<u8>> {
-        pdf(doc, &PdfOptions::default())
+        pdf(doc, &self.standards.options())
             .map_err(|diags| anyhow!("PDF generation failed:\n{}", self.join(&diags)))
     }
 
@@ -323,7 +333,10 @@ impl Compiler {
             None => &self.name,
         };
         let line = line.map(|(line, _)| line);
-        let message = &diag.message;
+        let (message, hints) = standards::reword(&diag.message).unwrap_or_else(|| {
+            let hints = diag.hints.iter().map(|hint| hint.v.to_string());
+            (diag.message.to_string(), hints.collect())
+        });
         let mut text = match (line, file, own) {
             (Some(line), Some(file), _) => format!("{name}:{line}: {message} (in {file})"),
             (Some(line), None, _) => format!("{name}:{line}: {message}"),
@@ -335,10 +348,10 @@ impl Compiler {
             }
             _ => format!("{name}: {message}"),
         };
-        for hint in &diag.hints {
+        for hint in &hints {
             // Option of the `typst` program, which does not exist here.
-            if !hint.v.contains("--root") {
-                text.push_str(&format!("\n  hint: {}", hint.v));
+            if !hint.contains("--root") {
+                text.push_str(&format!("\n  hint: {hint}"));
             }
         }
         text
@@ -387,12 +400,29 @@ fn excerpt(text: &str, range: Range<usize>) -> String {
     short
 }
 
-/// Number of times that `clear_cache` was called.
+/// Number of times that results were forgotten.
 static CLEARED: AtomicUsize = AtomicUsize::new(0);
 
 /// Forgets the results that Typst keeps in memory for the next compilation.
 pub fn clear_cache() {
+    source::forget();
+    evict(0);
+}
+
+/// Frees the memory in the middle of a conversion: the files have not changed.
+pub fn free_memory() {
+    source::forget();
     typst::comemo::evict(0);
+}
+
+/// Forgets the results that the last conversion did not use. The others make the
+/// next conversion of the same document faster, and do not add up.
+pub fn trim_cache() {
+    evict(1);
+}
+
+fn evict(max_age: usize) {
+    typst::comemo::evict(max_age);
     CLEARED.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -404,8 +434,26 @@ pub fn generation() -> usize {
 
 /// Compiles Typst source to a paged document, without its warnings.
 pub fn compile_doc(source: &str, access: &Access, template: &Template) -> Result<PagedDocument> {
+    let source = Source::new(MdWorld::main_id(), source.to_string());
+    lay_out(source, access, template)
+}
+
+/// The same for the source of a step of the conversion. What the next step has in
+/// common with it is not laid out again.
+pub fn compile_step(
+    source: &str,
+    goal: Use,
+    access: &Access,
+    template: &Template,
+) -> Result<PagedDocument> {
+    let source = source::open(MdWorld::main_id(), source, goal);
+    lay_out(source, access, template)
+}
+
+fn lay_out(source: Source, access: &Access, template: &Template) -> Result<PagedDocument> {
     let compiler = Compiler {
-        world: MdWorld::new(source.to_string(), access, template),
+        world: MdWorld::new(source, access, template),
+        standards: Standards::default(),
         name: "input.typ".to_string(),
         lines: Vec::new(),
         chapters: Vec::new(),
@@ -421,7 +469,12 @@ mod tests {
     fn compiler(dir: &Path, source: &str, lines: &[(&str, usize)]) -> Compiler {
         let offset = |start: &str| source.find(start).unwrap();
         Compiler {
-            world: MdWorld::new(source.to_string(), &Access::new(dir), &Template::default()),
+            world: MdWorld::new(
+                Source::new(MdWorld::main_id(), source.to_string()),
+                &Access::new(dir),
+                &Template::default(),
+            ),
+            standards: Standards::default(),
             name: "report.md".to_string(),
             lines: lines.iter().map(|(s, l)| (offset(s), *l)).collect(),
             chapters: Vec::new(),

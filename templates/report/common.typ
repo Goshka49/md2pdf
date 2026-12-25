@@ -142,6 +142,21 @@
   page-body
 }
 
+// Content whose headings are ordinary text, drawn by `show-heading(level, body)`.
+// A show rule is not enough: screen readers would still announce headings, with
+// their `$name$` fields as they are written.
+#let without-headings(show-heading, it) = {
+  if type(it) != content { return it }
+  let again = without-headings.with(show-heading)
+  if it.func() == heading {
+    let shown = show-heading(it.at("level", default: it.at("depth", default: 1)), it.body)
+    // A link can lead there.
+    if it.has("label") { [#shown#it.label] } else { shown }
+  } else if it.func() == align { align(it.alignment, again(it.body)) } else if it.has("children") and it.func() == [a *b*].func() {
+    it.children.map(again).join()
+  } else { it }
+}
+
 // Page background: an image or PDF, or a function that draws it.
 #let full-page(source, meta, value) = if type(source) == function {
   block(width: 100%, height: 100%, with-fields(value, source(meta)))

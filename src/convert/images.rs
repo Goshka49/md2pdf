@@ -30,6 +30,11 @@ impl<'e> TypstWriter<'_, 'e> {
                 }
             };
             let caption = std::mem::take(&mut image.caption);
+            if image.alt.trim().is_empty() {
+                // Without any text, the image is a decoration: its caption tells
+                // that it is not one.
+                image.alt.clone_from(&caption);
+            }
             if wide && self.landscape_open {
                 let size = "width: 100%, height: 100%, fit: \"contain\"";
                 let markup = image_call(&source, &image, size);
@@ -39,7 +44,7 @@ impl<'e> TypstWriter<'_, 'e> {
                     // The flexible block cannot live inside a figure: the
                     // figure only holds the caption.
                     self.out.push_str(&format!(
-                        "\n#figure([], kind: image, caption: [{}])",
+                        "\n#figure({NOTHING}, kind: image, caption: [{}])",
                         escape_text(&caption)
                     ));
                 }
@@ -210,15 +215,26 @@ pub(super) fn needs_landscape(width: usize, height: usize) -> bool {
     width >= 1400 && width >= 2 * height
 }
 
+/// Body of a figure that only holds a caption. A figure without anything would
+/// need a text that describes it.
+pub(super) const NOTHING: &str = "pdf.artifact([])";
+
+/// Image, as Typst code. One without a text that describes it is a decoration:
+/// screen readers skip it.
 pub(super) fn image_call(source: &str, image: &Image, size: &str) -> String {
     let mut args = source.to_string();
-    if !image.alt.is_empty() {
+    let decorative = image.alt.trim().is_empty();
+    if !decorative {
         args.push_str(&format!(", alt: \"{}\"", escape_string(&image.alt)));
     }
     if !size.is_empty() {
         args.push_str(&format!(", {size}"));
     }
-    format!("image({args})")
+    if decorative {
+        format!("pdf.artifact(image({args}))")
+    } else {
+        format!("image({args})")
+    }
 }
 
 /// Size requested for an image, as arguments.

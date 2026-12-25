@@ -95,7 +95,7 @@ fn nested_and_ordered_lists() {
 fn task_lists() {
     assert_eq!(
         conv("- [x] fait\n- [ ] à faire").body,
-        "- ☑ fait\n- ☐ à faire\n"
+        "- #text(font: \"DejaVu Sans Mono\", size: 1.25em)[☑] fait\n- #text(font: \"DejaVu Sans Mono\", size: 1.25em)[☐] à faire\n"
     );
 }
 
@@ -384,7 +384,10 @@ fn absolute_image_path_is_referenced() {
 
 #[test]
 fn task_list_with_paragraphs_keeps_its_boxes() {
-    assert_eq!(conv("- [x] a\n\n- [ ] b").body, "- ☑ a\n- ☐ b\n");
+    assert_eq!(
+        conv("- [x] a\n\n- [ ] b").body,
+        "- #text(font: \"DejaVu Sans Mono\", size: 1.25em)[☑] a\n- #text(font: \"DejaVu Sans Mono\", size: 1.25em)[☐] b\n"
+    );
 }
 
 #[test]
@@ -479,7 +482,10 @@ fn html_images_carry_a_width() {
         "#align(center, image(\"i.png\", alt: \"A b\", width: 50%))\n"
     );
     let r = conv_in("un <img src='i.png' width=20 /> icône", base.path());
-    assert_eq!(r.body, "un #box(image(\"i.png\", width: 15pt)); icône\n");
+    assert_eq!(
+        r.body,
+        "un #box(pdf.artifact(image(\"i.png\", width: 15pt))); icône\n"
+    );
     assert!(r.warnings.is_empty());
 }
 

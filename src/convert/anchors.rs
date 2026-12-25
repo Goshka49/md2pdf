@@ -181,8 +181,9 @@ pub(super) fn resolve_anchors(
     let mut places: Vec<Place> = Vec::new();
     // Anchors that stand just before a heading: they lead to it.
     let mut waiting: Vec<Place> = Vec::new();
-    // Heading being read: its place, the number of open elements and its text.
-    let mut current: Option<(Place, usize, String)> = None;
+    // Heading being read: its place, the number of open elements, its text, and
+    // the one of its anchor, which has the citations as they are written.
+    let mut current: Option<(Place, usize, String, String)> = None;
     let mut seen: HashMap<String, usize> = HashMap::new();
     let mut rank = 0;
     let (mut depth, mut footnote, mut table) = (0usize, None, None);
@@ -206,7 +207,7 @@ pub(super) fn resolve_anchors(
                             let names = waiting.drain(..).flat_map(|p| p.names);
                             place.names.extend(names);
                         }
-                        current = Some((place, depth, String::new()));
+                        current = Some((place, depth, String::new(), String::new()));
                     }
                     Tag::Paragraph | Tag::Align(_) => {}
                     _ => places.append(&mut waiting),
@@ -225,8 +226,8 @@ pub(super) fn resolve_anchors(
                     table = None;
                 }
                 if current.as_ref().is_some_and(|c| c.1 == depth) {
-                    let (mut place, _, text) = current.take().expect("a heading is read");
-                    let mut names = heading_names(&text, &mut seen);
+                    let (mut place, _, text, name) = current.take().expect("a heading is read");
+                    let mut names = heading_names(&name, &mut seen);
                     names.append(&mut place.names);
                     place.names = names;
                     place.text = Some(text.split_whitespace().collect::<Vec<_>>().join(" "));
@@ -245,12 +246,16 @@ pub(super) fn resolve_anchors(
             },
             event => {
                 places.append(&mut waiting);
-                if let (
-                    Some((_, _, text)),
-                    Event::Text(t) | Event::Code(t) | Event::Math { latex: t, .. },
-                ) = (&mut current, event)
-                {
-                    text.push_str(t);
+                let Some((_, _, text, name)) = &mut current else {
+                    continue;
+                };
+                match event {
+                    Event::Text(t) | Event::Code(t) | Event::Math { latex: t, .. } => {
+                        text.push_str(t);
+                        name.push_str(t);
+                    }
+                    Event::Cite(citation) => name.push_str(&citation.source),
+                    _ => {}
                 }
             }
         }

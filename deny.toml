@@ -19,7 +19,7 @@ yanked = "warn"
 # Typst. A warning tells when an entry is no longer needed.
 ignore = [
   { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained, without known vulnerability, and Typst uses it too" },
-  { id = "RUSTSEC-2026-0194", reason = "slow on hostile XML: Typst uses this quick-xml only for a citation style (CSL) file chosen by a template" },
+  { id = "RUSTSEC-2026-0194", reason = "slow on hostile XML: Typst uses this quick-xml only for a citation style (CSL) file, which a template can choose with its own code, but not a document: `citation-style` only takes the name of a style of the program" },
   { id = "RUSTSEC-2026-0195", reason = "same crate and same use as RUSTSEC-2026-0194" },
 ]
 

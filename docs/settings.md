@@ -40,7 +40,10 @@ revisions:                 # reference and page count are filled in
 
 Other keys have their own guide: `math` ([formulas](math.md#settings)), `mermaid`
 ([diagrams](diagrams.md#look)), `figures` ([figures and tables](references.md#settings))
-and `merge` ([several files](merge.md#settings-and-titles)).
+`merge` ([several files](merge.md#settings-and-titles)), `lists` ([lists](lists.md)),
+`bibliography` and `citation-style` ([citations](bibliography.md)), `pdf-standard`
+([PDF standards](pdf-standards.md)) and `attachments` ([attached
+files](attachments.md)).
 
 All keys, including those unknown to md2pdf, are passed to the template. Values
 are kept as written: `1.10` stays `1.10`, and a date keeps your format. Full

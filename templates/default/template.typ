@@ -15,7 +15,7 @@
   let title = shown("title")
   let authors = as-list(shown("author"))
   let date = shown("date")
-  let logo = if shown("logo") != none { image(meta.logo) }
+  let logo = if shown("logo") != none { pdf.artifact(image(meta.logo)) }
   let headings = meta.at("headings", default: (:))
 
   // --- Page: the logo goes to the header, unless it is laid out otherwise ---

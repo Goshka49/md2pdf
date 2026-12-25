@@ -1705,11 +1705,14 @@ dependencies = [
 
 [[package]]
 name = "md2pdf"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
+ "biblatex",
  "clap",
  "clap_complete",
+ "flate2",
+ "hayagriva",
  "icu_segmenter",
  "image",
  "imagesize 0.15.0",

@@ -18,6 +18,7 @@ use crate::disk;
 use crate::escape::escape_string;
 use crate::meta::{Metadata, Value};
 use crate::template::outside;
+use crate::{attachments, bibliography};
 
 const PAGES: [&str; 2] = ["cover", "last-page"];
 const BANDS: [&str; 2] = ["header", "footer"];
@@ -90,6 +91,16 @@ pub fn resolve_paths(meta: &mut Metadata, place: &Place, used: &mut Access) -> R
             }
             (band, Value::Text(path)) if BANDS.contains(&band) && is_typst(path) => {
                 absolute(path, place, used).with_context(|| band.to_string())?;
+            }
+            (attachments::KEY, value) => {
+                for path in attachments::paths(value) {
+                    absolute(path, place, used).context(attachments::KEY)?;
+                }
+            }
+            (bibliography::KEY, value) => {
+                for path in bibliography::paths(value) {
+                    absolute(path, place, used).context(bibliography::KEY)?;
+                }
             }
             (page, value) if PAGES.contains(&page) => {
                 if let Value::Text(file) = value {

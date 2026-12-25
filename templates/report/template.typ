@@ -93,7 +93,9 @@
   let color = if "color" in meta { rgb(meta.color) } else { color }
   let logo = {
     let source = shown("logo", logo)
-    if type(source) == str { image(source) } else { source }
+    let source = if type(source) == str { image(source) } else { source }
+    // It repeats the name of the organization: screen readers skip it.
+    if source != none { pdf.artifact(source) }
   }
   let organization = shown("organization", organization)
   let contact = shown("contact", contact)
@@ -257,15 +259,26 @@
         set align(read-align(settings.at("align", default: "center")))
         // Headings are decorative there: not underlined, numbered or listed
         // in the table of contents.
-        show heading: it => block(above: 1.2em, below: 1em, text(
+        let drawn(level, body) = block(above: 1.2em, below: 1em, text(
           fill: color,
-          size: (36pt, 24pt, 16pt).at(it.level - 1, default: 12pt),
+          size: (36pt, 24pt, 16pt).at(level - 1, default: 12pt),
           hyphenate: false,
-          it.body,
+          body,
         ))
+        // With the look of a heading, whose size counts for the spaces.
+        let heading-look(level, body) = {
+          let look = look-of-headings + look-of-headings.at("level-" + str(level), default: (:))
+          set text(weight: "bold", size: (2.38em, 1.68em, 1.25em, 1.1em).at(level - 1, default: 1em))
+          set text(..text-options(look))
+          set align(read-align(look.align).x) if "align" in look
+          set block(sticky: true)
+          drawn(level, body)
+        }
+        // The ones inside an element, such as a table.
+        show heading: it => drawn(it.level, it.body)
         set heading(numbering: none, outlined: false, bookmarked: false)
         set text(size: 1.1em)
-        with-fields(value, page-body)
+        with-fields(value, without-headings(heading-look, page-body))
       },
     )
   }
