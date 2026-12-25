@@ -94,7 +94,9 @@ A PDF is made to be shared, and a Markdown file can come from someone else. So a
 document cannot copy the other files of your computer into the PDF: the images,
 pages and templates that it names must be in its folder or below. In the same way,
 an `md2pdf.yaml` file and a template only name files of their own folder, and Typst
-code reads nothing else. A link that leads outside does not count as inside.
+code reads nothing else. A link that leads outside does not count as inside. In the
+same way, a PDF is not written through a link that leaves its folder, unless
+`--output` names it.
 
 To use a shared folder, such as `../images`, allow it:
 
