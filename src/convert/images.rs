@@ -513,6 +513,9 @@ pub(super) fn load_image(source: &str, path: &Path, access: &Access) -> Result<(
         let image = format!("#image(\"{}\")", escape_string(source));
         compile::compile_doc(&image, access, &Template::default()).is_ok()
     };
+    if matches!(format, ImageFormat::Raster(_)) && is_huge(&data) {
+        return Err(TOO_LARGE);
+    }
     let readable = match format {
         ImageFormat::Raster(RasterFormat::Exchange(format)) => RasterImage::plain(data, format)
             .is_ok_and(|image| {
@@ -526,6 +529,16 @@ pub(super) fn load_image(source: &str, path: &Path, access: &Access) -> Result<(
         }
     };
     readable.then_some(()).ok_or(UNREADABLE)
+}
+
+/// Whether an image of the disk takes gigabytes once decoded: a few bytes can say
+/// so. The author can need a larger one than those that come from elsewhere.
+fn is_huge(data: &[u8]) -> bool {
+    const MAX_PIXELS: u64 = 16_384 * 16_384;
+
+    let reader = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format();
+    let size = reader.ok().and_then(|reader| reader.into_dimensions().ok());
+    size.is_some_and(|(width, height)| u64::from(width) * u64::from(height) > MAX_PIXELS)
 }
 
 /// Whether an SVG may show other image files. Unknown if it is compressed.

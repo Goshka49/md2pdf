@@ -784,7 +784,10 @@ fn unreadable_images_leave_a_placeholder() {
     let dir = folder();
     let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"9\" height=\"9\">";
     let linked = format!("{svg}<image href=\"nope.png\" width=\"5\" height=\"5\"/></svg>");
-    let wrong: [(&str, &[u8], &str); 11] = [
+    // It says that it has 65535 pixels on each side, for a single one.
+    const HUGE_GIF: &[u8] = b"GIF89a\xff\xff\xff\xff\x80\0\0\0\0\0\xff\xff\xff\
+        ,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;";
+    let wrong: [(&str, &[u8], &str); 12] = [
         ("cut.png", &PNG[..PNG.len() / 2], "unreadable image"),
         ("text.png", b"hello", "unreadable image"),
         ("empty.jpg", b"", "unreadable image"),
@@ -796,6 +799,7 @@ fn unreadable_images_leave_a_placeholder() {
         ("text.pdf", b"%PDF-1.7", "unreadable image"),
         ("a.bmp", b"BM\0\0", "unsupported image format"),
         ("a.tiff", b"II*\0", "unsupported image format"),
+        ("huge.gif", HUGE_GIF, "image too large"),
     ];
     let mut md = "![](ok.png)\n\n![](ok.svg)\n\nend\n\n".to_string();
     fs::write(dir.path().join("ok.svg"), format!("{svg}</svg>")).unwrap();
