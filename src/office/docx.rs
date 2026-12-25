@@ -1,9 +1,9 @@
 //! Reads Word documents (.docx, .dotx).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context, Result};
-use roxmltree::{Document, Node};
+use roxmltree::{Document, Node, NodeId};
 
 use super::fields::{property, slug, KNOWN};
 use super::images::Images;
@@ -13,10 +13,10 @@ use super::model::{
     Role, Run, Section, Segment, Shape, Stroke, Table, TableStyle, TextStyle,
 };
 use super::numbering::{indents, Numbering};
-use super::package::{Package, MAX_STOPS, MAX_TABS};
+use super::package::{Package, MAX_NAME, MAX_NODES, MAX_STOPS, MAX_TABS};
 use super::read::{
-    align, chain, describe, description, has_look, is_drawn, known_shape, line, table_look, valign,
-    whole_image, Inline,
+    align, chain, describe, description, has_look, is_drawn, known_shape, line, style_work,
+    table_look, valign, whole_image, Inline,
 };
 use super::xml::{
     attr, child, find, font_name, font_size, hex, language, length, number, path, twips,
@@ -87,12 +87,12 @@ pub fn read(package: &mut Package) -> Result<Model> {
         .text(&main)
         .context("the main document is missing")?;
     let rels = relations(package, &main);
-    let part = |package: &mut Package, kind: &str| {
-        let target = rels
-            .iter()
-            .find(|(k, _)| k.starts_with(&format!("{kind}:")))?;
-        package.text(target.1)
+    let target = |kind: &str| {
+        let mut rels = rels.iter();
+        let (_, target) = rels.find(|(k, _)| k.starts_with(&format!("{kind}:")))?;
+        Some(target.as_str())
     };
+    let part = |package: &mut Package, kind: &str| package.text(target(kind)?);
 
     let mut model = Model::default();
     let theme = part(package, "theme")
@@ -187,7 +187,7 @@ pub fn read(package: &mut Package) -> Result<Model> {
     model.files = std::mem::take(&mut reader.images.files);
     model.warnings = std::mem::take(&mut reader.images.warnings);
     if let Some(xml) = fonts_xml {
-        let rels = relations(reader.package, "word/fontTable.xml");
+        let rels = relations(reader.package, target("fontTable").unwrap_or_default());
         model
             .files
             .extend(embedded_fonts(reader.package, &xml, &rels));
@@ -199,7 +199,9 @@ pub fn read(package: &mut Package) -> Result<Model> {
 fn relations(package: &mut Package, part: &str) -> Rels {
     let (dir, name) = part.rsplit_once('/').unwrap_or(("", part));
     let mut rels = Rels::new();
-    let Some(xml) = package.text(&format!("{dir}/_rels/{name}.rels")) else {
+    // The document can be at the root of the file.
+    let path = format!("{dir}/_rels/{name}.rels");
+    let Some(xml) = package.text(path.trim_start_matches('/')) else {
         return rels;
     };
     let Ok(doc) = package.parse(&xml) else {
@@ -209,18 +211,21 @@ fn relations(package: &mut Package, part: &str) -> Rels {
         let (Some(id), Some(target)) = (attr(rel, "Id"), attr(rel, "Target")) else {
             continue;
         };
+        if target.len() > MAX_NAME {
+            continue;
+        }
         let full = match target.strip_prefix('/') {
             Some(absolute) => absolute.to_string(),
             None => {
                 let mut parts: Vec<&str> = dir.split('/').collect();
                 for piece in target.split('/') {
-                    if piece == ".." {
-                        parts.pop();
-                    } else {
-                        parts.push(piece);
+                    match piece {
+                        ".." => drop(parts.pop()),
+                        "." => {}
+                        _ => parts.push(piece),
                     }
                 }
-                parts.join("/")
+                parts.join("/").trim_start_matches('/').to_string()
             }
         };
         let kind = attr(rel, "Type").and_then(|t| t.rsplit('/').next());
@@ -321,7 +326,10 @@ fn par_style(node: Option<Node>) -> ParStyle {
 /// List of a paragraph or of a style, and the level in it.
 fn list_of(properties: Node) -> Option<(String, Option<usize>)> {
     let list = child(properties, "numPr")?;
-    let value = |key| child(list, key).and_then(|n| attr(n, "val"));
+    let value = |key| {
+        let value = child(list, key).and_then(|n| attr(n, "val"));
+        value.filter(|v| v.len() <= MAX_NAME)
+    };
     let level = value("ilvl").and_then(|v| v.parse().ok());
     Some((value("numId").unwrap_or("").to_string(), level))
 }
@@ -426,7 +434,7 @@ impl Reader<'_> {
         self.text.merge(&defaults);
         self.par = par_style(find(root, "pPrDefault").and_then(|n| child(n, "pPr")));
         for node in doc.descendants().filter(|n| n.has_tag_name_local("style")) {
-            let Some(id) = attr(node, "styleId") else {
+            let Some(id) = attr(node, "styleId").filter(|id| id.len() <= MAX_NAME) else {
                 continue;
             };
             let kind = attr(node, "type").unwrap_or("");
@@ -441,6 +449,7 @@ impl Reader<'_> {
                     .to_lowercase(),
                 parent: child(node, "basedOn")
                     .and_then(|n| attr(n, "val"))
+                    .filter(|id| id.len() <= MAX_NAME)
                     .map(str::to_string),
                 text: self.text_style(child(node, "rPr")),
                 par: par_style(p),
@@ -473,6 +482,16 @@ impl Reader<'_> {
         chain(self.styles.get(id), |s| {
             self.styles.get(s.parent.as_deref()?)
         })
+    }
+
+    /// Counts the work to resolve a style. False once the file is refused.
+    fn count_style(&mut self, id: &str) -> bool {
+        let work = |s: &&Style| {
+            let list = s.numbering.as_ref().map(|(num, _)| num);
+            style_work(&s.par, s.parent.iter().chain(list))
+        };
+        let work: usize = self.chain(id).iter().map(work).sum();
+        self.package.count(work / 4)
     }
 
     /// Full look of a paragraph style.
@@ -565,7 +584,11 @@ impl Reader<'_> {
     fn lists(&self, numbering: &Numbering, adds_spaces: bool) -> [Option<List>; 2] {
         let styled = ["list bullet", "list number"]
             .map(|name| self.styled_list(numbering, name, adds_spaces));
+        // Lists can share a definition, which is read again for each one.
+        let mut left = MAX_NODES;
         self.lists.finish(styled, |(num, style)| {
+            let shared = numbering.definition(num, |style| self.linked_list(style))?;
+            left = left.checked_sub(shared.descendants().len())?;
             self.list(numbering, num, 0, style, adds_spaces)
         })
     }
@@ -694,6 +717,7 @@ impl Reader<'_> {
 
         self.in_body = true;
         let mut index = 0;
+        let ends: HashSet<NodeId> = properties.iter().map(Node::id).collect();
         self.page = sections[0].page.clone();
         let elements: Vec<Node> = body.children().filter(Node::is_element).collect();
         for element in elements {
@@ -701,8 +725,7 @@ impl Reader<'_> {
             sections[index].blocks.extend(blocks);
             let ends = element
                 .descendants()
-                .filter(|n| n.has_tag_name_local("sectPr") && n.parent() != Some(body))
-                .any(|n| properties.contains(&n));
+                .any(|n| n.parent() != Some(body) && ends.contains(&n.id()));
             if ends && index + 1 < sections.len() {
                 let next = properties[index + 1];
                 let kind = child(next, "type").and_then(|n| attr(n, "val"));
@@ -778,11 +801,12 @@ impl Reader<'_> {
         }
     }
 
-    /// Keeps the text of a control, unless it is a placeholder.
+    /// Keeps the text of a control that gives a setting, unless it is a
+    /// placeholder.
     fn keep_value(&mut self, field: &str, control: Node) {
         let placeholder = path(control, &["sdtPr", "showingPlcHdr"]).is_some();
         let known = self.values.iter().any(|(name, _)| name == field);
-        if placeholder || known {
+        if placeholder || known || !KNOWN.contains(&field) {
             return;
         }
         let text: String = control
@@ -802,6 +826,9 @@ impl Reader<'_> {
             .and_then(|n| attr(n, "val"))
             .map(str::to_string)
             .unwrap_or_else(|| self.default_par.clone());
+        if !self.count_style(&id) {
+            return Vec::new();
+        }
         let (text, mut style) = self.style(&id);
         style.merge(&par_style(properties));
         self.package.count(style.tabs.len());
@@ -874,6 +901,9 @@ impl Reader<'_> {
             .and_then(|p| child(p, "rStyle"))
             .and_then(|n| attr(n, "val"))
         {
+            if !self.count_style(id) {
+                return;
+            }
             for s in self.chain(id).iter().rev() {
                 style.merge(&s.text);
             }

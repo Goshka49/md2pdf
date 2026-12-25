@@ -192,6 +192,138 @@ fn attributes_that_choke_the_parser_are_refused() {
     refused(dir.path(), &model, "too many attributes");
 }
 
+/// The same with a space before the values.
+#[test]
+fn spaced_attributes_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let list: String = (0..60_000).map(|i| format!(" a{i}= \"\"")).collect();
+    let model = word(dir.path(), &format!("<w:p{list}/>").repeat(8));
+    refused(dir.path(), &model, "too many attributes");
+}
+
+/// Files of a few kilobytes, once zipped, that ask for a lot of work.
+#[test]
+fn small_files_do_not_take_a_long_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let start = std::time::Instant::now();
+    let import = |model: &Path| {
+        let done = try_import(dir.path(), model);
+        if let Ok(folder) = &done {
+            std::fs::remove_dir_all(folder).unwrap();
+        }
+        let time = start.elapsed().as_secs();
+        assert!(time < 60, "{time} seconds");
+        done.is_ok()
+    };
+    // Many sections, and controls with their own names.
+    let sections = "<w:p><w:pPr><w:sectPr/></w:pPr></w:p>".repeat(400_000);
+    assert!(import(&word(dir.path(), &sections)));
+    let controls: String = (0..300_000)
+        .map(|i| format!("<w:sdt><w:sdtPr><w:dataBinding w:xpath=\"n{i}\"/></w:sdtPr><w:sdtContent/></w:sdt>"))
+        .collect();
+    assert!(import(&word(dir.path(), &format!("<w:p>{controls}</w:p>"))));
+
+    // Styles that take long to resolve, for many paragraphs.
+    let tabs = |kind: &str| -> String {
+        let tab = |i| format!("<w:tab w:val=\"{kind}\" w:pos=\"{}\"/>", i * 100);
+        (0..64).map(tab).collect()
+    };
+    let (set, cleared) = (tabs("left"), tabs("clear"));
+    let style = |id: String, parent: String, tabs: &str| {
+        format!(
+            "<w:style w:type=\"paragraph\" w:styleId=\"{id}\"><w:basedOn w:val=\"{parent}\"/>\
+             <w:pPr><w:tabs>{tabs}</w:tabs></w:pPr></w:style>"
+        )
+    };
+    let mut styles = style("s0".into(), "s1".into(), &cleared);
+    for i in 1..20 {
+        styles += &style(format!("s{i}"), format!("s{}", i + 1), &set);
+    }
+    let body = "<w:p><w:pPr><w:pStyle w:val=\"s0\"/></w:pPr></w:p>".repeat(300_000);
+    let model = word_with(dir.path(), &body, &styles, "", &[]);
+    refused(dir.path(), &model, "too complex");
+    let long = "x".repeat(1_000_000);
+    let mut styles = style("s0".into(), format!("{long}0"), "");
+    for i in 0..15 {
+        styles += &style(format!("{long}{i}"), format!("{long}{}", i + 1), "");
+    }
+    assert!(import(&word_with(dir.path(), &body, &styles, "", &[])));
+
+    // Cells whose styles hold many properties.
+    let properties: String = (0..900)
+        .map(|i| format!(" a{i}=\"{}\"", &long[..1000]))
+        .collect();
+    let styles: String = (0..20)
+        .map(|i| {
+            format!(
+                "<style:style style:name=\"s{i}\" style:family=\"table-cell\" \
+                 style:parent-style-name=\"s{}\"><x{properties}/></style:style>",
+                i + 1
+            )
+        })
+        .collect();
+    let cells = "<table:table-cell table:style-name=\"s0\"/>".repeat(300_000);
+    let table = format!("<table:table><table:table-row>{cells}</table:table-row></table:table>");
+    let model = libre(dir.path(), &styles, &table, &[]);
+    refused(dir.path(), &model, "too complex");
+
+    // Lists that share a large definition without any level.
+    let items: String = (1..1100)
+        .map(|i| ITEM.replace("numId w:val=\"1\"", &format!("numId w:val=\"{i}\"")))
+        .collect();
+    let numbers: String = (1..1100)
+        .map(|i| format!("<w:num w:numId=\"{i}\"><w:abstractNumId w:val=\"0\"/></w:num>"))
+        .collect();
+    let shared = format!(
+        "<w:abstractNum w:abstractNumId=\"0\">{}</w:abstractNum>{numbers}",
+        "<x/>".repeat(1_500_000)
+    );
+    assert!(import(&numbered(dir.path(), &items, "", &shared)));
+}
+
+#[test]
+fn images_are_read_whatever_their_name() {
+    let picture = image::RgbImage::new(20, 10);
+    let mut jpeg = Cursor::new(Vec::new());
+    picture
+        .write_to(&mut jpeg, image::ImageFormat::Jpeg)
+        .unwrap();
+    let jpeg = jpeg.into_inner();
+    let linked = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"9\" height=\"9\">\
+         <image width=\"5\" height=\"5\" href=\"other.png\"/></svg>";
+    let show = |id: &str| {
+        format!(
+            "<w:r><w:drawing><wp:inline><wp:extent cx=\"127000\" cy=\"127000\"/><a:graphic>\
+             <a:graphicData><a:pic><a:blip r:embed=\"{id}\"/></a:pic></a:graphicData></a:graphic>\
+             </wp:inline></w:drawing></w:r>"
+        )
+    };
+    let link = |id: &str| format!("<Relationship Id=\"{id}\" Type=\"x/image\" Target=\"{id}\"/>");
+    let body = format!(
+        "<w:p><w:r><w:t>Cover</w:t></w:r>{}{}{}{}</w:p>{PAGE_BREAK}{BODY}",
+        show("a.png"),
+        show("b.png"),
+        show("c.svg"),
+        show("d.jpg")
+    );
+    let links = ["a.png", "b.png", "c.svg", "d.jpg"].map(link).concat();
+    let parts: [(&str, &[u8]); 4] = [
+        ("word/a.png", &jpeg),
+        ("word/b.png", b"not an image"),
+        ("word/c.svg", linked.as_bytes()),
+        ("word/d.jpg", &jpeg[..30]),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let model = word_with(dir.path(), &body, "", &links, &parts);
+    let folder = try_import(dir.path(), &model).unwrap();
+    let images: Vec<_> = std::fs::read_dir(folder.join("images"))
+        .unwrap()
+        .map(|file| file.unwrap().file_name())
+        .collect();
+    assert_eq!(images, ["image-1.jpg"]);
+    assert!(render(dir.path()).contains("Cover"));
+}
+
 #[test]
 fn deep_nesting_is_refused() {
     let dir = tempfile::tempdir().unwrap();

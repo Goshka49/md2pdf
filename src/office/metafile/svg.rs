@@ -631,8 +631,9 @@ impl Canvas {
         }
         let mut size = [String::new(), String::new()];
         let mut view = [String::new(), String::new()];
-        precise(&mut size[0], self.size.0, 3);
-        precise(&mut size[1], self.size.1, 3);
+        // A side of 0 is not valid.
+        precise(&mut size[0], self.size.0.max(0.001), 3);
+        precise(&mut size[1], self.size.1.max(0.001), 3);
         number(&mut view[0], self.page[2]);
         number(&mut view[1], self.page[3]);
         let ([width, height], [right, bottom]) = (size, view);
