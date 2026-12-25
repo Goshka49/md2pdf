@@ -464,6 +464,34 @@ fn hayagriva_files() {
     assert!(format!("{e:#}").contains("entry `a`: more than"), "{e:#}");
 }
 
+/// Names and pages, which Typst reads a second time.
+#[test]
+fn names_and_pages_stay_whole() {
+    for (fields, shown) in [
+        ("author = {{ACME, Inc.}}", "ACME, Inc., T"),
+        (
+            "author = {{Moreau, Lind, Okafor, and Sons}}",
+            "Moreau, Lind, Okafor, and Sons, T",
+        ),
+        ("author = {{van Dale and Co}}", "van Dale and Co, T"),
+        ("author = {King, Jr., Martin Luther}", "M. L. King Jr., T"),
+        ("author = {van der Berg, Jan}", "J. van der Berg, T"),
+        (
+            "author = {Moreau, Claire and Lind, Oskar}",
+            "C. Moreau and O. Lind, T",
+        ),
+        ("editor = {{ACME, Inc.}}", "ACME, Inc., Ed., T"),
+        ("pages = {10-12, 14}", "pp. 10–12, 14"),
+        ("pages = {3, 5, 9--11}", "pp. 3, 5, 9–11"),
+        ("editora = {Doe, Jane}, editoratype = {proofreader}", "T"),
+    ] {
+        let sources = format!("@book{{a, title = {{T}}, {fields}}}");
+        let out = try_with(&sources, "bibliography: s.bib", "[@a]").unwrap();
+        out.no_warning();
+        out.shows(shown);
+    }
+}
+
 #[test]
 fn the_fields_run_no_code() {
     let secret = "$#read(\"secret.txt\")$";
