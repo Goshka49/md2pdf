@@ -135,4 +135,10 @@ mod tests {
     fn escape_string_leaves_other_chars() {
         assert_eq!(escape_string("img/foo bar.png"), "img/foo bar.png");
     }
+
+    #[test]
+    fn escape_replaces_nul() {
+        assert_eq!(escape_text("a\0b"), "a\u{fffd}b");
+        assert_eq!(escape_string("a\0b"), "a\u{fffd}b");
+    }
 }

@@ -903,3 +903,21 @@ fn deep_footnotes_inside_footnotes_compile() {
         assert!(out.warnings.iter().any(|w| w.contains("too many")), "{md}");
     }
 }
+
+#[test]
+fn huge_tables_and_numbers_compile_in_a_short_time() {
+    let start = std::time::Instant::now();
+    let row = |cell: &str| format!("|{}\n", cell.repeat(3000));
+    let wide = row("a|") + &row("-|") + &row("b|");
+    let out = render(&wide);
+    assert_eq!(out.text.matches('b').count(), 3000);
+    assert!(out.warnings[0].contains("too many columns"));
+    let spans = "<td colspan=1000 rowspan=0>a".repeat(1000);
+    let rows = "<tr><td>b".repeat(20_000);
+    let out = render(&format!("<table><tr>{spans}{rows}</table>"));
+    assert_eq!(out.text.matches('b').count(), 20_000);
+    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+
+    let list = render("<ol start=\"18446744073709551615\"><li>a</li><li>b</li></ol>");
+    assert_eq!(squeeze(&list.text), "1.a2.b");
+}
