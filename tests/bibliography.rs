@@ -560,6 +560,20 @@ fn the_texts_of_an_image_run_no_code() {
 }
 
 #[test]
+fn a_key_does_not_break_the_source() {
+    let dir = folder(SOURCES);
+    let yaml = "\"a\\0b\":\n  type: book\n  title: T\n";
+    fs::write(dir.path().join("t.yml"), yaml).unwrap();
+    let md = "---\nbibliography: t.yml\n---\n\nx [@{a\\@b}] y\n";
+    fs::write(dir.path().join("doc.md"), md).unwrap();
+    let e = run(dir.path(), &["doc.md"], &[]).map(|_| ()).unwrap_err();
+    assert!(
+        format!("{e:#}").contains("wrong character in the key"),
+        "{e:#}"
+    );
+}
+
+#[test]
 fn addresses_follow_the_rule_of_the_links() {
     for url in [
         "file:///etc/passwd",

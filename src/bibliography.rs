@@ -454,6 +454,10 @@ fn read_entries(texts: &[(PathBuf, String, String)], math: bool) -> Result<Entri
         warnings.extend(found.warnings.iter().map(|w| format!("{name}: {w}")));
         for mut entry in found.entries {
             let key = entry.key().to_string();
+            // This character marks the lines of the Typst source.
+            if key.contains('\0') {
+                return Err(format!("{name}: entry `{key}`: wrong character in the key"));
+            }
             clean(&mut entry, math, 0)
                 .map_err(|problem| format!("{name}: entry `{key}`: {problem}"))?;
             if let Some(first) = keys.insert(key.clone(), entries.len()) {
