@@ -1306,7 +1306,7 @@ impl<'e> Builder<'e> {
             return false;
         };
         match event {
-            Md::Text(t) | Md::Code(t) => capture.text.push_str(t),
+            Md::Text(t) | Md::Code(t) => capture.text.push_str(&t.replace(ESCAPED_AT, "@")),
             Md::InlineMath(t) => capture.text.push_str(&format!("${t}$")),
             Md::DisplayMath(t) => capture.text.push_str(&format!("$${t}$$")),
             Md::SoftBreak | Md::HardBreak => capture.text.push('\n'),
@@ -1706,6 +1706,7 @@ impl<'e> Builder<'e> {
         let start_number = element
             .get("start")
             .and_then(|n| n.parse().ok())
+            .filter(|n| *n <= MAX_NUMBER)
             .unwrap_or(1);
         match name {
             "li" if kind == Kind::List => return self.start(Tag::Item, flow),
@@ -1823,6 +1824,9 @@ impl<'e> Builder<'e> {
         }
     }
 }
+
+/// Largest first number of a list, as in Markdown. Typst refuses the huge ones.
+const MAX_NUMBER: u64 = 999_999_999;
 
 /// Levels taken by an HTML table, which can hold any block.
 const TABLE_COST: usize = 14;

@@ -784,7 +784,10 @@ fn unreadable_images_leave_a_placeholder() {
     let dir = folder();
     let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"9\" height=\"9\">";
     let linked = format!("{svg}<image href=\"nope.png\" width=\"5\" height=\"5\"/></svg>");
-    let wrong: [(&str, &[u8], &str); 11] = [
+    // It says that it has 65535 pixels on each side, for a single one.
+    const HUGE_GIF: &[u8] = b"GIF89a\xff\xff\xff\xff\x80\0\0\0\0\0\xff\xff\xff\
+        ,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;";
+    let wrong: [(&str, &[u8], &str); 12] = [
         ("cut.png", &PNG[..PNG.len() / 2], "unreadable image"),
         ("text.png", b"hello", "unreadable image"),
         ("empty.jpg", b"", "unreadable image"),
@@ -796,6 +799,7 @@ fn unreadable_images_leave_a_placeholder() {
         ("text.pdf", b"%PDF-1.7", "unreadable image"),
         ("a.bmp", b"BM\0\0", "unsupported image format"),
         ("a.tiff", b"II*\0", "unsupported image format"),
+        ("huge.gif", HUGE_GIF, "image too large"),
     ];
     let mut md = "![](ok.png)\n\n![](ok.svg)\n\nend\n\n".to_string();
     fs::write(dir.path().join("ok.svg"), format!("{svg}</svg>")).unwrap();
@@ -853,4 +857,93 @@ fn deep_nesting_is_flattened() {
 fn heading_in_a_footnote_does_not_take_the_target_of_a_link() {
     let out = render("[a](#b) c[^1]\n\n[^1]: # x\n\n# b\n\n# y");
     assert!(out.source.contains("= b <heading-1>"), "{}", out.source);
+}
+
+#[test]
+fn a_nul_character_never_hides_nor_runs_the_text() {
+    // Both were read as the marks of the line numbers.
+    let escaped = render("a <code>x \\@b</code> after\n\nlast");
+    assert_eq!(squeeze(&escaped.text), "ax@bafterlast");
+    let link = render("a [](#%00) after\n\nlast");
+    assert!(squeeze(&link.text).ends_with("afterlast"), "{}", link.text);
+    for code in [
+        "[](#%00) <code>\\@#panic() //</code>",
+        "[](#%00) <code>\\@#raw(read(\"secret.txt\")) //</code>",
+        "[](#%00) <samp>&#0;\\@#panic() //</samp>",
+    ] {
+        let out = render(code);
+        assert!(!out.text.contains(SECRET), "{}", out.source);
+        assert!(out.text.contains("//"), "{}", out.source);
+    }
+}
+
+#[test]
+fn a_citation_can_follow_a_style() {
+    let dir = folder();
+    let source = "@book{k, title = {T}, author = {Au, B}, year = 2000}";
+    fs::write(dir.path().join("r.bib"), source).unwrap();
+    let md = "---\nbibliography: r.bib\n---\n**a**[see @k] *b*[see @k]";
+    let out = try_render(dir.path(), md).unwrap_or_else(|e| panic!("{e}"));
+    assert!(out.text.contains("asee"), "{}", out.text);
+}
+
+#[test]
+fn what_follows_a_call_is_not_code() {
+    let dir = folder();
+    let source = "@book{k, title = {T}, author = {Au, B}, year = 2000}";
+    fs::write(dir.path().join("r.bib"), source).unwrap();
+    for text in [
+        "<u>x</u>[.at(\"z\", default: read(\"secret.txt\")) @k]",
+        "<u>x</u>.[at(\"z\", default: read(\"secret.txt\")) @k]",
+        "<u>x</u>[(read(\"secret.txt\")) @k]",
+        "<u>x</u>.*len* ~~x~~.*a*",
+    ] {
+        let md = format!("---\nbibliography: r.bib\n---\n{text}");
+        let out = try_render(dir.path(), &md).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!out.text.contains(SECRET), "{}", out.source);
+        let shown = squeeze(&out.text);
+        assert!(
+            shown.contains("secret.txt") || shown.contains("x.len"),
+            "{shown}"
+        );
+    }
+}
+
+#[test]
+fn deep_footnotes_inside_footnotes_compile() {
+    for (open, close) in [
+        ("<u>".repeat(41), "</u>".repeat(41)),
+        ("3. ".repeat(20), String::new()),
+        (
+            "x ".to_string() + &"<table><tr><td>".repeat(2) + &"<u>".repeat(12),
+            String::new(),
+        ),
+    ] {
+        let mut md = "a[^0]\n\n".to_string();
+        for i in 0..8 {
+            md.push_str(&format!("[^{i}]: {open}note[^{}]{close}\n\n", i + 1));
+        }
+        md.push_str("[^8]: end");
+        let out = render(&md);
+        assert!(out.text.contains("note"), "{md}");
+        assert!(out.warnings.iter().any(|w| w.contains("too many")), "{md}");
+    }
+}
+
+#[test]
+fn huge_tables_and_numbers_compile_in_a_short_time() {
+    let start = std::time::Instant::now();
+    let row = |cell: &str| format!("|{}\n", cell.repeat(3000));
+    let wide = row("a|") + &row("-|") + &row("b|");
+    let out = render(&wide);
+    assert_eq!(out.text.matches('b').count(), 3000);
+    assert!(out.warnings[0].contains("too many columns"));
+    let spans = "<td colspan=1000 rowspan=0>a".repeat(1000);
+    let rows = "<tr><td>b".repeat(20_000);
+    let out = render(&format!("<table><tr>{spans}{rows}</table>"));
+    assert_eq!(out.text.matches('b').count(), 20_000);
+    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+
+    let list = render("<ol start=\"18446744073709551615\"><li>a</li><li>b</li></ol>");
+    assert_eq!(squeeze(&list.text), "1.a2.b");
 }
