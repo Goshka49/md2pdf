@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
 use anyhow::{anyhow, Result};
-use typst::diag::{FileError, FileResult, SourceDiagnostic, Warned};
+use typst::diag::{FileError, FileResult, PackageError, SourceDiagnostic, Warned};
 use typst::foundations::{Bytes, Datetime, Duration as TypstDuration};
 use typst::syntax::{DiagSpan, FileId, RootedPath, Source, VirtualPath, VirtualRoot};
 use typst::text::{Font, FontBook, FontInfo};
@@ -102,6 +102,13 @@ impl MdWorld {
     /// file from the document folder, or else absolute path on disk (such as `/tmp/x.png`).
     /// Typst code also goes through here: this is what limits the files it reads.
     fn read(&self, id: FileId) -> FileResult<Bytes> {
+        // Its files are not those of the document with the same names.
+        if let VirtualRoot::Package(_) = id.get().root() {
+            let message = "the packages of Typst are not available here";
+            return Err(FileError::Package(PackageError::Other(Some(
+                message.into(),
+            ))));
+        }
         let vpath = id.get().vpath();
         let raw = vpath.get_with_slash();
         if let Some(data) = self.template.read(raw) {
@@ -558,6 +565,20 @@ mod tests {
         // Nothing in the Markdown leads to it.
         let msg = error(dir.path(), &format!("{head}#f(1)\n\nOne\n"), &[("One", 5)]);
         assert!(msg.starts_with("/lib.typ:2:"), "{msg}");
+    }
+
+    #[test]
+    fn a_package_is_not_searched_in_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let import = "One #import \"@preview/a:0.1.0\"\n";
+        for _ in 0..2 {
+            let msg = error(dir.path(), import, &[("One", 5)]);
+            assert!(msg.contains("packages of Typst are not available"), "{msg}");
+            // Files of the document, with the names of those of a package.
+            let manifest = "[package]\nname = \"a\"\nversion = \"0.1.0\"\nentrypoint = \"a.typ\"\n";
+            std::fs::write(dir.path().join("typst.toml"), manifest).unwrap();
+            std::fs::write(dir.path().join("a.typ"), "").unwrap();
+        }
     }
 
     #[test]
