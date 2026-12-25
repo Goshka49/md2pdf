@@ -212,9 +212,15 @@ impl<'e> Part<'e> {
         if let Some(title) = &chapter.title {
             warnings.extend(add_title(&mut items, title).map(|warning| (1, warning)));
         }
-        if let Some(line) = markdown.lines().position(|l| l.starts_with(":::")) {
+        let fence = items.windows(2).find(|pair| {
+            matches!(
+                pair[0].0,
+                Event::Start(Tag::Paragraph) | Event::SoftBreak | Event::HardBreak
+            ) && matches!(&pair[1].0, Event::Text(text) if text.starts_with(":::"))
+        });
+        if let Some([_, (_, line)]) = fence {
             warnings.push((
-                line + 1,
+                *line,
                 "`:::` blocks are not supported: use <!-- landscape --> … \
                  <!-- /landscape --> or <!-- page-break -->"
                     .to_string(),
