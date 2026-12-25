@@ -377,3 +377,101 @@ fn a_document_does_not_read_the_folder_of_another_one() {
         }
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_pipe_in_the_folder_does_not_block_the_program() {
+    let home = Home::new();
+    let pipe = |name: &str| {
+        let path = home.path(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        assert!(Command::new("mkfifo").arg(path).status().unwrap().success());
+    };
+    pipe("docs/pipe");
+    pipe("docs/pipe.png");
+    pipe("docs/pipe.bib");
+    pipe("docs/brand/pipe");
+    let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'>\
+               <image href='pipe.png' width='9' height='9'/></svg>";
+    home.write("docs/in.svg", svg);
+    let read = "#let page(meta) = [#read(\"pipe\")]\n";
+    home.write("docs/cover.typ", read);
+    home.write("docs/brand/cover.typ", read);
+    home.write(
+        "docs/brand/template.typ",
+        "#let template(meta, body) = [#read(\"pipe\") #body]\n",
+    );
+    let page = "---\ntemplate: report\ntitle: T\ncover: cover.typ\n---\ntext\n";
+    for (md, message) in [
+        ("![](pipe.png)\n", "missing image: pipe.png"),
+        ("![](in.svg)\n", "unreadable image: in.svg"),
+        (page, "not an ordinary file"),
+        (
+            "---\ntemplate: ./brand\n---\ntext\n",
+            "not an ordinary file",
+        ),
+        ("---\nbibliography: pipe.bib\n---\ntext\n", "file not found"),
+    ] {
+        home.write("docs/doc.md", md);
+        let mut child = Command::new(env!("CARGO_BIN_EXE_md2pdf"))
+            .current_dir(home.path(""))
+            .env("HOME", home.path(""))
+            .env_remove("XDG_CONFIG_HOME")
+            .args(["docs/doc.md", "--dry-run"])
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let start = std::time::Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            if start.elapsed().as_secs() > 60 {
+                child.kill().unwrap();
+                panic!("{md}: the program is blocked");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let err = child.wait_with_output().unwrap().stderr;
+        let err = String::from_utf8(err).unwrap();
+        assert!(err.contains(message), "{md}: {err}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_links_of_a_template_do_not_leave_its_folder() {
+    let home = Home::new();
+    let link = |to: &str, from: &str| {
+        let from = home.path(from);
+        fs::create_dir_all(from.parent().unwrap()).unwrap();
+        let _ = fs::remove_file(&from);
+        std::os::unix::fs::symlink(home.path(to), from).unwrap();
+    };
+    home.write("other/settings.yaml", format!("footer: {SECRET}\n"));
+    home.write("other/fonts/a.ttf", "");
+    let md = "---\ntemplate: ./brand\n---\ntext\n";
+    let refused = |md: &str, args: &[&str]| {
+        home.refuses(md, args);
+        home.accepts(md, &[args, &["--allow", "other"]].concat());
+    };
+    link("other/settings.yaml", "docs/brand/template.yaml");
+    refused(md, &[]);
+    // The message names the folder to allow, not the one of the link.
+    let out = home.run(md, &[]);
+    let real = home.path("other").canonicalize().unwrap();
+    let hint = format!("--allow \"{}\"", real.display());
+    assert!(out.err.contains(&hint), "{}", out.err);
+    refused("text\n", &["-t", "./docs/brand"]);
+    fs::remove_file(home.path("docs/brand/template.yaml")).unwrap();
+    home.write("docs/brand/template.yaml", "toc: false\n");
+    // Fonts: the folder, a file, and a folder reached through another link.
+    link("other/fonts", "docs/brand/fonts");
+    refused(md, &[]);
+    fs::remove_file(home.path("docs/brand/fonts")).unwrap();
+    link("other/fonts/a.ttf", "docs/brand/fonts/a.ttf");
+    refused(md, &[]);
+    fs::remove_file(home.path("docs/brand/fonts/a.ttf")).unwrap();
+    link("docs/brand/more", "docs/brand/fonts/more");
+    link("docs/brand/fonts", "docs/brand/more/back");
+    home.accepts(md, &[]);
+    link("other", "docs/brand/more/out");
+    refused(md, &[]);
+}

@@ -261,6 +261,18 @@ fn a_wrong_frame_is_replaced_with_the_bounds() {
 }
 
 #[test]
+fn a_picture_without_thickness_can_be_displayed() {
+    // Its height is far under a thousandth of its width.
+    for frame in [[0, 0, i32::MAX, 1], [0, 0, 1, i32::MAX]] {
+        let mut emf = Emf::framed(frame);
+        emf.red().long(43, &[-10, -10, 200, 200]);
+        let svg = to_svg(&emf.bytes()).expect("no image");
+        check(&svg);
+        assert!(typst::visualize::SvgImage::new(typst::foundations::Bytes::new(svg)).is_ok());
+    }
+}
+
+#[test]
 fn windows_and_transforms_place_the_shapes() {
     // A window of 1000 units on the 100 pixels, whose vertical axis goes up.
     let mut emf = Emf::new();

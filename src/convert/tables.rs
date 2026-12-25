@@ -50,6 +50,13 @@ impl<'e> TypstWriter<'_, 'e> {
             Ok(grid) => grid,
             // Not a real table: one block for each cell.
             Err(cells) => {
+                if !cells.is_empty() {
+                    self.warn(
+                        "table with too many columns or empty cells: its cells are shown as \
+                         paragraphs"
+                            .to_string(),
+                    );
+                }
                 self.orient(false);
                 for markup in caption.into_iter().chain(cells) {
                     self.sep();
@@ -133,6 +140,8 @@ impl Grid {
     pub(super) fn new(mut rows: Vec<Row>) -> Result<Self, Vec<String>> {
         pub(super) const MAX_SPAN: usize = 1000;
         pub(super) const MAX_EMPTY: usize = 20_000;
+        /// Typst needs seconds, then gigabytes, for the tables with more columns.
+        const MAX_COLUMNS: usize = 500;
         rows.retain(|row| !row.cells.is_empty());
         let count = rows.iter().take_while(|row| row.header).count();
         let all_headers = |row: &Row| row.cells.iter().all(|cell| cell.place.header);
@@ -144,6 +153,7 @@ impl Grid {
         // First free row of each column, as in a browser.
         let mut free: Vec<usize> = Vec::new();
         let mut merged = false;
+        let mut too_wide = false;
         let total = rows.len();
         for (y, row) in rows.iter_mut().enumerate() {
             let last_row = if y < header { header } else { total };
@@ -167,6 +177,11 @@ impl Grid {
                 merged |= columns > 1 || rows > 1;
                 x += columns;
             }
+            // Each row reads the columns again.
+            if free.len() > MAX_EMPTY {
+                too_wide = true;
+                break;
+            }
         }
         // A column where no cell starts is only there because of a wrong
         // `colspan`.
@@ -179,7 +194,8 @@ impl Grid {
         }
         let columns: usize = starts[free.len()];
         let cells: usize = rows.iter().map(|row| row.cells.len()).sum();
-        if columns == 0 || columns.saturating_mul(rows.len()) > MAX_EMPTY + 4 * cells {
+        too_wide |= columns > MAX_COLUMNS;
+        if too_wide || columns == 0 || columns.saturating_mul(rows.len()) > MAX_EMPTY + 4 * cells {
             let cells = rows.into_iter().flat_map(|row| row.cells);
             return Err(cells.map(|cell| cell.markup).collect());
         }

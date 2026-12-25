@@ -821,9 +821,17 @@ fn ordered(stops: &[(String, f64)]) -> Vec<(String, f64)> {
 }
 
 /// Adds markup after another one. After a call, `(`, `[`, `.` and `;` would be
-/// read as code.
+/// read as code. The others would make a sign with the end of the text before, as
+/// `-1`, `-?` and `...` do, or a list, as `1.` does.
 fn append(out: &mut String, piece: &str) {
-    if out.ends_with([']', ')']) && piece.starts_with(['(', '[', '.', ';']) {
+    let first = piece.chars().next().unwrap_or(' ');
+    let joined = match out.chars().next_back() {
+        Some(']' | ')') => matches!(first, '(' | '[' | '.' | ';'),
+        Some('-') => first == '?' || first.is_numeric(),
+        Some(last) => first == '.' && (last == '.' || last.is_ascii_digit()),
+        None => false,
+    };
+    if joined {
         out.push('\\');
     }
     out.push_str(piece);
@@ -1753,6 +1761,24 @@ mod tests {
         assert!(heading_look(&heading, &model, 12.0).contains("above: 14.05pt"));
         model.adds_spaces = true;
         assert!(heading_look(&heading, &model, 12.0).contains("above: 20.05pt"));
+    }
+
+    #[test]
+    fn texts_put_together_make_no_sign_nor_list() {
+        for (out, piece, expected) in [
+            ("1", ". a", "1\\. a"),
+            ("a.", ".", "a.\\."),
+            ("a -", "1", "a -\\1"),
+            ("a -", "? b", "a -\\? b"),
+            ("#f[a]", "(b)", "#f[a]\\(b)"),
+            ("a", ". b", "a. b"),
+            ("(a", ")", "(a)"),
+            ("", ".", "."),
+        ] {
+            let mut out = out.to_string();
+            append(&mut out, piece);
+            assert_eq!(out, expected);
+        }
     }
 
     #[test]

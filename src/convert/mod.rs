@@ -33,6 +33,7 @@ pub use bibliography::Citation;
 use bibliography::{cited, drop_broken, has_citation, limit_citations, read_citations, SourceList};
 pub use chapters::{convert_chapters, Chapter};
 use code::*;
+pub(crate) use images::check_image;
 use images::*;
 use mermaid::is_mermaid;
 use tables::*;
@@ -361,6 +362,8 @@ struct TypstWriter<'a, 'e> {
     footnote_labels: HashMap<String, (usize, bool)>,
     repeated_footnotes: HashSet<String>,
     footnote_depth: usize,
+    /// Depth of the current lines of text, and of the styles inside.
+    inline_depth: usize,
     /// Line of the Markdown being written.
     line: usize,
     warnings: Vec<(usize, String)>,
@@ -424,6 +427,7 @@ impl<'a, 'e> TypstWriter<'a, 'e> {
             footnote_labels: HashMap::new(),
             repeated_footnotes: HashSet::new(),
             footnote_depth: 0,
+            inline_depth: 0,
             line: 1,
             warnings: Vec::new(),
             pending_sep: false,
@@ -960,6 +964,15 @@ impl<'a, 'e> TypstWriter<'a, 'e> {
         self.out.push_str(&text);
     }
 
+    /// Ends a `#f[...]` call, maybe with a point after it, before something else
+    /// than a text: a citation can start with `.name(...)`, and `._a_` is a name.
+    fn end_call(&mut self) {
+        let call = self.out.strip_suffix('.').unwrap_or(&self.out);
+        if ends_with_call(call) {
+            self.out.insert(call.len(), ';');
+        }
+    }
+
     fn line_break(&mut self) {
         self.out.push_str(if self.in_heading {
             "#linebreak();"
@@ -980,9 +993,12 @@ impl<'a, 'e> TypstWriter<'a, 'e> {
         let after = match it.peek() {
             Some(Event::Text(t)) => t.starts_with(char::is_alphanumeric),
             // These can show nothing, or plain text that follows directly.
-            Some(Event::FootnoteReference(_) | Event::Anchor(_) | Event::Start(Tag::Link(_))) => {
-                true
-            }
+            Some(
+                Event::FootnoteReference(_)
+                | Event::Anchor(_)
+                | Event::Cite(_)
+                | Event::Start(Tag::Link(_)),
+            ) => true,
             Some(Event::End) => self.in_link,
             _ => false,
         };
@@ -1061,12 +1077,14 @@ impl<'a, 'e> TypstWriter<'a, 'e> {
 
     /// Renders inline events up to the next end or nested block.
     fn inline(&mut self, it: &mut Events<'e>) {
+        self.inline_depth += 1;
         while it
             .peek()
             .is_some_and(|event| *event != Event::End && !event.is_block())
         {
             self.inline_step(it);
         }
+        self.inline_depth -= 1;
     }
 
     /// Consumes and renders one inline element.
@@ -1081,7 +1099,10 @@ impl<'a, 'e> TypstWriter<'a, 'e> {
         match event {
             Some(Event::Text(t)) => self.text(&t),
             Some(Event::Code(c)) => self.raw_inline(&c),
-            Some(Event::Cite(citation)) => self.cite(&citation),
+            Some(Event::Cite(citation)) => {
+                self.end_call();
+                self.cite(&citation);
+            }
             Some(Event::Math { latex, display }) => {
                 self.math(&latex, display);
                 for label in before_math.iter().filter(|_| display) {
@@ -1091,7 +1112,10 @@ impl<'a, 'e> TypstWriter<'a, 'e> {
             Some(Event::SoftBreak) => self.out.push(' '),
             Some(Event::HardBreak) => self.line_break(),
             Some(Event::Start(Tag::Strong)) => self.styled(it, '*', "strong"),
-            Some(Event::Start(Tag::Emphasis)) => self.styled(it, '_', "emph"),
+            Some(Event::Start(Tag::Emphasis)) => {
+                self.end_call();
+                self.styled(it, '_', "emph");
+            }
             Some(Event::Start(Tag::Style(function))) => {
                 self.out.push_str(&format!("#{function}["));
                 self.inline(it);
@@ -1219,6 +1243,9 @@ impl<'a, 'e> TypstWriter<'a, 'e> {
     fn footnote_at(&mut self, name: &str) {
         /// Notes inside each other. Typst refuses a document with too many.
         const MAX_DEPTH: usize = 8;
+        /// Levels of code around a note. Typst reads 256 of them, and a note can
+        /// hold about 100.
+        const MAX_LEVEL: usize = 140;
         if let Some((n, in_heading)) = self.footnote_labels.get(name) {
             // The table of contents shows the headings before.
             let place = if *in_heading { "last" } else { "first" };
@@ -1230,7 +1257,9 @@ impl<'a, 'e> TypstWriter<'a, 'e> {
             ));
             return;
         }
-        if self.footnote_depth >= MAX_DEPTH {
+        // The brackets and what they hold, and the calls around a cell.
+        let level = 2 * (self.nested + self.inline_depth) + 6 * self.tables;
+        if self.footnote_depth >= MAX_DEPTH || level > MAX_LEVEL {
             self.warn(format!(
                 "too many footnotes inside each other: {name} is not shown"
             ));

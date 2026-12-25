@@ -1,6 +1,8 @@
 //! Bullets and numbers of the lists of the model, and the `lists` setting that
 //! gives them to the documents.
 
+use std::collections::HashMap;
+use std::hash::Hash;
 use std::str::FromStr;
 
 use typst::model::NumberingPattern;
@@ -60,6 +62,8 @@ impl List {
 pub struct Choice<K> {
     /// Definition of a list, and its number of items.
     used: Vec<(K, usize)>,
+    /// Place of each definition in `used`.
+    places: HashMap<K, usize>,
 }
 
 /// Lists told apart in one model. Real ones have less than a hundred.
@@ -67,18 +71,23 @@ const MAX_USED: usize = 1000;
 
 impl<K> Default for Choice<K> {
     fn default() -> Self {
-        Choice { used: Vec::new() }
+        Choice {
+            used: Vec::new(),
+            places: HashMap::new(),
+        }
     }
 }
 
-impl<K: Clone + PartialEq> Choice<K> {
+impl<K: Clone + Eq + Hash> Choice<K> {
     /// Counts items of the text.
     pub fn count(&mut self, key: K, items: usize) {
-        let full = self.used.len() == MAX_USED;
-        match self.used.iter_mut().find(|(k, _)| *k == key) {
-            Some((_, count)) => *count += items,
-            None if full => {}
-            None => self.used.push((key, items)),
+        match self.places.get(&key) {
+            Some(place) => self.used[*place].1 += items,
+            None if self.used.len() == MAX_USED => {}
+            None => {
+                self.places.insert(key.clone(), self.used.len());
+                self.used.push((key, items));
+            }
         }
     }
 
@@ -86,7 +95,7 @@ impl<K: Clone + PartialEq> Choice<K> {
     pub fn finish(
         &self,
         styled: [Option<List>; 2],
-        read: impl Fn(&K) -> Option<List>,
+        mut read: impl FnMut(&K) -> Option<List>,
     ) -> [Option<List>; 2] {
         let mut found = [None, None];
         for list in styled.into_iter().flatten() {

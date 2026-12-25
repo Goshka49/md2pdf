@@ -756,3 +756,13 @@ fn warnings_tell_their_line() {
     // Without a line, the messages stay the same.
     assert!(conv("![](no.png)").warnings[0].starts_with("missing image"));
 }
+
+#[test]
+fn blocks_of_pandoc_are_reported_out_of_the_code() {
+    let fences = |md: &str| conv(md).warnings;
+    assert!(fences("a\n\n```\n::: tip\n```\n\n    ::: tip").is_empty());
+    for md in ["::: tip\na\n:::", "a\n::: tip"] {
+        assert_eq!(fences(md).len(), 1, "{md}");
+        assert!(fences(md)[0].contains("`:::` blocks are not supported"));
+    }
+}

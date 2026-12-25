@@ -216,6 +216,61 @@ fn no_file_is_lost() {
 }
 
 #[test]
+fn a_file_of_the_document_is_not_replaced() {
+    let png = include_bytes!("fixtures/1x1.png");
+    let folder = Folder::new(&[
+        ("a.md", "---\nattachments: a.pdf\n---\nText\n"),
+        ("b.md", "![](sub/b.png)\n"),
+        ("c.md", "![](a.pdf)\n"),
+        ("a.pdf", "mine"),
+        ("sub/x", ""),
+    ]);
+    fs::write(folder.path("sub/b.png"), png).unwrap();
+    folder.refuses(&["a.md"], "would replace a file that the document uses");
+    assert_eq!(fs::read_to_string(folder.path("a.pdf")).unwrap(), "mine");
+    let args = ["b.md", "-o", "sub/../sub/b.png"];
+    folder.refuses(&args, "would replace a file that the document uses");
+    assert_eq!(fs::read(folder.path("sub/b.png")).unwrap(), png);
+    // The PDF of a document can be an image of the next one.
+    fs::write(folder.path("a.md"), "Text\n").unwrap();
+    let out = folder.run(&["a.md", "c.md"]);
+    assert_eq!(out.code, Some(0), "{}", out.err);
+    assert!(out.err.is_empty() && folder.is_pdf("c.pdf"), "{}", out.err);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_does_not_choose_the_file_to_replace() {
+    use std::os::unix::fs::symlink;
+    let folder = Folder::new(&[("docs/a.md", "# A\n"), ("mine", "mine"), ("docs/in/b", "")]);
+    let pdf = folder.path("docs/a.pdf");
+    for target in ["../mine", "../new"] {
+        symlink(target, &pdf).unwrap();
+        for args in [
+            &["docs/a.md"][..],
+            &["docs/a.md", "-o", "docs"],
+            &["docs/a.md", "--watch"],
+        ] {
+            folder.refuses(args, "leads out of its folder");
+        }
+        assert_eq!(folder.run(&["docs/a.md", "--dry-run"]).code, Some(0));
+        fs::remove_file(&pdf).unwrap();
+    }
+    assert_eq!(fs::read_to_string(folder.path("mine")).unwrap(), "mine");
+    // The user names the link, or it stays in the folder.
+    symlink("../new", &pdf).unwrap();
+    let out = folder.run(&["docs/a.md", "-o", "docs/a.pdf"]);
+    assert_eq!(out.code, Some(0), "{}", out.err);
+    assert!(folder.is_pdf("new"));
+    fs::remove_file(&pdf).unwrap();
+    symlink("in/later.pdf", &pdf).unwrap();
+    let mut command = folder.command(&["a.md"]);
+    let out = command.current_dir(folder.path("docs")).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(folder.is_pdf("docs/in/later.pdf"));
+}
+
+#[test]
 fn a_failure_does_not_stop_the_other_files() {
     let folder = Folder::new(&[
         ("a.md", "![](none.png)\n"),
@@ -401,6 +456,33 @@ fn a_file_name_does_not_control_the_terminal() {
         "{}",
         out.err
     );
+}
+
+#[test]
+fn a_document_does_not_write_messages_of_its_own() {
+    let md = "---\nattachments: [data.csv]\n\"key\\nerror: one\": 1\n---\n\
+              <img src=\"no&#10;error: two\"> ![](a\u{202e}gnp.exe)\n";
+    let folder = Folder::new(&[("a.md", md), ("data.csv", "")]);
+    let out = folder.run(&["a.md"]);
+    assert_eq!(out.code, Some(0), "{}", out.err);
+    let ours = |line: &str| line.starts_with("warning: ") || line.starts_with("note: ");
+    assert!(out.err.lines().all(ours), "{}", out.err);
+    assert!(out.err.contains("missing image: a\u{fffd}gnp.exe"));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_name_of_an_attached_file_stays_on_its_line() {
+    let folder = Folder::new(&[
+        (
+            "a.md",
+            "---\nattachments: \"b\\nerror: \\u202Ec\"\n---\nText\n",
+        ),
+        ("b\nerror: \u{202e}c", ""),
+    ]);
+    let out = folder.run(&["a.md"]);
+    assert_eq!(out.code, Some(0), "{}", out.err);
+    assert_eq!(out.err, "note: attached files: b\u{fffd}error: \u{fffd}c\n");
 }
 
 #[test]

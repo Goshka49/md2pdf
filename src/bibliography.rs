@@ -17,7 +17,10 @@ use hayagriva::citationberg::taxonomy::Locator;
 use hayagriva::citationberg::{
     CitationFormat, IndependentStyle, Locale, Style, StyleCategory, StyleClass,
 };
-use hayagriva::types::{ChunkKind, ChunkedString, FormatString, Publisher, StringChunk};
+use hayagriva::types::{
+    ChunkKind, ChunkedString, FormatString, MaybeTyped, PageRanges, PageRangesPart, Person,
+    PersonRole, PersonsWithRoles, Publisher, StringChunk,
+};
 use hayagriva::{
     BibliographyDriver, BibliographyRequest, CitationItem, CitationRequest, Entry, Library,
     LocatorPayload, SpecificLocator,
@@ -451,6 +454,10 @@ fn read_entries(texts: &[(PathBuf, String, String)], math: bool) -> Result<Entri
         warnings.extend(found.warnings.iter().map(|w| format!("{name}: {w}")));
         for mut entry in found.entries {
             let key = entry.key().to_string();
+            // This character marks the lines of the Typst source.
+            if key.contains('\0') {
+                return Err(format!("{name}: entry `{key}`: wrong character in the key"));
+            }
             clean(&mut entry, math, 0)
                 .map_err(|problem| format!("{name}: entry `{key}`: {problem}"))?;
             if let Some(first) = keys.insert(key.clone(), entries.len()) {
@@ -632,12 +639,55 @@ fn clean(entry: &mut Entry, math: bool, depth: usize) -> Result<(), String> {
             clean(publisher.location()),
         ));
     }
+    if let Some(names) = entry.authors() {
+        entry.set_authors(whole_names(names));
+    }
+    if let Some(names) = entry.editors() {
+        entry.set_editors(whole_names(names));
+    }
+    if let Some(groups) = entry.affiliated() {
+        // No style shows an unknown role, and Typst cannot read it.
+        let known = groups
+            .iter()
+            .filter(|group| !matches!(group.role, PersonRole::Unknown(_)));
+        let clean =
+            known.map(|group| PersonsWithRoles::new(whole_names(&group.names), group.role.clone()));
+        entry.set_affiliated(clean.collect());
+    }
+    if let Some(MaybeTyped::Typed(pages)) = entry.page_range() {
+        entry.set_page_range(MaybeTyped::Typed(with_commas(pages)));
+    }
     let mut parents = entry.parents().to_vec();
     parents
         .iter_mut()
         .try_for_each(|parent| clean(parent, math, depth + 1))?;
     entry.set_parents(parents);
     Ok(())
+}
+
+/// Names that Typst reads as they are. Without an alias, each one would be written
+/// as a single text, then cut again at its commas: `ACME, Inc.` has no first name.
+fn whole_names(names: &[Person]) -> Vec<Person> {
+    let whole = |name: &Person| Person {
+        alias: Some(name.alias.clone().unwrap_or_default()),
+        ..name.clone()
+    };
+    names.iter().map(whole).collect()
+}
+
+/// Pages with a comma between two ranges, which the reader of `.bib` files leaves
+/// out: `10-12, 14` would become `10-1214`.
+fn with_commas(pages: &PageRanges) -> PageRanges {
+    let is_sign =
+        |part: &PageRangesPart| matches!(part, PageRangesPart::Comma | PageRangesPart::Ampersand);
+    let mut parts: Vec<PageRangesPart> = Vec::new();
+    for part in &pages.ranges {
+        if !is_sign(part) && parts.last().is_some_and(|last| !is_sign(last)) {
+            parts.push(PageRangesPart::Comma);
+        }
+        parts.push(part.clone());
+    }
+    PageRanges::new(parts)
 }
 
 /// Code of the formulas in the titles of a clean entry, and of the works that
@@ -655,7 +705,17 @@ fn title_formulas<'e>(entry: &'e Entry, formulas: &mut Vec<&'e str>) {
 
 fn clean_text(text: &FormatString, math: bool) -> FormatString {
     let clean = |text: &ChunkedString| {
-        let chunks = text.0.iter().map(|chunk| match chunk.kind {
+        // Typst reads two formulas side by side as a single one.
+        let mut chunks: Vec<StringChunk> = Vec::new();
+        for chunk in text.0.iter().filter(|chunk| !chunk.is_empty()) {
+            match chunks.last_mut() {
+                Some(last) if (last.kind, chunk.kind) == (ChunkKind::Math, ChunkKind::Math) => {
+                    last.value = format!("{} {}", last.value, chunk.value);
+                }
+                _ => chunks.push(chunk.clone()),
+            }
+        }
+        let chunks = chunks.into_iter().map(|chunk| match chunk.kind {
             ChunkKind::Math => formula(&chunk.value, math),
             kind => StringChunk {
                 value: without_commands(&chunk.value),
@@ -738,7 +798,7 @@ fn formula(latex: &str, math: bool) -> StringChunk {
 
 static LOCALES: LazyLock<Vec<Locale>> = LazyLock::new(archive::locales);
 
-/// Whether a source can be shown, alone, with this style.
+/// Whether a source can be read again by Typst, and shown, alone, with this style.
 fn try_out(entry: &Entry, style: ArchivedStyle) -> bool {
     static STYLES: Mutex<Vec<(ArchivedStyle, Arc<IndependentStyle>)>> = Mutex::new(Vec::new());
     let style = {
@@ -757,6 +817,9 @@ fn try_out(entry: &Entry, style: ArchivedStyle) -> bool {
         }
     };
     guarded(|| {
+        let library: Library = std::iter::once(entry.clone()).collect();
+        let yaml = hayagriva::io::to_yaml_str(&library).ok()?;
+        hayagriva::io::from_yaml_str(&yaml).ok()?;
         let mut driver = BibliographyDriver::new();
         let locator = SpecificLocator(Locator::Page, LocatorPayload::Str("1"));
         // The first citation, and the next ones.
@@ -769,7 +832,9 @@ fn try_out(entry: &Entry, style: ArchivedStyle) -> bool {
             locale: None,
             locale_files: &LOCALES,
         });
+        Some(())
     })
+    .flatten()
     .is_some()
 }
 

@@ -31,6 +31,7 @@ mod watch;
 
 pub use document::{assemble, Document, Input, CONFIG_FILE, DEFAULT_STYLE};
 
+use access::{Access, Refusal};
 use compile::Compiler;
 use template::Template;
 
@@ -150,11 +151,14 @@ fn new_template(spec: &Path, from: Option<&Path>) -> Result<()> {
 }
 
 /// Text for the terminal. Control characters, which a document can hold, could
-/// change its title or hide other lines.
+/// change its title or hide other lines. The marks of the direction of the text
+/// could show a name in another order: `a\u{202e}fdp.exe` looks like `aexe.pdf`.
 pub fn printable(text: &str) -> String {
     text.chars()
         .map(|c| match c {
             '\n' | '\t' => c,
+            '\u{61c}' | '\u{200e}' | '\u{200f}' => '\u{fffd}',
+            '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => '\u{fffd}',
             c if c.is_control() => '\u{fffd}',
             c => c,
         })
@@ -173,7 +177,13 @@ fn tell(text: &str) {
 
 /// Name of a file in the messages, always on one line.
 fn shown(path: &Path) -> String {
-    printable(&path.display().to_string()).replace(['\n', '\t'], "\u{fffd}")
+    one_line(&path.display().to_string())
+}
+
+/// Text of a document in a message. A second line could be taken for another
+/// message.
+fn one_line(text: &str) -> String {
+    printable(text).replace(['\n', '\t'], "\u{fffd}")
 }
 
 /// `-`, for the standard input or output.
@@ -273,9 +283,37 @@ fn plan(args: &Args) -> Result<Vec<Job>> {
         });
     }
     if !args.dry_run {
+        check_links(args, &jobs)?;
         check_outputs(&jobs)?;
     }
     Ok(jobs)
+}
+
+/// Refuses a PDF whose place is chosen by a link, unless the user named it. The
+/// folder of a document received from someone can hold a `report.pdf` that leads
+/// to any file of the user, which would be replaced.
+fn check_links(args: &Args, jobs: &[Job]) -> Result<()> {
+    for job in jobs {
+        let Output::File(output) = &job.output else {
+            continue;
+        };
+        if args.output.as_ref() == Some(output) || !output.is_symlink() {
+            continue;
+        }
+        let folder = match output.parent() {
+            Some(folder) if !folder.as_os_str().is_empty() => folder,
+            _ => Path::new("."),
+        };
+        let place = folder.join(output.file_name().unwrap_or_default());
+        if Access::new(folder).resolve(&place) == Err(Refusal::Outside) {
+            bail!(
+                "{} is a link that leads out of its folder: to write there, give the \
+                 file with --output",
+                shown(output)
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Refuses to lose an input or a PDF.
@@ -398,15 +436,19 @@ impl<'a> Run<'a> {
             }
         })?;
         for warning in &document.warnings {
-            say(&format!("warning: {}", self.place(name, warning)));
+            say(&format!(
+                "warning: {}",
+                self.place(name, &one_line(warning))
+            ));
         }
         if let Some(config) = &document.config {
             if self.configs.insert(config.clone()) {
-                say(&format!("note: settings read from {}", config.display()));
+                say(&format!("note: settings read from {}", shown(config)));
             }
         }
         if !document.attached.is_empty() {
-            let files = document.attached.join(", ");
+            let files: Vec<String> = document.attached.iter().map(|f| one_line(f)).collect();
+            let files = files.join(", ");
             say(&format!(
                 "note: {}",
                 self.place(name, &format!("attached files: {files}"))
@@ -447,6 +489,14 @@ impl<'a> Run<'a> {
                 tell(&text);
             }
             return Ok(());
+        }
+        if let Output::File(path) = &job.output {
+            if compiler.uses(path) {
+                bail!(
+                    "the PDF of {name} would replace a file that the document uses: {}",
+                    shown(path)
+                );
+            }
         }
         let bytes = compiler.pdf(&doc).context(failure)?;
         match &job.output {

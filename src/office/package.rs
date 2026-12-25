@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::io::Read;
 use std::path::Path;
+use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use roxmltree::{Document, ParsingOptions};
@@ -30,14 +31,22 @@ pub(super) const MAX_DEPTH: usize = 256;
 pub(super) const MAX_ATTRIBUTES: usize = 1000;
 /// Columns of a table. Word stops at 63.
 pub(super) const MAX_COLUMNS: usize = 100;
+/// Name of a style or of a file, in bytes. Word stops at 253 characters.
+pub(super) const MAX_NAME: usize = 1000;
 /// Tab stops of a paragraph, as in Word.
 pub(super) const MAX_TABS: usize = 64;
 /// Colors of a gradient.
 pub(super) const MAX_STOPS: usize = 64;
 /// Pixels recolored in one file.
 pub(super) const MAX_PIXELS: u64 = 100_000_000;
+/// Pixels of an image, then of all those of one file.
+pub(super) const MAX_IMAGE: u64 = 100_000_000;
+pub(super) const MAX_IMAGES: u64 = 1_000_000_000;
 /// EMF and WMF images converted in one file.
 pub(super) const MAX_DRAWINGS: usize = 100;
+/// Bytes written for them, and time taken. A small one can ask for a lot.
+pub(super) const MAX_DRAWN: usize = 100 << 20;
+pub(super) const MAX_DRAWING_TIME: Duration = Duration::from_secs(20);
 
 /// Zip archive of an office document.
 pub struct Package {
@@ -174,7 +183,9 @@ impl Package {
 /// it compares those of an element with each other, and copies the namespaces
 /// of an element to those inside that declare their own.
 pub(super) fn is_reasonable(xml: &str) -> bool {
-    let attributes = |tag: &str| tag.matches("=\"").count() + tag.matches("='").count();
+    // Spaces can follow the sign.
+    let is_quoted = |value: &&str| value.trim_start().starts_with(['"', '\'']);
+    let attributes = |tag: &str| tag.split('=').skip(1).filter(is_quoted).count();
     if xml.split('<').any(|tag| attributes(tag) > MAX_ATTRIBUTES) {
         return false;
     }

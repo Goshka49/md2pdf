@@ -147,7 +147,7 @@ fn is_unsafe(c: char) -> bool {
     c.is_control()
         || "/\\:*?\"<>|".contains(c)
         // Marks that change the direction of the text, or that are not seen.
-        || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+        || matches!(c, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
 }
 
 fn check_name(name: &str) -> Result<()> {
