@@ -192,6 +192,15 @@ fn attributes_that_choke_the_parser_are_refused() {
     refused(dir.path(), &model, "too many attributes");
 }
 
+/// The same with a space before the values.
+#[test]
+fn spaced_attributes_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let list: String = (0..60_000).map(|i| format!(" a{i}= \"\"")).collect();
+    let model = word(dir.path(), &format!("<w:p{list}/>").repeat(8));
+    refused(dir.path(), &model, "too many attributes");
+}
+
 #[test]
 fn images_are_read_whatever_their_name() {
     let picture = image::RgbImage::new(20, 10);

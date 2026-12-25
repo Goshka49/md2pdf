@@ -181,7 +181,9 @@ impl Package {
 /// it compares those of an element with each other, and copies the namespaces
 /// of an element to those inside that declare their own.
 pub(super) fn is_reasonable(xml: &str) -> bool {
-    let attributes = |tag: &str| tag.matches("=\"").count() + tag.matches("='").count();
+    // Spaces can follow the sign.
+    let is_quoted = |value: &&str| value.trim_start().starts_with(['"', '\'']);
+    let attributes = |tag: &str| tag.split('=').skip(1).filter(is_quoted).count();
     if xml.split('<').any(|tag| attributes(tag) > MAX_ATTRIBUTES) {
         return false;
     }
