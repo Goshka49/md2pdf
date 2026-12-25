@@ -149,11 +149,16 @@ const MAX_DEPTH: usize = 50;
 /// Parses YAML. `None` if it is not a dictionary. `line_offset` is added to the
 /// line numbers of errors.
 fn parse(yaml: &str, line_offset: usize) -> Result<Option<Metadata>> {
-    // Trailing spaces and tabs mean nothing here, but a single tab is enough to
-    // make the parser fail.
+    // A single tab at the end of a line is enough to make the parser fail. Two
+    // spaces are a line break in the Markdown of a text.
     let clean: String = yaml
         .lines()
-        .map(|l| format!("{}\n", l.trim_end()))
+        .map(|line| {
+            let text = line.trim_end();
+            let end = &line[text.len()..];
+            let is_break = !text.is_empty() && end.chars().all(|c| c == ' ');
+            format!("{}\n", if is_break { line } else { text })
+        })
         .collect();
     let mut builder = Builder::default();
     // The events are read one by one: `load` calls itself for each group, and a
@@ -285,6 +290,13 @@ mod tests {
     fn invalid_yaml_reports_the_line_of_the_document() {
         let err = split("---\ntitle: a\nb: c: d\n---\n").unwrap_err();
         assert!(format!("{err:#}").contains("line 3"), "{err:#}");
+    }
+
+    #[test]
+    fn a_line_break_of_a_markdown_text_is_kept() {
+        let (meta, _) = split("---\nnote: |  \n  a  \n  b \t\n    \n  c\nx: y  \n---\n").unwrap();
+        assert_eq!(meta.text("note"), Some("a  \nb\n\nc\n"));
+        assert_eq!(meta.text("x"), Some("y"));
     }
 
     #[test]
