@@ -143,6 +143,11 @@ for target in "${targets[@]}"; do
         gzip -9n >"dist/$name.tar.gz"
       ;;
   esac
+
+  # The machines of the CI do not have room for the builds of all the targets.
+  if [ -n "${CI:-}" ]; then
+    rm -rf "${target_dir:?}/$target"
+  fi
 done
 
 (cd dist && sha256sum "md2pdf-$version-"* >SHA256SUMS)
