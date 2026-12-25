@@ -133,6 +133,26 @@ fn delimiters_of_any_size() {
 }
 
 #[test]
+fn symbols_are_those_of_latex() {
+    for (latex, shown) in [
+        (r"\bigstar", "★"),
+        (r"\star", "⋆"),
+        (r"\amalg", "⨿"),
+        (r"\coprod", "∐"),
+        (r"\preceq", "⪯"),
+        (r"\preccurlyeq", "≼"),
+        (r"\succeq", "⪰"),
+        (r"\succcurlyeq", "≽"),
+        (r"\operatorname{lim\,sup}", "limsup"),
+        (r"\operatorname*{lim\,sup}", "limsup"),
+    ] {
+        let out = render(&format!("${latex}$"));
+        assert_eq!(out.warnings, [""; 0], "{latex}");
+        assert!(out.text.contains(shown), "{latex}: {}", out.text);
+    }
+}
+
+#[test]
 fn environments_of_lines() {
     for (environment, columns) in [
         ("align", ""),

@@ -289,7 +289,7 @@ sym approxeq approx.eq
 sym prec prec
 sym precapprox prec.approx
 sym preceq prec.eq
-sym preccurlyeq prec.eq
+sym preccurlyeq prec.curly.eq
 sym npreceq prec.eq.not
 sym precnapprox prec.napprox
 sym nprec prec.not
@@ -298,7 +298,7 @@ sym precsim prec.tilde
 sym succ succ
 sym succapprox succ.approx
 sym succeq succ.eq
-sym succcurlyeq succ.eq
+sym succcurlyeq succ.curly.eq
 sym nsucceq succ.eq.not
 sym succnapprox succ.napprox
 sym nsucc succ.not
@@ -393,7 +393,7 @@ sym diamonds diamond.stroked
 sym diamondsuit diamond.stroked
 sym lozenge lozenge.stroked
 sym blacklozenge lozenge.filled
-sym bigstar star.stroked
+sym bigstar star.filled
 sym longmapsto arrow.r.long.bar
 sym nRightarrow arrow.r.double.not
 sym hookrightarrow arrow.r.hook
@@ -470,7 +470,7 @@ sym ae æ
 sym alef aleph
 sym alefsym aleph
 sym aleph aleph
-sym amalg product.co
+sym amalg ⨿
 sym asymp ≍
 sym circeq ≗
 sym colon texcolon
