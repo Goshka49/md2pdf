@@ -879,3 +879,14 @@ fn formulas_of_the_titles_have_a_text() {
         }
     }
 }
+
+/// The PDF/UA standard asks for a text on each one.
+#[test]
+fn formulas_side_by_side_have_a_text() {
+    for title in ["$\\alpha$$\\beta$", "$\\alpha${}$\\beta$"] {
+        let sources = format!("@book{{a, title = {{On {title}}}}}");
+        let out = try_with(&sources, "bibliography: s.bib", "[@a]").unwrap();
+        assert_eq!(out.formulas, ["\"\\\\alpha \\\\beta\""], "{title}");
+        out.shows("𝛼𝛽");
+    }
+}

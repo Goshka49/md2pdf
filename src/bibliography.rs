@@ -705,7 +705,17 @@ fn title_formulas<'e>(entry: &'e Entry, formulas: &mut Vec<&'e str>) {
 
 fn clean_text(text: &FormatString, math: bool) -> FormatString {
     let clean = |text: &ChunkedString| {
-        let chunks = text.0.iter().map(|chunk| match chunk.kind {
+        // Typst reads two formulas side by side as a single one.
+        let mut chunks: Vec<StringChunk> = Vec::new();
+        for chunk in text.0.iter().filter(|chunk| !chunk.is_empty()) {
+            match chunks.last_mut() {
+                Some(last) if (last.kind, chunk.kind) == (ChunkKind::Math, ChunkKind::Math) => {
+                    last.value = format!("{} {}", last.value, chunk.value);
+                }
+                _ => chunks.push(chunk.clone()),
+            }
+        }
+        let chunks = chunks.into_iter().map(|chunk| match chunk.kind {
             ChunkKind::Math => formula(&chunk.value, math),
             kind => StringChunk {
                 value: without_commands(&chunk.value),
