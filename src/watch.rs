@@ -248,7 +248,7 @@ fn can_look(path: &Path, access: Option<&Access>) -> bool {
 }
 
 fn read_settings(path: &Path) -> Option<Metadata> {
-    meta::parse_file(&std::fs::read_to_string(path).ok()?).ok()
+    meta::parse_file(&String::from_utf8(disk::read(path).ok()?).ok()?).ok()
 }
 
 /// Calls `found` with each text of a setting that can be a path.

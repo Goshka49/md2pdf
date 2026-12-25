@@ -68,10 +68,23 @@ impl Access {
         if is_network(path) && !self.contains(path) {
             return Err(Refusal::Outside);
         }
-        match path.canonicalize() {
-            Ok(full) if self.contains(&full) => Ok(full),
-            Err(_) if self.contains(&real_place(&normalize(path))) => Err(Refusal::Missing),
-            _ => Err(Refusal::Outside),
+        let full = match path.canonicalize() {
+            Ok(full) => full,
+            // `../no-folder/../docs/a.png`: that this folder outside does not exist
+            // is not told.
+            Err(_) => {
+                let place = real_place(path, MAX_LINKS);
+                match place.canonicalize() {
+                    Ok(full) => full,
+                    Err(_) if self.contains(&place) => return Err(Refusal::Missing),
+                    Err(_) => return Err(Refusal::Outside),
+                }
+            }
+        };
+        if self.contains(&full) {
+            Ok(full)
+        } else {
+            Err(Refusal::Outside)
         }
     }
 
@@ -80,17 +93,33 @@ impl Access {
     }
 }
 
-/// Canonical place of a file that does not exist: the links of its folders are
-/// followed.
-fn real_place(path: &Path) -> PathBuf {
+/// Links that lead to a link, as most systems count them.
+const MAX_LINKS: usize = 40;
+
+/// Canonical place of a file that does not exist: all the links are followed, even
+/// one that leads to nothing.
+fn real_place(path: &Path, links: usize) -> PathBuf {
     let found = path
         .ancestors()
-        .skip(1)
         .find_map(|dir| Some((dir, dir.canonicalize().ok()?)));
-    match found {
-        Some((dir, real)) => real.join(path.strip_prefix(dir).unwrap_or(path)),
-        None => path.to_path_buf(),
+    let Some((dir, mut place)) = found else {
+        return path.to_path_buf();
+    };
+    let mut rest = path.strip_prefix(dir).unwrap_or(path).components();
+    while let Some(part) = rest.next() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                place.pop();
+            }
+            part => place.push(part),
+        }
+        if let (Ok(target), true) = (place.read_link(), links > 0) {
+            place.pop();
+            return real_place(&place.join(target).join(rest.as_path()), links - 1);
+        }
     }
+    place
 }
 
 /// Path without `.` and `..`, whether it exists or not.
@@ -106,6 +135,16 @@ pub fn normalize(path: &Path) -> PathBuf {
         }
     }
     out
+}
+
+/// Place that a refused path names, for a message. A link gives the one that it
+/// leads to: this is what has to be allowed.
+pub fn target(path: &Path) -> PathBuf {
+    if !is_network(path) && path.is_symlink() {
+        real_place(path, MAX_LINKS)
+    } else {
+        normalize(path)
+    }
 }
 
 /// Whether a path only goes down: no `..`, root or drive.
@@ -177,6 +216,49 @@ mod tests {
         let short = dir.path().join("short");
         assert_eq!(access.resolve(&short.join("no")), Err(Refusal::Missing));
         assert_eq!(access.resolve(&short.join("link")), Err(Refusal::Outside));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_does_not_tell_what_exists_outside() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let docs = root.join("docs");
+        fs::create_dir(&docs).unwrap();
+        fs::create_dir_all(root.join("other/yes")).unwrap();
+        fs::write(root.join("other/file"), "x").unwrap();
+        fs::write(docs.join("a.png"), "x").unwrap();
+        let access = Access::new(&docs);
+        // Links to something, then to nothing.
+        for (name, target) in [
+            ("file", "../other/file"),
+            ("no-file", "../other/none"),
+            ("chain", "no-file"),
+            ("yes", "../other/yes"),
+            ("no", "../other/no"),
+        ] {
+            symlink(target, docs.join(name)).unwrap();
+        }
+        for name in [
+            "file", "no-file", "chain", "yes/a", "no/a", "yes/../b", "no/../b",
+        ] {
+            let found = access.resolve(&docs.join(name));
+            assert_eq!(found, Err(Refusal::Outside), "{name}");
+        }
+        // The file is in the folder, whatever is on the way.
+        for way in ["yes", "no", "file"] {
+            let path = docs.join(format!("../other/{way}/../../docs/a.png"));
+            assert_eq!(access.resolve(&path), Ok(docs.join("a.png")), "{way}");
+            symlink(&path, docs.join(format!("way-{way}"))).unwrap();
+            let link = docs.join(format!("way-{way}"));
+            assert_eq!(access.resolve(&link), Ok(docs.join("a.png")), "{way}");
+        }
+        // A link that stays inside, and links that go round in circles.
+        symlink("later.png", docs.join("early")).unwrap();
+        symlink("round", docs.join("round")).unwrap();
+        assert_eq!(access.resolve(&docs.join("early")), Err(Refusal::Missing));
+        assert_eq!(access.resolve(&docs.join("round")), Err(Refusal::Missing));
     }
 
     #[test]
