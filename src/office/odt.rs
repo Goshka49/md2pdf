@@ -12,7 +12,7 @@ use super::model::{
     height, plain, Align, Block, Cell, Fill, Heading, Line, Model, Page, Par, ParStyle, Placed,
     Point, Role, Run, Section, Segment, Shape, Stroke, Table, TableStyle, TextStyle,
 };
-use super::package::{Package, MAX_COLUMNS, MAX_NAME, MAX_STOPS, MAX_TABS};
+use super::package::{Package, MAX_COLUMNS, MAX_NAME, MAX_NODES, MAX_STOPS, MAX_TABS};
 use super::read::{
     align, chain, describe, description, has_look, is_drawn, known_shape, line, style_work,
     table_look, valign, whole_image, Inline,
@@ -605,7 +605,10 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
         };
         let bullets = styled(["List_20_Bullet", "List_20_1"]);
         let numbers = styled(["List_20_Number", "Numbering_20_1"]);
+        // Lists can share a definition, which is read again for each one.
+        let mut left = MAX_NODES;
         self.lists.finish([bullets, numbers], |(list, style)| {
+            left = left.checked_sub(self.list_style(list)?.descendants().len())?;
             self.list(list, style, adds_spaces)
         })
     }
@@ -617,11 +620,15 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
             .find_map(|s| s.list.clone())
     }
 
-    fn list(&self, name: &str, style: &str, adds_spaces: bool) -> Option<List> {
+    fn list_style(&self, name: &str) -> Option<Node<'d, 'i>> {
         let get = |scope| self.list_styles.get(&(scope, name.to_string()));
-        let node = get(Scope::Content).or_else(|| get(Scope::Common))?;
+        get(Scope::Content).or_else(|| get(Scope::Common)).copied()
+    }
+
+    fn list(&self, name: &str, style: &str, adds_spaces: bool) -> Option<List> {
+        let node = self.list_style(name)?;
         let levels: Vec<Level> = (0..MAX_LEVELS)
-            .map_while(|level| self.level(*node, level))
+            .map_while(|level| self.level(node, level))
             .collect();
         if levels.is_empty() {
             return None;

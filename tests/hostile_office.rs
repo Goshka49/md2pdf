@@ -266,6 +266,19 @@ fn small_files_do_not_take_a_long_time() {
     let table = format!("<table:table><table:table-row>{cells}</table:table-row></table:table>");
     let model = libre(dir.path(), &styles, &table, &[]);
     refused(dir.path(), &model, "too complex");
+
+    // Lists that share a large definition without any level.
+    let items: String = (1..1100)
+        .map(|i| ITEM.replace("numId w:val=\"1\"", &format!("numId w:val=\"{i}\"")))
+        .collect();
+    let numbers: String = (1..1100)
+        .map(|i| format!("<w:num w:numId=\"{i}\"><w:abstractNumId w:val=\"0\"/></w:num>"))
+        .collect();
+    let shared = format!(
+        "<w:abstractNum w:abstractNumId=\"0\">{}</w:abstractNum>{numbers}",
+        "<x/>".repeat(1_500_000)
+    );
+    assert!(import(&numbered(dir.path(), &items, "", &shared)));
 }
 
 #[test]

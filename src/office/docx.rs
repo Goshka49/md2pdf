@@ -13,7 +13,7 @@ use super::model::{
     Role, Run, Section, Segment, Shape, Stroke, Table, TableStyle, TextStyle,
 };
 use super::numbering::{indents, Numbering};
-use super::package::{Package, MAX_NAME, MAX_STOPS, MAX_TABS};
+use super::package::{Package, MAX_NAME, MAX_NODES, MAX_STOPS, MAX_TABS};
 use super::read::{
     align, chain, describe, description, has_look, is_drawn, known_shape, line, style_work,
     table_look, valign, whole_image, Inline,
@@ -584,7 +584,11 @@ impl Reader<'_> {
     fn lists(&self, numbering: &Numbering, adds_spaces: bool) -> [Option<List>; 2] {
         let styled = ["list bullet", "list number"]
             .map(|name| self.styled_list(numbering, name, adds_spaces));
+        // Lists can share a definition, which is read again for each one.
+        let mut left = MAX_NODES;
         self.lists.finish(styled, |(num, style)| {
+            let shared = numbering.definition(num, |style| self.linked_list(style))?;
+            left = left.checked_sub(shared.descendants().len())?;
             self.list(numbering, num, 0, style, adds_spaces)
         })
     }

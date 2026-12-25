@@ -16,6 +16,8 @@ const MAX_LINKS: usize = 20;
 pub struct Numbering<'a, 'i> {
     nums: HashMap<&'a str, Node<'a, 'i>>,
     shared: HashMap<&'a str, Node<'a, 'i>>,
+    /// Styles that hold the levels of an `abstractNum` in its place.
+    links: HashMap<&'a str, &'a str>,
 }
 
 impl<'a, 'i> Numbering<'a, 'i> {
@@ -23,6 +25,7 @@ impl<'a, 'i> Numbering<'a, 'i> {
         let mut found = Numbering {
             nums: HashMap::new(),
             shared: HashMap::new(),
+            links: HashMap::new(),
         };
         for node in doc.descendants().filter(Node::is_element) {
             let (map, key) = match node.tag_name().name() {
@@ -33,6 +36,10 @@ impl<'a, 'i> Numbering<'a, 'i> {
             if let Some(id) = attr(node, key) {
                 map.entry(id).or_insert(node);
             }
+        }
+        for (id, node) in &found.shared {
+            let link = child(*node, "numStyleLink").and_then(|n| attr(n, "val"));
+            found.links.extend(link.map(|style| (*id, style)));
         }
         found
     }
@@ -47,10 +54,10 @@ impl<'a, 'i> Numbering<'a, 'i> {
         let mut num = num.to_string();
         for _ in 0..MAX_LINKS {
             let id = child(*self.nums.get(num.as_str())?, "abstractNumId")?;
-            let shared = *self.shared.get(attr(id, "val")?)?;
-            match child(shared, "numStyleLink").and_then(|n| attr(n, "val")) {
+            let id = attr(id, "val")?;
+            match self.links.get(id) {
                 Some(style) => num = linked(style)?,
-                None => return Some(shared),
+                None => return self.shared.get(id).copied(),
             }
         }
         None
