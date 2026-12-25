@@ -36,6 +36,9 @@ pub(super) const MAX_TABS: usize = 64;
 pub(super) const MAX_STOPS: usize = 64;
 /// Pixels recolored in one file.
 pub(super) const MAX_PIXELS: u64 = 100_000_000;
+/// Pixels of an image, then of all those of one file.
+pub(super) const MAX_IMAGE: u64 = 100_000_000;
+pub(super) const MAX_IMAGES: u64 = 1_000_000_000;
 /// EMF and WMF images converted in one file.
 pub(super) const MAX_DRAWINGS: usize = 100;
 

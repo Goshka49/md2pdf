@@ -193,6 +193,49 @@ fn attributes_that_choke_the_parser_are_refused() {
 }
 
 #[test]
+fn images_are_read_whatever_their_name() {
+    let picture = image::RgbImage::new(20, 10);
+    let mut jpeg = Cursor::new(Vec::new());
+    picture
+        .write_to(&mut jpeg, image::ImageFormat::Jpeg)
+        .unwrap();
+    let jpeg = jpeg.into_inner();
+    let linked = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"9\" height=\"9\">\
+         <image width=\"5\" height=\"5\" href=\"other.png\"/></svg>";
+    let show = |id: &str| {
+        format!(
+            "<w:r><w:drawing><wp:inline><wp:extent cx=\"127000\" cy=\"127000\"/><a:graphic>\
+             <a:graphicData><a:pic><a:blip r:embed=\"{id}\"/></a:pic></a:graphicData></a:graphic>\
+             </wp:inline></w:drawing></w:r>"
+        )
+    };
+    let link = |id: &str| format!("<Relationship Id=\"{id}\" Type=\"x/image\" Target=\"{id}\"/>");
+    let body = format!(
+        "<w:p><w:r><w:t>Cover</w:t></w:r>{}{}{}{}</w:p>{PAGE_BREAK}{BODY}",
+        show("a.png"),
+        show("b.png"),
+        show("c.svg"),
+        show("d.jpg")
+    );
+    let links = ["a.png", "b.png", "c.svg", "d.jpg"].map(link).concat();
+    let parts: [(&str, &[u8]); 4] = [
+        ("word/a.png", &jpeg),
+        ("word/b.png", b"not an image"),
+        ("word/c.svg", linked.as_bytes()),
+        ("word/d.jpg", &jpeg[..30]),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let model = word_with(dir.path(), &body, "", &links, &parts);
+    let folder = try_import(dir.path(), &model).unwrap();
+    let images: Vec<_> = std::fs::read_dir(folder.join("images"))
+        .unwrap()
+        .map(|file| file.unwrap().file_name())
+        .collect();
+    assert_eq!(images, ["image-1.jpg"]);
+    assert!(render(dir.path()).contains("Cover"));
+}
+
+#[test]
 fn deep_nesting_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     for (open, inner, close) in [
