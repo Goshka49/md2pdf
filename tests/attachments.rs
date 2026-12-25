@@ -132,6 +132,7 @@ fn wrong_settings_are_explained() {
         "..",
         "C:a",
         "a\\u202Evsc.exe",
+        "a\\u061Cb.csv",
         "a\\0b",
     ] {
         let setting = format!("attachments: {{ file: data.csv, name: \"{name}\" }}");
