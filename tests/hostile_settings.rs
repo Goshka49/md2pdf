@@ -177,6 +177,40 @@ fn many_groups_inside_each_other_do_not_crash() {
     }
 }
 
+/// The document can show any setting: a link would let it read other files.
+#[cfg(unix)]
+#[test]
+fn shared_settings_are_not_read_through_a_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let docs = dir.path().join("docs");
+    std::fs::create_dir(&docs).unwrap();
+    let secret = format!("password: {SECRET}\n");
+    std::fs::write(dir.path().join("secret.yaml"), secret).unwrap();
+    let link = docs.join("md2pdf.yaml");
+    std::os::unix::fs::symlink("../secret.yaml", &link).unwrap();
+    std::fs::create_dir(docs.join("in")).unwrap();
+    for input in ["docs/doc.md", "docs/in/doc.md"] {
+        std::fs::write(
+            dir.path().join(input),
+            "---\nfooter: $password$\n---\n# T\n",
+        )
+        .unwrap();
+        let out = md2pdf(dir.path(), &[input]);
+        let messages = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{messages}");
+        assert!(messages.contains("--allow"), "{messages}");
+        assert!(!messages.contains(SECRET), "{messages}");
+        let out = md2pdf(dir.path(), &[input, "--allow", "."]);
+        assert!(out.status.success(), "{out:?}");
+    }
+    // A link that stays in the folder.
+    std::fs::remove_file(&link).unwrap();
+    std::fs::write(docs.join("shared.yaml"), "author: Ana\n").unwrap();
+    std::os::unix::fs::symlink("shared.yaml", &link).unwrap();
+    let out = md2pdf(dir.path(), &["docs/doc.md"]);
+    assert!(out.status.success(), "{out:?}");
+}
+
 /// Files of the template made from a LibreOffice document with this body.
 fn import(body: &str) -> String {
     let dir = tempfile::tempdir().unwrap();
