@@ -222,6 +222,50 @@ fn small_files_do_not_take_a_long_time() {
         .map(|i| format!("<w:sdt><w:sdtPr><w:dataBinding w:xpath=\"n{i}\"/></w:sdtPr><w:sdtContent/></w:sdt>"))
         .collect();
     assert!(import(&word(dir.path(), &format!("<w:p>{controls}</w:p>"))));
+
+    // Styles that take long to resolve, for many paragraphs.
+    let tabs = |kind: &str| -> String {
+        let tab = |i| format!("<w:tab w:val=\"{kind}\" w:pos=\"{}\"/>", i * 100);
+        (0..64).map(tab).collect()
+    };
+    let (set, cleared) = (tabs("left"), tabs("clear"));
+    let style = |id: String, parent: String, tabs: &str| {
+        format!(
+            "<w:style w:type=\"paragraph\" w:styleId=\"{id}\"><w:basedOn w:val=\"{parent}\"/>\
+             <w:pPr><w:tabs>{tabs}</w:tabs></w:pPr></w:style>"
+        )
+    };
+    let mut styles = style("s0".into(), "s1".into(), &cleared);
+    for i in 1..20 {
+        styles += &style(format!("s{i}"), format!("s{}", i + 1), &set);
+    }
+    let body = "<w:p><w:pPr><w:pStyle w:val=\"s0\"/></w:pPr></w:p>".repeat(300_000);
+    let model = word_with(dir.path(), &body, &styles, "", &[]);
+    refused(dir.path(), &model, "too complex");
+    let long = "x".repeat(1_000_000);
+    let mut styles = style("s0".into(), format!("{long}0"), "");
+    for i in 0..15 {
+        styles += &style(format!("{long}{i}"), format!("{long}{}", i + 1), "");
+    }
+    assert!(import(&word_with(dir.path(), &body, &styles, "", &[])));
+
+    // Cells whose styles hold many properties.
+    let properties: String = (0..900)
+        .map(|i| format!(" a{i}=\"{}\"", &long[..1000]))
+        .collect();
+    let styles: String = (0..20)
+        .map(|i| {
+            format!(
+                "<style:style style:name=\"s{i}\" style:family=\"table-cell\" \
+                 style:parent-style-name=\"s{}\"><x{properties}/></style:style>",
+                i + 1
+            )
+        })
+        .collect();
+    let cells = "<table:table-cell table:style-name=\"s0\"/>".repeat(300_000);
+    let table = format!("<table:table><table:table-row>{cells}</table:table-row></table:table>");
+    let model = libre(dir.path(), &styles, &table, &[]);
+    refused(dir.path(), &model, "too complex");
 }
 
 #[test]

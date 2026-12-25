@@ -1,7 +1,8 @@
 //! What the Word and LibreOffice readers do in the same way.
 
 use super::model::{
-    Align, Block, Image, Par, Placed, Point, Run, Segment, Shape, Stroke, Table, TableStyle,
+    Align, Block, Image, Par, ParStyle, Placed, Point, Run, Segment, Shape, Stroke, Table,
+    TableStyle,
 };
 use super::xml::clean;
 
@@ -46,6 +47,13 @@ pub fn chain<'s, S>(first: Option<&'s S>, parent: impl Fn(&'s S) -> Option<&'s S
         next = parent(style);
     }
     chain
+}
+
+/// Work to resolve a style of a chain, for each paragraph that uses it: next to
+/// nothing in a real document. `names` are those that the style holds.
+pub fn style_work<'s>(par: &ParStyle, names: impl IntoIterator<Item = &'s String>) -> usize {
+    let names: usize = names.into_iter().map(String::len).sum();
+    1 + names / 64 + par.tabs.len() + par.cleared_tabs.as_ref().map_or(0, Vec::len)
 }
 
 /// Line that is drawn, even when it is very thin or its color is automatic.

@@ -13,7 +13,7 @@ use super::metafile;
 use super::model::Table;
 use super::package::{
     is_deeper, is_reasonable, Package, MAX_COLUMNS, MAX_DEPTH, MAX_DRAWINGS, MAX_DRAWING_TIME,
-    MAX_DRAWN, MAX_IMAGE, MAX_IMAGES, MAX_PIXELS,
+    MAX_DRAWN, MAX_IMAGE, MAX_IMAGES, MAX_NAME, MAX_PIXELS,
 };
 use super::xml::clean;
 
@@ -46,6 +46,10 @@ impl Images {
     /// Copies an image and returns its path in the template folder, or `None`
     /// if Typst cannot display it.
     pub(super) fn add(&mut self, package: &mut Package, path: &str) -> Option<String> {
+        // Longer than any path of a document.
+        if path.len() > MAX_NAME {
+            return None;
+        }
         if let Some(name) = self.names.get(path) {
             return name.clone();
         }

@@ -12,10 +12,10 @@ use super::model::{
     height, plain, Align, Block, Cell, Fill, Heading, Line, Model, Page, Par, ParStyle, Placed,
     Point, Role, Run, Section, Segment, Shape, Stroke, Table, TableStyle, TextStyle,
 };
-use super::package::{Package, MAX_COLUMNS, MAX_STOPS, MAX_TABS};
+use super::package::{Package, MAX_COLUMNS, MAX_NAME, MAX_STOPS, MAX_TABS};
 use super::read::{
-    align, chain, describe, description, has_look, is_drawn, known_shape, line, table_look, valign,
-    whole_image, Inline,
+    align, chain, describe, description, has_look, is_drawn, known_shape, line, style_work,
+    table_look, valign, whole_image, Inline,
 };
 use super::xml::{attr, child, find, font_name, font_size, hex, language, length, number, path};
 
@@ -420,7 +420,8 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
                             all.extend(props(n));
                         }
                     }
-                    let own = |key| attr(node, key).filter(|v| !v.is_empty());
+                    let own =
+                        |key| attr(node, key).filter(|v| !v.is_empty() && v.len() <= MAX_NAME);
                     let style = Style {
                         name: name.to_string(),
                         parent: own("parent-style-name").map(str::to_string),
@@ -490,6 +491,16 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
         chain
     }
 
+    /// Counts the work to resolve a style. False once the file is refused.
+    fn count_style(&mut self, family: &str, name: &str) -> bool {
+        let work = |s: &&Style| {
+            let names = s.parent.iter().chain(&s.master).chain(&s.list);
+            style_work(&s.par, names.chain(s.props.keys()).chain(s.props.values()))
+        };
+        let work: usize = self.chain(family, name).iter().map(work).sum();
+        self.package.count(work / 4)
+    }
+
     /// Full look of a paragraph style, or of a text style when `family` is
     /// `text`.
     fn style(&self, family: &str, name: &str) -> (TextStyle, ParStyle) {
@@ -508,9 +519,12 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
         (text, par)
     }
 
-    fn props(&self, family: &str, name: Option<&str>) -> Props {
-        let mut out = Props::new();
-        for style in self.chain(family, name.unwrap_or("")).iter().rev() {
+    fn props(&mut self, family: &str, name: Option<&str>) -> Props {
+        let (mut out, name) = (Props::new(), name.unwrap_or(""));
+        if self.package.refused.is_some() || !self.count_style(family, name) {
+            return out;
+        }
+        for style in self.chain(family, name).iter().rev() {
             out.extend(style.props.clone());
         }
         out
@@ -924,6 +938,9 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
             .map(str::to_string)
             .or_else(|| self.shape_text.clone())
             .unwrap_or_else(|| "Standard".to_string());
+        if !self.count_style("paragraph", &name) {
+            return Vec::new();
+        }
         let (text, style) = self.style("paragraph", &name);
         self.package.count(style.tabs.len());
         let break_after = self.get("paragraph", &name).is_some_and(|s| s.break_after);
@@ -966,6 +983,9 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
                 "span" => {
                     let mut style = base.clone();
                     if let Some(name) = attr(node, "style-name") {
+                        if !self.count_style("text", name) {
+                            return;
+                        }
                         for s in self.chain("text", name).iter().rev() {
                             style.merge(&s.text);
                             if let (Some(size), Some(scale)) = (style.size, s.scale) {
@@ -1279,7 +1299,9 @@ impl<'d, 'i> Reader<'_, 'd, 'i> {
             let width = get("stroke-width").and_then(length).unwrap_or(0.0);
             line(width, color)
         };
-        self.shape_text = attr(node, "text-style-name").map(str::to_string);
+        self.shape_text = attr(node, "text-style-name")
+            .filter(|name| name.len() <= MAX_NAME)
+            .map(str::to_string);
         let text = self.blocks_in_shape(text_box.unwrap_or(node));
         self.shape_text = None;
         let drawn = |b: &Block| matches!(b, Block::Par(p) if !p.runs.is_empty());

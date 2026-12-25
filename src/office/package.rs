@@ -31,6 +31,8 @@ pub(super) const MAX_DEPTH: usize = 256;
 pub(super) const MAX_ATTRIBUTES: usize = 1000;
 /// Columns of a table. Word stops at 63.
 pub(super) const MAX_COLUMNS: usize = 100;
+/// Name of a style or of a file, in bytes. Word stops at 253 characters.
+pub(super) const MAX_NAME: usize = 1000;
 /// Tab stops of a paragraph, as in Word.
 pub(super) const MAX_TABS: usize = 64;
 /// Colors of a gradient.
