@@ -1306,7 +1306,7 @@ impl<'e> Builder<'e> {
             return false;
         };
         match event {
-            Md::Text(t) | Md::Code(t) => capture.text.push_str(t),
+            Md::Text(t) | Md::Code(t) => capture.text.push_str(&t.replace(ESCAPED_AT, "@")),
             Md::InlineMath(t) => capture.text.push_str(&format!("${t}$")),
             Md::DisplayMath(t) => capture.text.push_str(&format!("$${t}$$")),
             Md::SoftBreak | Md::HardBreak => capture.text.push('\n'),

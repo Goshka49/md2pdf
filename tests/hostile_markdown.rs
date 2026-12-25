@@ -854,3 +854,21 @@ fn heading_in_a_footnote_does_not_take_the_target_of_a_link() {
     let out = render("[a](#b) c[^1]\n\n[^1]: # x\n\n# b\n\n# y");
     assert!(out.source.contains("= b <heading-1>"), "{}", out.source);
 }
+
+#[test]
+fn a_nul_character_never_hides_nor_runs_the_text() {
+    // Both were read as the marks of the line numbers.
+    let escaped = render("a <code>x \\@b</code> after\n\nlast");
+    assert_eq!(squeeze(&escaped.text), "ax@bafterlast");
+    let link = render("a [](#%00) after\n\nlast");
+    assert!(squeeze(&link.text).ends_with("afterlast"), "{}", link.text);
+    for code in [
+        "[](#%00) <code>\\@#panic() //</code>",
+        "[](#%00) <code>\\@#raw(read(\"secret.txt\")) //</code>",
+        "[](#%00) <samp>&#0;\\@#panic() //</samp>",
+    ] {
+        let out = render(code);
+        assert!(!out.text.contains(SECRET), "{}", out.source);
+        assert!(out.text.contains("//"), "{}", out.source);
+    }
+}
