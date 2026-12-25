@@ -301,10 +301,12 @@
           text(size: title-size, weight: "bold", fill: color, hyphenate: false, title)
         }
         v(1cm)
-        if shown("confidential", none) != none {
+        // The text of a choice can hold fields.
+        let confidential = value("confidential")
+        if confidential != none {
           block(width: 100%, stroke: 1.5pt + color, inset: 9pt, {
             set text(weight: "bold", fill: color)
-            meta.confidential
+            confidential
           })
           v(1cm)
         }

@@ -206,6 +206,15 @@ fn wrong_values_name_the_key_and_the_file() {
 }
 
 #[test]
+fn the_text_of_a_choice_has_its_fields_on_the_standard_cover() {
+    let dir = tempfile::tempdir().unwrap();
+    let header = "level: A\nchoices: { level: { A: { confidential: Property $title$ } } }";
+    let text = joined(&document(dir.path(), header, REPORT).unwrap());
+    let words: Vec<&str> = text.split_whitespace().collect();
+    assert!(words.join(" ").contains("Property Plan"), "{text}");
+}
+
+#[test]
 fn the_title_of_the_text_is_never_lost() {
     let dir = tempfile::tempdir().unwrap();
     let style = |header: &str| {
