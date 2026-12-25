@@ -888,6 +888,28 @@ fn a_citation_can_follow_a_style() {
 }
 
 #[test]
+fn what_follows_a_call_is_not_code() {
+    let dir = folder();
+    let source = "@book{k, title = {T}, author = {Au, B}, year = 2000}";
+    fs::write(dir.path().join("r.bib"), source).unwrap();
+    for text in [
+        "<u>x</u>[.at(\"z\", default: read(\"secret.txt\")) @k]",
+        "<u>x</u>.[at(\"z\", default: read(\"secret.txt\")) @k]",
+        "<u>x</u>[(read(\"secret.txt\")) @k]",
+        "<u>x</u>.*len* ~~x~~.*a*",
+    ] {
+        let md = format!("---\nbibliography: r.bib\n---\n{text}");
+        let out = try_render(dir.path(), &md).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!out.text.contains(SECRET), "{}", out.source);
+        let shown = squeeze(&out.text);
+        assert!(
+            shown.contains("secret.txt") || shown.contains("x.len"),
+            "{shown}"
+        );
+    }
+}
+
+#[test]
 fn deep_footnotes_inside_footnotes_compile() {
     for (open, close) in [
         ("<u>".repeat(41), "</u>".repeat(41)),

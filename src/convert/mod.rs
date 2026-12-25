@@ -963,6 +963,15 @@ impl<'a, 'e> TypstWriter<'a, 'e> {
         self.out.push_str(&text);
     }
 
+    /// Ends a `#f[...]` call, maybe with a point after it, before something else
+    /// than a text: a citation can start with `.name(...)`, and `._a_` is a name.
+    fn end_call(&mut self) {
+        let call = self.out.strip_suffix('.').unwrap_or(&self.out);
+        if ends_with_call(call) {
+            self.out.insert(call.len(), ';');
+        }
+    }
+
     fn line_break(&mut self) {
         self.out.push_str(if self.in_heading {
             "#linebreak();"
@@ -1089,7 +1098,10 @@ impl<'a, 'e> TypstWriter<'a, 'e> {
         match event {
             Some(Event::Text(t)) => self.text(&t),
             Some(Event::Code(c)) => self.raw_inline(&c),
-            Some(Event::Cite(citation)) => self.cite(&citation),
+            Some(Event::Cite(citation)) => {
+                self.end_call();
+                self.cite(&citation);
+            }
             Some(Event::Math { latex, display }) => {
                 self.math(&latex, display);
                 for label in before_math.iter().filter(|_| display) {
@@ -1099,7 +1111,10 @@ impl<'a, 'e> TypstWriter<'a, 'e> {
             Some(Event::SoftBreak) => self.out.push(' '),
             Some(Event::HardBreak) => self.line_break(),
             Some(Event::Start(Tag::Strong)) => self.styled(it, '*', "strong"),
-            Some(Event::Start(Tag::Emphasis)) => self.styled(it, '_', "emph"),
+            Some(Event::Start(Tag::Emphasis)) => {
+                self.end_call();
+                self.styled(it, '_', "emph");
+            }
             Some(Event::Start(Tag::Style(function))) => {
                 self.out.push_str(&format!("#{function}["));
                 self.inline(it);
