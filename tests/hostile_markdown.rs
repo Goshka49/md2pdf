@@ -882,3 +882,24 @@ fn a_citation_can_follow_a_style() {
     let out = try_render(dir.path(), md).unwrap_or_else(|e| panic!("{e}"));
     assert!(out.text.contains("asee"), "{}", out.text);
 }
+
+#[test]
+fn deep_footnotes_inside_footnotes_compile() {
+    for (open, close) in [
+        ("<u>".repeat(41), "</u>".repeat(41)),
+        ("3. ".repeat(20), String::new()),
+        (
+            "x ".to_string() + &"<table><tr><td>".repeat(2) + &"<u>".repeat(12),
+            String::new(),
+        ),
+    ] {
+        let mut md = "a[^0]\n\n".to_string();
+        for i in 0..8 {
+            md.push_str(&format!("[^{i}]: {open}note[^{}]{close}\n\n", i + 1));
+        }
+        md.push_str("[^8]: end");
+        let out = render(&md);
+        assert!(out.text.contains("note"), "{md}");
+        assert!(out.warnings.iter().any(|w| w.contains("too many")), "{md}");
+    }
+}

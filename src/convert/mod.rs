@@ -361,6 +361,8 @@ struct TypstWriter<'a, 'e> {
     footnote_labels: HashMap<String, (usize, bool)>,
     repeated_footnotes: HashSet<String>,
     footnote_depth: usize,
+    /// Depth of the current lines of text, and of the styles inside.
+    inline_depth: usize,
     /// Line of the Markdown being written.
     line: usize,
     warnings: Vec<(usize, String)>,
@@ -424,6 +426,7 @@ impl<'a, 'e> TypstWriter<'a, 'e> {
             footnote_labels: HashMap::new(),
             repeated_footnotes: HashSet::new(),
             footnote_depth: 0,
+            inline_depth: 0,
             line: 1,
             warnings: Vec::new(),
             pending_sep: false,
@@ -1064,12 +1067,14 @@ impl<'a, 'e> TypstWriter<'a, 'e> {
 
     /// Renders inline events up to the next end or nested block.
     fn inline(&mut self, it: &mut Events<'e>) {
+        self.inline_depth += 1;
         while it
             .peek()
             .is_some_and(|event| *event != Event::End && !event.is_block())
         {
             self.inline_step(it);
         }
+        self.inline_depth -= 1;
     }
 
     /// Consumes and renders one inline element.
@@ -1222,6 +1227,9 @@ impl<'a, 'e> TypstWriter<'a, 'e> {
     fn footnote_at(&mut self, name: &str) {
         /// Notes inside each other. Typst refuses a document with too many.
         const MAX_DEPTH: usize = 8;
+        /// Levels of code around a note. Typst reads 256 of them, and a note can
+        /// hold about 100.
+        const MAX_LEVEL: usize = 140;
         if let Some((n, in_heading)) = self.footnote_labels.get(name) {
             // The table of contents shows the headings before.
             let place = if *in_heading { "last" } else { "first" };
@@ -1233,7 +1241,9 @@ impl<'a, 'e> TypstWriter<'a, 'e> {
             ));
             return;
         }
-        if self.footnote_depth >= MAX_DEPTH {
+        // The brackets and what they hold, and the calls around a cell.
+        let level = 2 * (self.nested + self.inline_depth) + 6 * self.tables;
+        if self.footnote_depth >= MAX_DEPTH || level > MAX_LEVEL {
             self.warn(format!(
                 "too many footnotes inside each other: {name} is not shown"
             ));
