@@ -434,3 +434,39 @@ fn a_pipe_in_the_folder_does_not_block_the_program() {
         assert!(err.contains(message), "{md}: {err}");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn the_links_of_a_template_do_not_leave_its_folder() {
+    let home = Home::new();
+    let link = |to: &str, from: &str| {
+        let from = home.path(from);
+        fs::create_dir_all(from.parent().unwrap()).unwrap();
+        let _ = fs::remove_file(&from);
+        std::os::unix::fs::symlink(home.path(to), from).unwrap();
+    };
+    home.write("other/settings.yaml", format!("footer: {SECRET}\n"));
+    home.write("other/fonts/a.ttf", "");
+    let md = "---\ntemplate: ./brand\n---\ntext\n";
+    let refused = |md: &str, args: &[&str]| {
+        home.refuses(md, args);
+        home.accepts(md, &[args, &["--allow", "other"]].concat());
+    };
+    link("other/settings.yaml", "docs/brand/template.yaml");
+    refused(md, &[]);
+    refused("text\n", &["-t", "./docs/brand"]);
+    fs::remove_file(home.path("docs/brand/template.yaml")).unwrap();
+    home.write("docs/brand/template.yaml", "toc: false\n");
+    // Fonts: the folder, a file, and a folder reached through another link.
+    link("other/fonts", "docs/brand/fonts");
+    refused(md, &[]);
+    fs::remove_file(home.path("docs/brand/fonts")).unwrap();
+    link("other/fonts/a.ttf", "docs/brand/fonts/a.ttf");
+    refused(md, &[]);
+    fs::remove_file(home.path("docs/brand/fonts/a.ttf")).unwrap();
+    link("docs/brand/more", "docs/brand/fonts/more");
+    link("docs/brand/fonts", "docs/brand/more/back");
+    home.accepts(md, &[]);
+    link("other", "docs/brand/more/out");
+    refused(md, &[]);
+}

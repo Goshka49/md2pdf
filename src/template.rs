@@ -2,7 +2,7 @@
 //! (`template.typ`), and their assets.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
@@ -17,6 +17,9 @@ const VIRTUAL_DIR: &str = "@templates";
 /// Settings of a template written without code, applied to the `report`
 /// template.
 pub const SETTINGS: &str = "template.yaml";
+
+/// Folder of the fonts of a template.
+const FONTS: &str = "fonts";
 
 /// Starter template created by `--new-template`.
 const STARTER: &[(&str, &str)] = &[
@@ -122,9 +125,11 @@ impl Template {
     pub fn find(spec: &str, base_dir: &Path, limit: Option<&Access>) -> Result<Self> {
         if is_path(spec) {
             let dir = base_dir.join(spec);
-            if limit.is_some_and(|access| access.resolve(&dir) == Err(Refusal::Outside)) {
-                bail!("template: {}", outside(&dir));
-            }
+            let dir = match limit.map(|access| access.resolve(&dir)) {
+                Some(Err(Refusal::Outside)) => bail!("template: {}", outside(&dir)),
+                Some(Ok(found)) => found,
+                _ => dir,
+            };
             if !is_template(&dir) {
                 bail!(
                     "invalid template: {} contains neither {SETTINGS} nor template.typ",
@@ -227,6 +232,11 @@ impl Template {
             return Ok(Default::default());
         };
         let path = dir.join(SETTINGS);
+        if let Some(access) = &self.access {
+            check_links(&path, access, &mut BTreeSet::new())?;
+            // Typst searches all the folder for fonts, without `read`.
+            check_links(&dir.join(FONTS), access, &mut BTreeSet::new())?;
+        }
         if !path.is_file() {
             return Ok((Metadata::default(), dir.clone()));
         }
@@ -289,9 +299,27 @@ impl Template {
     pub fn font_dir(&self) -> Option<PathBuf> {
         self.dir
             .as_ref()
-            .map(|d| d.join("fonts"))
+            .map(|d| d.join(FONTS))
             .filter(|d| d.is_dir())
     }
+}
+
+/// Refuses a file or a folder, or what it holds, if a link leads out of what a
+/// template can read. `seen` holds the folders already checked: a link can go
+/// round in circles.
+fn check_links(path: &Path, access: &Access, seen: &mut BTreeSet<PathBuf>) -> Result<()> {
+    let real = match access.resolve(path) {
+        Ok(real) => real,
+        Err(Refusal::Missing) => return Ok(()),
+        Err(Refusal::Outside) => bail!("template: {}", outside(path)),
+    };
+    if !seen.insert(real.clone()) {
+        return Ok(());
+    }
+    for entry in std::fs::read_dir(real).into_iter().flatten().flatten() {
+        check_links(&entry.path(), access, seen)?;
+    }
+    Ok(())
 }
 
 /// Fonts of the templates shipped in the binary.
