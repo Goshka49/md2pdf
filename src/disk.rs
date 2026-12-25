@@ -49,6 +49,20 @@ fn to_real(path: &str, windows: bool) -> Option<String> {
     })
 }
 
+/// Content of a file that a document names. A pipe would block the program for
+/// ever, and a device may have no end.
+pub fn read(path: &Path) -> std::io::Result<Vec<u8>> {
+    let kind = path.metadata()?.file_type();
+    // Reading a folder gives the error of the system.
+    if kind.is_file() || kind.is_dir() {
+        return std::fs::read(path);
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        "not an ordinary file",
+    ))
+}
+
 /// Path that is the same for all the ways to write the place of a file, which may
 /// not exist yet.
 pub fn identity(path: &Path) -> PathBuf {

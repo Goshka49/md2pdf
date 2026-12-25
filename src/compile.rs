@@ -136,7 +136,7 @@ impl MdWorld {
             },
         };
         watch::note(&path);
-        match std::fs::read(&path) {
+        match disk::read(&path) {
             Ok(data) => Ok(Bytes::new(data)),
             Err(e) => Err(FileError::from_io(e, &path)),
         }

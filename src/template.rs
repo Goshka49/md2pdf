@@ -9,7 +9,7 @@ use anyhow::{bail, Context, Result};
 
 use crate::access::{is_below, Access, Refusal};
 use crate::meta::{self, Metadata};
-use crate::storage;
+use crate::{disk, storage};
 
 /// Prefix of templates in the virtual file tree seen by Typst.
 const VIRTUAL_DIR: &str = "@templates";
@@ -276,7 +276,7 @@ impl Template {
                 Refusal::Missing => std::io::ErrorKind::NotFound.into(),
                 Refusal::Outside => std::io::ErrorKind::PermissionDenied.into(),
             });
-            return Some(data.and_then(std::fs::read).map(Cow::Owned));
+            return Some(data.and_then(|path| disk::read(&path)).map(Cow::Owned));
         }
         let data = embedded(name).and_then(|files| files.iter().find(|(f, _)| *f == file));
         Some(match data {

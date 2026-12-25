@@ -377,3 +377,60 @@ fn a_document_does_not_read_the_folder_of_another_one() {
         }
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_pipe_in_the_folder_does_not_block_the_program() {
+    let home = Home::new();
+    let pipe = |name: &str| {
+        let path = home.path(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        assert!(Command::new("mkfifo").arg(path).status().unwrap().success());
+    };
+    pipe("docs/pipe");
+    pipe("docs/pipe.png");
+    pipe("docs/pipe.bib");
+    pipe("docs/brand/pipe");
+    let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'>\
+               <image href='pipe.png' width='9' height='9'/></svg>";
+    home.write("docs/in.svg", svg);
+    let read = "#let page(meta) = [#read(\"pipe\")]\n";
+    home.write("docs/cover.typ", read);
+    home.write("docs/brand/cover.typ", read);
+    home.write(
+        "docs/brand/template.typ",
+        "#let template(meta, body) = [#read(\"pipe\") #body]\n",
+    );
+    let page = "---\ntemplate: report\ntitle: T\ncover: cover.typ\n---\ntext\n";
+    for (md, message) in [
+        ("![](pipe.png)\n", "missing image: pipe.png"),
+        ("![](in.svg)\n", "unreadable image: in.svg"),
+        (page, "not an ordinary file"),
+        (
+            "---\ntemplate: ./brand\n---\ntext\n",
+            "not an ordinary file",
+        ),
+        ("---\nbibliography: pipe.bib\n---\ntext\n", "file not found"),
+    ] {
+        home.write("docs/doc.md", md);
+        let mut child = Command::new(env!("CARGO_BIN_EXE_md2pdf"))
+            .current_dir(home.path(""))
+            .env("HOME", home.path(""))
+            .env_remove("XDG_CONFIG_HOME")
+            .args(["docs/doc.md", "--dry-run"])
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let start = std::time::Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            if start.elapsed().as_secs() > 60 {
+                child.kill().unwrap();
+                panic!("{md}: the program is blocked");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let err = child.wait_with_output().unwrap().stderr;
+        let err = String::from_utf8(err).unwrap();
+        assert!(err.contains(message), "{md}: {err}");
+    }
+}
