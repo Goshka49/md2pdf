@@ -459,7 +459,13 @@ pub fn compile_doc(source: &str, access: &Access, template: &Template) -> Result
     lay_out(source, access, template)
 }
 
-/// The same for the source of a step of the conversion. What the next step has in
+/// Whether a document can be written as a PDF.
+pub fn can_export(source: &str, access: &Access) -> bool {
+    let doc = compile_doc(source, access, &Template::default());
+    doc.is_ok_and(|doc| pdf(&doc, &Standards::default().options()).is_ok())
+}
+
+/// `compile_doc` for the source of a step of the conversion. What the next step has in
 /// common with it is not laid out again.
 pub fn compile_step(
     source: &str,

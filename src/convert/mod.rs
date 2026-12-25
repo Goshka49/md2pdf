@@ -33,6 +33,7 @@ pub use bibliography::Citation;
 use bibliography::{cited, drop_broken, has_citation, limit_citations, read_citations, SourceList};
 pub use chapters::{convert_chapters, Chapter};
 use code::*;
+pub(crate) use images::check_image;
 use images::*;
 use mermaid::is_mermaid;
 use tables::*;

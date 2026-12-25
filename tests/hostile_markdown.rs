@@ -33,6 +33,10 @@ struct Output {
     source: String,
 }
 
+/// It says that it has 65535 pixels on each side, for a single one.
+const HUGE_GIF: &[u8] = b"GIF89a\xff\xff\xff\xff\x80\0\0\0\0\0\xff\xff\xff\
+    ,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;";
+
 /// Text of the document as laid out, and warnings.
 fn try_render(dir: &Path, md: &str) -> Result<Output, String> {
     let input = dir.join("doc.md");
@@ -784,9 +788,6 @@ fn unreadable_images_leave_a_placeholder() {
     let dir = folder();
     let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"9\" height=\"9\">";
     let linked = format!("{svg}<image href=\"nope.png\" width=\"5\" height=\"5\"/></svg>");
-    // It says that it has 65535 pixels on each side, for a single one.
-    const HUGE_GIF: &[u8] = b"GIF89a\xff\xff\xff\xff\x80\0\0\0\0\0\xff\xff\xff\
-        ,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;";
     let wrong: [(&str, &[u8], &str); 12] = [
         ("cut.png", &PNG[..PNG.len() / 2], "unreadable image"),
         ("text.png", b"hello", "unreadable image"),
@@ -946,4 +947,63 @@ fn huge_tables_and_numbers_compile_in_a_short_time() {
 
     let list = render("<ol start=\"18446744073709551615\"><li>a</li><li>b</li></ol>");
     assert_eq!(squeeze(&list.text), "1.a2.b");
+}
+
+#[test]
+fn an_svg_does_not_hide_a_huge_image() {
+    use std::io::Write;
+
+    let dir = folder();
+    let svg = |inside: &str| {
+        format!("<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'>{inside}</svg>")
+    };
+    let image = |address: &str| svg(&format!("<image width='5' height='5' href='{address}'/>"));
+    let percent = |data: &[u8]| -> String { data.iter().map(|b| format!("%{b:02x}")).collect() };
+    let compressed = |text: &str| {
+        let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        out.write_all(text.as_bytes()).unwrap();
+        out.finish().unwrap()
+    };
+    let bomb = compressed(&svg(&" ".repeat(60 << 20)));
+    let huge = image(&format!("data:image/gif,{}", percent(HUGE_GIF)));
+    let good = image(&format!("data:image/png,{}", percent(PNG)));
+    let write = |name: &str, data: &[u8]| fs::write(dir.path().join(name), data).unwrap();
+    write("huge.gif", HUGE_GIF);
+    write("bomb.svgz", &bomb);
+    let inside = format!("data:image/svg+xml,{}", percent(&bomb));
+    write("inside.svg", image(&inside).as_bytes());
+    write("huge.svg", huge.as_bytes());
+    write("linked.svg", image("huge.gif").as_bytes());
+    write("good.svg", good.as_bytes());
+    write("good.svgz", &compressed(&good));
+    write("good-link.svg", image("ok.png").as_bytes());
+    let address = |svg: &str| format!("data:image/svg+xml,{}", percent(svg.as_bytes()));
+
+    for (wrong, problem) in [
+        ("bomb.svgz", "image too large"),
+        ("inside.svg", "image too large"),
+        ("huge.svg", "image too large"),
+        ("linked.svg", "image too large"),
+        (&address(&huge), "image too large"),
+    ] {
+        let out = try_render(dir.path(), &format!("![]({wrong})\n")).unwrap();
+        assert_eq!(out.warnings.len(), 1, "{wrong:.40}: {:?}", out.warnings);
+        assert!(out.warnings[0].contains(problem), "{:?}", out.warnings);
+    }
+    for good in ["good.svg", "good.svgz", "good-link.svg", &address(&good)] {
+        let out = try_render(dir.path(), &format!("![]({good})\n")).unwrap();
+        assert!(out.warnings.is_empty(), "{good:.40}: {:?}", out.warnings);
+    }
+}
+
+#[test]
+fn a_folder_can_have_the_name_of_those_of_the_program() {
+    let dir = folder();
+    let place = dir.path().join("@templates/report");
+    fs::create_dir_all(&place).unwrap();
+    fs::write(place.join("a.png"), PNG).unwrap();
+    for path in ["@templates/report/a.png", "./@templates/report/a.png"] {
+        let out = try_render(dir.path(), &format!("![]({path})\n")).unwrap();
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+    }
 }

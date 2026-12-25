@@ -77,7 +77,8 @@ see [Files that a document can read](settings.md#files-that-a-document-can-read)
 An image can also be written in the document, as `data:image/png;base64,...` (PNG,
 JPEG, GIF, WebP or SVG, up to 20 MB).
 
-An image of more than 268 million pixels (16,384 × 16,384) is not shown.
+An image of more than 268 million pixels (16,384 × 16,384) is not shown, nor a
+compressed SVG (`.svgz`) that holds more than 50 MB.
 
 ## Tables
 

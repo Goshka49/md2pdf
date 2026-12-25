@@ -13,7 +13,7 @@ use anyhow::{bail, Context, Result};
 
 use crate::access::{normalize, Access, Refusal};
 use crate::choices;
-use crate::convert::{convert, ConvertOptions};
+use crate::convert::{check_image, convert, ConvertOptions};
 use crate::disk;
 use crate::escape::escape_string;
 use crate::meta::{Metadata, Value};
@@ -204,7 +204,7 @@ pub fn render(
     let mut notes = Vec::new();
     for (key, value) in &mut meta.0 {
         if let ("logo", Value::Text(path)) = (key.as_str(), &mut *value) {
-            *path = disk::virtual_path(Path::new(path));
+            *path = picture(path, opts).context("logo")?;
         } else if PAGES.contains(&key.as_str()) {
             let Value::Map(map) = value else { continue };
             for (k, v) in map {
@@ -214,7 +214,7 @@ pub fn render(
                         path, key, opts, access, &mut check, &mut notes,
                     )?);
                 } else if k == "background" {
-                    *v = Value::Text(disk::virtual_path(Path::new(path)));
+                    *v = Value::Text(picture(path, opts).with_context(|| key.clone())?);
                 }
             }
         } else if key == "page" {
@@ -227,7 +227,7 @@ pub fn render(
                         )?);
                     }
                     Value::Text(path) if k.starts_with("background") => {
-                        *path = disk::virtual_path(Path::new(path));
+                        *path = picture(path, opts).context("page")?;
                     }
                     _ => {}
                 }
@@ -255,6 +255,19 @@ pub fn render(
     }
     warnings.extend(notes);
     Ok(())
+}
+
+/// Typst path of an image or PDF file. The message about one that cannot be read
+/// names it, and a small file cannot fill the memory.
+fn picture(path: &str, opts: &ConvertOptions) -> Result<String> {
+    let source = disk::virtual_path(Path::new(path));
+    // Typst refuses the others.
+    if let Ok(file) = opts.access.resolve(Path::new(path)) {
+        if let Err(problem) = check_image(&source, &file, &opts.access) {
+            bail!("{problem}: {path}");
+        }
+    }
+    Ok(source)
 }
 
 fn page_content(

@@ -1,5 +1,7 @@
 //! Images: search, checks and markup.
 
+use std::io::Read;
+
 use super::*;
 use crate::watch;
 
@@ -139,12 +141,15 @@ impl<'e> TypstWriter<'_, 'e> {
                 }
                 _ => continue,
             };
-            // Typst reads neither `\` nor what is above the document folder.
+            // Typst reads neither `\` nor what is above the document folder. The
+            // names that start with `@` are those of the program.
             let outside = Path::new(&candidate).is_absolute()
                 || candidate.contains('\\')
-                || Path::new(&candidate)
-                    .components()
-                    .any(|c| c == Component::ParentDir);
+                || Path::new(&candidate).components().any(|part| match part {
+                    Component::ParentDir => true,
+                    Component::Normal(name) => name.to_string_lossy().starts_with('@'),
+                    _ => false,
+                });
             let source = if outside || self.opts.absolute_images {
                 disk::virtual_path(&full)
             } else {
@@ -299,8 +304,8 @@ pub(super) const UNSUPPORTED: &str = "unsupported image format";
 /// The size limit of a JPEG only appears when the PDF is written.
 pub(super) const MAX_JPEG: u32 = 16_384;
 
-/// Image written in its address, after `data:`.
-pub(super) fn data_image(url: &str) -> Result<Found, &'static str> {
+/// Content of an address, after `data:`.
+fn data_bytes(url: &str) -> Result<Vec<u8>, &'static str> {
     const MAX: usize = remote::MAX_SIZE;
 
     let (kind, content) = url.split_once(',').ok_or(UNREADABLE)?;
@@ -316,6 +321,12 @@ pub(super) fn data_image(url: &str) -> Result<Found, &'static str> {
     if data.len() > MAX {
         return Err(TOO_LARGE);
     }
+    Ok(data)
+}
+
+/// Image written in its address, after `data:`.
+pub(super) fn data_image(url: &str) -> Result<Found, &'static str> {
+    let data = data_bytes(url)?;
     let data = Bytes::new(data);
     let checked = check_content(&data)?;
     let Some(ImageFormat::Raster(RasterFormat::Exchange(format))) = ImageFormat::detect(&data)
@@ -379,7 +390,9 @@ pub(super) fn check_content(data: &Bytes) -> Result<remote::Checked, &'static st
             if !is_self_contained(svg) {
                 return Err(UNREADABLE);
             }
-            SvgImage::new(data.clone()).map_err(|_| UNREADABLE)?;
+            // Nor can it use the access of a document.
+            let source = || format!("bytes(\"{}\")", escape_string(&svg.replace(MARK, "")));
+            check_svg(data, source, None, &Access::default())?;
             Ok(remote::Checked {
                 extension: "svg",
                 size: None,
@@ -463,7 +476,7 @@ pub(super) fn encode_base64(data: &[u8]) -> String {
 /// Checks that Typst can read an image: it would refuse the whole document. A
 /// document is converted twice, and can repeat an image: each file is checked
 /// once.
-pub(super) fn check_image(source: &str, path: &Path, access: &Access) -> Result<(), &'static str> {
+pub(crate) fn check_image(source: &str, path: &Path, access: &Access) -> Result<(), &'static str> {
     type File = (PathBuf, u64, Option<SystemTime>, Access);
     type Results = BTreeMap<File, Result<(), &'static str>>;
     /// Results, and when they were found: a file that an SVG shows can change
@@ -497,7 +510,7 @@ pub(super) fn check_image(source: &str, path: &Path, access: &Access) -> Result<
 /// Loads an image as Typst does. Typst remembers it: the compilation does not
 /// decode it again.
 pub(super) fn load_image(source: &str, path: &Path, access: &Access) -> Result<(), &'static str> {
-    let data = Bytes::new(std::fs::read(path).map_err(|_| UNREADABLE)?);
+    let data = Bytes::new(disk::read(path).map_err(|_| UNREADABLE)?);
     // As in Typst, the extension comes first.
     let format = match source.rsplit_once('.').map_or("", |(_, ext)| ext) {
         "png" => ExchangeFormat::Png.into(),
@@ -508,11 +521,7 @@ pub(super) fn load_image(source: &str, path: &Path, access: &Access) -> Result<(
         "pdf" => VectorFormat::Pdf.into(),
         _ => ImageFormat::detect(&data).ok_or(UNSUPPORTED)?,
     };
-    // A PDF, or the files an SVG links to, can only be read by a compilation.
-    let compiles = || {
-        let image = format!("#image(\"{}\")", escape_string(source));
-        compile::compile_doc(&image, access, &Template::default()).is_ok()
-    };
+    let typst_source = || format!("\"{}\"", escape_string(source));
     if matches!(format, ImageFormat::Raster(_)) && is_huge(&data) {
         return Err(TOO_LARGE);
     }
@@ -522,13 +531,84 @@ pub(super) fn load_image(source: &str, path: &Path, access: &Access) -> Result<(
                 format != ExchangeFormat::Jpg || image.width().max(image.height()) <= MAX_JPEG
             }),
         ImageFormat::Raster(_) => false,
-        ImageFormat::Vector(VectorFormat::Pdf) => compiles(),
+        // A PDF can only be read by a compilation.
+        ImageFormat::Vector(VectorFormat::Pdf) => {
+            let image = format!("#image({})", typst_source());
+            compile::compile_doc(&image, access, &Template::default()).is_ok()
+        }
         ImageFormat::Vector(VectorFormat::Svg) => {
-            let linked = links_images(&data);
-            SvgImage::new(data).is_ok() && (!linked || compiles())
+            return check_svg(&data, typst_source, path.parent(), access);
         }
     };
     readable.then_some(()).ok_or(UNREADABLE)
+}
+
+/// Checks an SVG, whose Typst expression is `source`. One that is a file can show
+/// others of its `folder`.
+fn check_svg(
+    data: &Bytes,
+    source: impl Fn() -> String,
+    folder: Option<&Path>,
+    access: &Access,
+) -> Result<(), &'static str> {
+    let text = inflate(data)?;
+    let options = roxmltree::ParsingOptions {
+        allow_dtd: true,
+        ..Default::default()
+    };
+    let text = std::str::from_utf8(&text).map_err(|_| UNREADABLE)?;
+    let document =
+        roxmltree::Document::parse_with_options(text, options).map_err(|_| UNREADABLE)?;
+    let mut shows_images = false;
+    for node in document.descendants() {
+        if !matches!(node.tag_name().name(), "image" | "feImage") {
+            continue;
+        }
+        shows_images = true;
+        for address in node.attributes().filter(|a| a.name() == "href") {
+            let address = address.value().trim_start();
+            let shown = if let Some(url) = strip_scheme(address, "data:") {
+                data_bytes(url)?
+            } else {
+                // Typst tells what is wrong with a file that cannot be read.
+                let file = address.strip_prefix("file://").unwrap_or(address);
+                let file = folder.and_then(|folder| access.resolve(&folder.join(file)).ok());
+                file.and_then(|file| disk::read(&file).ok())
+                    .unwrap_or_default()
+            };
+            // An SVG in this one can be compressed too.
+            inflate(&shown)?;
+            if is_huge(&shown) {
+                return Err(TOO_LARGE);
+            }
+        }
+    }
+    drop(document);
+    SvgImage::new(data.clone()).map_err(|_| UNREADABLE)?;
+    // The files that it links to are only read by a compilation, and the images
+    // that it shows are only decoded when the PDF is written.
+    if shows_images && !compile::can_export(&format!("#image({})", source()), access) {
+        return Err(UNREADABLE);
+    }
+    Ok(())
+}
+
+/// Content of an SVG that can be compressed. A few bytes can hold gigabytes.
+fn inflate(data: &[u8]) -> Result<Cow<'_, [u8]>, &'static str> {
+    const MAX: usize = 50 << 20;
+
+    if !data.starts_with(&[0x1f, 0x8b]) {
+        return Ok(data.into());
+    }
+    let mut content = Vec::new();
+    flate2::read::GzDecoder::new(data)
+        .take(MAX as u64 + 1)
+        .read_to_end(&mut content)
+        .map_err(|_| UNREADABLE)?;
+    if content.len() > MAX {
+        return Err(TOO_LARGE);
+    }
+    Ok(content.into())
 }
 
 /// Whether an image of the disk takes gigabytes once decoded: a few bytes can say
@@ -539,19 +619,6 @@ fn is_huge(data: &[u8]) -> bool {
     let reader = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format();
     let size = reader.ok().and_then(|reader| reader.into_dimensions().ok());
     size.is_some_and(|(width, height)| u64::from(width) * u64::from(height) > MAX_PIXELS)
-}
-
-/// Whether an SVG may show other image files. Unknown if it is compressed.
-pub(super) fn links_images(svg: &[u8]) -> bool {
-    if svg.starts_with(&[0x1f, 0x8b]) {
-        return true;
-    }
-    let svg = String::from_utf8_lossy(svg);
-    svg.contains("image")
-        && svg.split("href").skip(1).any(|after| {
-            let value = after.trim_start_matches(|c: char| c.is_whitespace() || "='\"".contains(c));
-            !value.starts_with('#') && !value.starts_with("data:")
-        })
 }
 
 /// An image that exists or not, but that the document has no right to read.

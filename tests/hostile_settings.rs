@@ -319,3 +319,27 @@ fn a_page_break_inside_a_placeholder_is_accepted() {
         assert!(!cover.contains("Click"), "{inside}: {cover}");
     }
 }
+
+#[test]
+fn wrong_images_are_named_and_do_not_fill_the_memory() {
+    const HUGE_GIF: &[u8] = b"GIF89a\xff\xff\xff\xff\x80\0\0\0\0\0\xff\xff\xff\
+        ,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;";
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("huge.gif"), HUGE_GIF).unwrap();
+    std::fs::write(dir.path().join("text.png"), "hello").unwrap();
+    for (key, before, after) in [
+        ("logo", "logo: ", ""),
+        ("cover", "cover: ", ""),
+        ("last-page", "last-page: { background: ", " }"),
+        ("page", "page: { background: ", " }"),
+    ] {
+        for (file, problem) in [
+            ("huge.gif", "image too large"),
+            ("text.png", "unreadable image"),
+        ] {
+            let err = convert(dir.path(), &format!("{before}{file}{after}")).unwrap_err();
+            assert!(err.contains(&format!("{key}: {problem}: ")), "{err}");
+            assert!(err.contains(file), "{err}");
+        }
+    }
+}
