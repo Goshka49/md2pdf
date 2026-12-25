@@ -1,7 +1,7 @@
 //! YAML metadata at the top of the document.
 
 use anyhow::{anyhow, bail, Context, Result};
-use yaml_rust2::parser::{Event, EventReceiver, Parser};
+use yaml_rust2::parser::{Event, Parser};
 use yaml_rust2::scanner::TScalarStyle;
 
 use crate::escape::escape_string;
@@ -143,6 +143,9 @@ pub fn parse_file(yaml: &str) -> Result<Metadata> {
     parse(yaml, 0)?.context("a YAML dictionary (`key: value`) is expected")
 }
 
+/// Groups and lists inside each other. Typst refuses about a hundred.
+const MAX_DEPTH: usize = 50;
+
 /// Parses YAML. `None` if it is not a dictionary. `line_offset` is added to the
 /// line numbers of errors.
 fn parse(yaml: &str, line_offset: usize) -> Result<Option<Metadata>> {
@@ -153,15 +156,28 @@ fn parse(yaml: &str, line_offset: usize) -> Result<Option<Metadata>> {
         .map(|l| format!("{}\n", l.trim_end()))
         .collect();
     let mut builder = Builder::default();
-    Parser::new_from_str(&clean)
-        .load(&mut builder, false)
-        .map_err(|e| {
+    // The events are read one by one: `load` calls itself for each group, and a
+    // small file with thousands of them would end the program.
+    let mut parser = Parser::new_from_str(&clean);
+    loop {
+        let (event, place) = parser.next_token().map_err(|e| {
             anyhow!(
                 "invalid YAML, line {}: {}",
                 e.marker().line() + line_offset,
                 e.info()
             )
         })?;
+        if matches!(event, Event::DocumentEnd | Event::StreamEnd) {
+            break;
+        }
+        builder.on_event(event);
+        if builder.stack.len() > MAX_DEPTH {
+            bail!(
+                "invalid YAML, line {}: more than {MAX_DEPTH} groups inside each other",
+                place.line() + line_offset
+            );
+        }
+    }
     if builder.has_alias {
         bail!("YAML aliases (`*name`) are not supported");
     }
@@ -201,9 +217,7 @@ impl Builder {
             },
         }
     }
-}
 
-impl EventReceiver for Builder {
     fn on_event(&mut self, ev: Event) {
         match ev {
             Event::Scalar(text, style, ..) => {
@@ -271,5 +285,19 @@ mod tests {
     fn invalid_yaml_reports_the_line_of_the_document() {
         let err = split("---\ntitle: a\nb: c: d\n---\n").unwrap_err();
         assert!(format!("{err:#}").contains("line 3"), "{err:#}");
+    }
+
+    #[test]
+    fn groups_inside_each_other_have_a_limit() {
+        for yaml in [
+            format!("a:\n  {}x", "- ".repeat(100_000)),
+            format!("{}x: 1", "? ".repeat(100_000)),
+            format!("a: {}1{}", "{a: ".repeat(100), "}".repeat(100)),
+        ] {
+            let err = format!("{:#}", parse_file(&yaml).unwrap_err());
+            assert!(err.contains("more than 50 groups"), "{err}");
+        }
+        let deep = format!("a: {}{}", "[".repeat(49), "]".repeat(49));
+        assert!(parse_file(&deep).is_ok());
     }
 }

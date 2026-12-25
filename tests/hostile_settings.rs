@@ -159,6 +159,24 @@ fn choices_that_repeat_each_other_do_not_fill_the_memory() {
     assert_eq!(count, 1, "{messages}");
 }
 
+#[test]
+fn many_groups_inside_each_other_do_not_crash() {
+    let dir = tempfile::tempdir().unwrap();
+    for settings in [
+        format!("a:\n  {}x", "- ".repeat(50_000)),
+        format!("{}x: 1", "? ".repeat(50_000)),
+        format!("a: {}1{}", "{a: ".repeat(120), "}".repeat(120)),
+    ] {
+        let err = convert(dir.path(), &settings).unwrap_err();
+        assert!(err.contains("groups inside each other"), "{err}");
+    }
+    for (open, close) in [("{a: ", "}"), ("[", "]"), ("{a: [", "]}")] {
+        let count = 49 / close.len();
+        let deepest = format!("a: {}1{}", open.repeat(count), close.repeat(count));
+        convert(dir.path(), &format!("{deepest}\nfooter: $a$")).unwrap();
+    }
+}
+
 /// Files of the template made from a LibreOffice document with this body.
 fn import(body: &str) -> String {
     let dir = tempfile::tempdir().unwrap();
