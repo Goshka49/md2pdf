@@ -2,7 +2,8 @@
 // 2.0, see LICENSE). A command that is not here is refused. Each line gives how
 // the command is read, its name, then what is written for Typst.
 
-// sym: symbol without argument.
+// sym: symbol without argument. A delimiter is escaped: Typst would search the one
+// that closes it.
 sym , thin
 sym thinspace thin
 sym > med
@@ -29,10 +30,10 @@ sym vert texbar
 sym Vert texdoublebar
 sym lparen paren.l
 sym rparen paren.r
-sym lceil ⌈
-sym rceil ⌉
-sym lfloor ⌊
-sym rfloor ⌋
+sym lceil \⌈
+sym rceil \⌉
+sym lfloor \⌊
+sym rfloor \⌋
 sym alpha alpha
 sym beta beta
 sym gamma gamma
@@ -196,8 +197,8 @@ sym mapsto |->
 sym infty oo
 sym lbrack bracket.l
 sym rbrack bracket.r
-sym lgroup ⟮
-sym rgroup ⟯
+sym lgroup \⟮
+sym rgroup \⟯
 sym llbracket bracket.stroked.l
 sym rrbracket bracket.stroked.r
 sym angle angle
@@ -577,16 +578,16 @@ sym imageof ⊷
 sym infin infinity
 sym intercal ⊺
 sym intop integral
-sym lBrace ⦃
+sym lBrace \⦃
 sym ldotp .
 sym leadsto arrow.r.squiggly
 sym lessapprox ⪅
 sym lesseqqgtr ⪋
-sym llcorner ⌞
+sym llcorner \⌞
 sym llless <<<
 sym lnapprox ⪉
 sym lneq ⪇
-sym lrcorner ⌟
+sym lrcorner \⌟
 sym lq quote.l.single
 sym Lsh ↰
 sym maltese maltese
@@ -605,7 +606,7 @@ sym oslash ⊘
 sym owns in.rev
 sym pitchfork ⋔
 sym ratio colon
-sym rBrace ⦄
+sym rBrace \⦄
 sym real Re
 sym Reals RR
 sym reals RR
@@ -654,10 +655,10 @@ sym thetasym theta.alt
 sym Uarr arrow.t.double
 sym uArr arrow.t.double
 sym uarr arrow.t
-sym ulcorner ⌜
+sym ulcorner \⌜
 sym unlhd lt.closed.eq
 sym unrhd gt.closed.eq
-sym urcorner ⌝
+sym urcorner \⌝
 sym varpropto prop
 sym varsubsetneq subset.neq
 sym varsubsetneqq ⫋

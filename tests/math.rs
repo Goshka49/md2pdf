@@ -109,6 +109,29 @@ fn usual_formulas() {
     ]);
 }
 
+/// A delimiter can be alone in the argument of a command.
+#[test]
+fn delimiters_of_any_size() {
+    let mut formulas = Vec::new();
+    for (left, right) in [
+        ("lceil", "rceil"),
+        ("lfloor", "rfloor"),
+        ("lgroup", "rgroup"),
+        ("lBrace", "rBrace"),
+        ("llcorner", "lrcorner"),
+        ("ulcorner", "urcorner"),
+        ("langle", "rangle"),
+        ("lbrace", "rbrace"),
+    ] {
+        formulas.push(format!(r"\bigl\{left} x \bigr\{right}"));
+        formulas.push(format!(r"\left\{left} x \right."));
+        formulas.push(format!(r"\left\{left} \frac{{a}}{{b}} \right\{right}"));
+        formulas.push(format!(r"[\{left} x) \frac{{\{left}}}{{2}}"));
+    }
+    let formulas: Vec<&str> = formulas.iter().map(String::as_str).collect();
+    assert_formulas(&formulas);
+}
+
 #[test]
 fn environments_of_lines() {
     for (environment, columns) in [
