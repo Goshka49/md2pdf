@@ -525,6 +525,40 @@ fn the_fields_run_no_code() {
     render("ieee", body).hides("TOPSECRET");
 }
 
+/// The place of a citation in a caption cannot be written elsewhere, where the
+/// citation would end the string of the description or of the file.
+#[test]
+fn the_texts_of_an_image_run_no_code() {
+    let dir = folder(SOURCES);
+    let key = "+str(panic(sys.version))+";
+    fs::write(
+        dir.path().join("t.yml"),
+        format!("\"{key}\":\n  type: book\n  title: T\n"),
+    )
+    .unwrap();
+    let png = include_bytes!("fixtures/1x1.png");
+    fs::write(dir.path().join("i.png"), png).unwrap();
+    let mut images = vec![
+        "![\u{1}0\u{1}](i.png \"First [@{KEY}]\")",
+        "![\u{1}0\u{1}](i.png)\n![b \u{1}1\u{1}](i.png \"First [@{KEY}] [@{KEY}, \u{1}0\u{1}]\")",
+        "![a](i.png \"First \u{1}0\u{1} [@{KEY}] \u{1}\")",
+        "![](i.png \"First [@{KEY}] \u{1}0\u{1}\")",
+        "![a](\u{1}0\u{1}.png \"First [@{KEY}]\")\n\nFirst",
+    ];
+    // A name that Windows refuses.
+    if cfg!(unix) {
+        fs::write(dir.path().join("\u{1}0\u{1}.png"), png).unwrap();
+        images.push("![a](%010%01.png \"First [@{KEY}]\")");
+    }
+    for image in images {
+        let image = image.replace("KEY", key);
+        let md = format!("---\nbibliography: t.yml\n---\n\n{image}\n");
+        fs::write(dir.path().join("doc.md"), md).unwrap();
+        let out = run(dir.path(), &["doc.md"], &[]).unwrap_or_else(|e| panic!("{image}: {e:#}"));
+        out.shows("First");
+    }
+}
+
 #[test]
 fn addresses_follow_the_rule_of_the_links() {
     for url in [

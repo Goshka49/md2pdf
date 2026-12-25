@@ -627,38 +627,43 @@ impl TypstWriter<'_, '_> {
 
     /// Writes images whose captions can hold citations. The captions are written
     /// as texts: a number stands there for each citation.
-    pub(super) fn cited_images(&mut self, mut images: Vec<(Image, usize)>) {
-        let mut citations = Vec::new();
-        for (image, line) in &mut images {
-            self.line = *line;
-            if !self.opts.bibliography.is_set() || !image.caption.contains(['@', ESCAPED_AT]) {
-                continue;
-            }
-            let caption = std::mem::take(&mut image.caption);
-            if image.alt.trim().is_empty() {
-                // The description of the image is a text: its citations stay as
-                // they are written.
-                image.alt = caption.replace(PLACE, "").replace(ESCAPED_AT, "@");
-            }
-            let mut start = 0;
-            for found in find(&caption, &self.opts.bibliography) {
-                match found.what.and_then(|citation| self.not_broken(citation)) {
-                    Ok(citation) => {
-                        let number = citations.len();
-                        let before = caption[start..found.at.start].replace(PLACE, "");
-                        image.caption.push_str(&before);
-                        image.caption.push_str(&format!("{PLACE}{number}{PLACE}"));
-                        citations.push(citation);
-                        start = found.at.end;
-                    }
-                    Err(problem) => self.warn(problem),
-                }
-            }
-            image.caption.push_str(&caption[start..].replace(PLACE, ""));
-            image.caption = image.caption.replace(ESCAPED_AT, "@");
+    pub(super) fn cited_images(&mut self, images: Vec<(Image, usize)>) {
+        for (image, line) in images {
+            self.cited_image(image, line);
         }
+    }
+
+    fn cited_image(&mut self, mut image: Image, line: usize) {
+        self.line = line;
+        if !self.opts.bibliography.is_set() || !image.caption.contains(['@', ESCAPED_AT]) {
+            return self.images(vec![(image, line)]);
+        }
+        let mut citations = Vec::new();
+        let caption = std::mem::take(&mut image.caption);
+        if image.alt.trim().is_empty() {
+            // The description of the image is a text: its citations stay as
+            // they are written.
+            image.alt = caption.replace(PLACE, "").replace(ESCAPED_AT, "@");
+        }
+        let mut start = 0;
+        for found in find(&caption, &self.opts.bibliography) {
+            match found.what.and_then(|citation| self.not_broken(citation)) {
+                Ok(citation) => {
+                    let number = citations.len();
+                    let before = caption[start..found.at.start].replace(PLACE, "");
+                    image.caption.push_str(&before);
+                    image.caption.push_str(&format!("{PLACE}{number}{PLACE}"));
+                    citations.push(citation);
+                    start = found.at.end;
+                }
+                Err(problem) => self.warn(problem),
+            }
+        }
+        image.caption.push_str(&caption[start..].replace(PLACE, ""));
+        image.caption = image.caption.replace(ESCAPED_AT, "@");
+        let shown = escape_text(&image.caption);
         let mut start = self.out.len();
-        self.images(images);
+        self.images(vec![(image, line)]);
         if citations.is_empty() {
             return;
         }
@@ -666,15 +671,21 @@ impl TypstWriter<'_, '_> {
         while !self.out.is_char_boundary(start) {
             start -= 1;
         }
-        let mut written = self.out.split_off(start);
-        for (number, citation) in citations.iter().enumerate() {
-            let before = std::mem::take(&mut self.out);
-            self.cite(citation);
-            let citation = std::mem::replace(&mut self.out, before);
-            let place = format!("{PLACE}{number}{PLACE}");
-            written = written.replacen(&place, &citation, 1);
+        // The caption is the last text of an image. The others, such as its name,
+        // can hold anything and are in strings: nothing is replaced there.
+        let Some(at) = self.out[start..].rfind(&shown) else {
+            return;
+        };
+        let after = self.out.split_off(start + at + shown.len());
+        self.out.truncate(start + at);
+        for (i, part) in shown.split(PLACE).enumerate() {
+            // A text, then the number of a citation, then a text...
+            match part.parse().ok().filter(|_: &usize| i % 2 == 1) {
+                Some(number) => self.cite(&citations[number]),
+                None => self.out.push_str(part),
+            }
         }
-        self.out.push_str(&written);
+        self.out.push_str(&after);
     }
 }
 
