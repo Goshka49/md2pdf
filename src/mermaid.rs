@@ -572,6 +572,10 @@ fn chosen_theme(source: &str) -> Option<&str> {
         let is_key = before.is_empty() || before.contains('{') || before.starts_with(['"', '\'']);
         let after = source[at + word.len()..].trim_start_matches(['"', '\'']);
         let value = after.trim_start().strip_prefix(':').filter(|_| is_key)?;
+        // Past the first word of the diagram, only a directive has settings.
+        if !before.starts_with("%%{") && !kind(&source[..line]).is_empty() {
+            return None;
+        }
         let value = value.trim_start_matches([' ', '"', '\'']);
         let end = value.find(|c: char| !c.is_ascii_alphanumeric());
         Some(&value[..end.unwrap_or(value.len())])

@@ -126,6 +126,22 @@ fn labels_with_html_stay_readable() {
     }
 }
 
+/// Only the header and the directives choose a theme.
+#[test]
+fn a_label_does_not_choose_the_theme() {
+    let label = render(&block("flowchart LR\nA{theme: dark}"));
+    let dark = "rgb(\"#1f2020\")";
+    assert!(!label.source.contains(dark), "{}", label.source);
+    for source in [
+        "%%{init: {'theme': 'dark'}}%%\nflowchart LR\nA",
+        "%%{init: {\n'theme': 'dark'\n}}%%\nflowchart LR\nA",
+        "flowchart LR\n%%{init: {'theme': 'dark'}}%%\nA",
+        "---\nconfig:\n  theme: dark\n---\nflowchart LR\nA",
+    ] {
+        assert!(render(&block(source)).source.contains(dark), "{source}");
+    }
+}
+
 #[test]
 fn common_configurations_are_accepted() {
     for source in [
