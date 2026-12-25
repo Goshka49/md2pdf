@@ -194,20 +194,30 @@ impl<'e> Part<'e> {
             mut warnings,
         } = html::read(markdown, definitions, opts.math);
         read_citations(&mut items, &opts.bibliography, &mut warnings);
-        let cited_title = first_heading(&items)
-            .filter(|(place, _)| has_citation(&items[place.clone()]))
-            .map(|(_, text)| text);
+        // What the title loses once it is a text.
+        let first = first_heading(&items).map(|(place, text)| {
+            let content = &items[place];
+            let has = |found: fn(&Event) -> bool| content.iter().any(|(event, _)| found(event));
+            let notes = has(|event| matches!(event, Event::FootnoteReference(_)));
+            let images = has(|event| matches!(event, Event::Image(_)));
+            let lost = [
+                (has_citation(content), "citation"),
+                (notes, "footnote"),
+                (images, "image"),
+            ];
+            (text, content[0].1, lost)
+        });
         let heading = opening_title(&items).map(|(_, text)| text);
         let title = if opts.extract_title {
             extract_title(&mut items, opts.title.as_deref(), opts.keep_heading)
         } else {
             None
         };
-        if title.is_some() && title == cited_title {
-            warnings.push((
-                1,
-                "citation in the title of the document: not shown".to_string(),
-            ));
+        if let Some((_, line, lost)) = first.filter(|(text, ..)| title.as_ref() == Some(text)) {
+            for (_, what) in lost.iter().filter(|(found, _)| *found) {
+                let warning = format!("{what} in the title of the document: not shown");
+                warnings.push((line, warning));
+            }
         }
         if let Some(title) = &chapter.title {
             warnings.extend(add_title(&mut items, title).map(|warning| (1, warning)));
