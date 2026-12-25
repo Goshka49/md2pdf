@@ -201,6 +201,25 @@ fn spaced_attributes_are_refused() {
     refused(dir.path(), &model, "too many attributes");
 }
 
+/// Files of a few kilobytes, once zipped, that ask for a lot of work.
+#[test]
+fn small_files_do_not_take_a_long_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let start = std::time::Instant::now();
+    let import = |model: &Path| {
+        let done = try_import(dir.path(), model);
+        if let Ok(folder) = &done {
+            std::fs::remove_dir_all(folder).unwrap();
+        }
+        let time = start.elapsed().as_secs();
+        assert!(time < 60, "{time} seconds");
+        done.is_ok()
+    };
+    // Many sections.
+    let sections = "<w:p><w:pPr><w:sectPr/></w:pPr></w:p>".repeat(400_000);
+    assert!(import(&word(dir.path(), &sections)));
+}
+
 #[test]
 fn images_are_read_whatever_their_name() {
     let picture = image::RgbImage::new(20, 10);

@@ -1,9 +1,9 @@
 //! Reads Word documents (.docx, .dotx).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context, Result};
-use roxmltree::{Document, Node};
+use roxmltree::{Document, Node, NodeId};
 
 use super::fields::{property, slug, KNOWN};
 use super::images::Images;
@@ -696,6 +696,7 @@ impl Reader<'_> {
 
         self.in_body = true;
         let mut index = 0;
+        let ends: HashSet<NodeId> = properties.iter().map(Node::id).collect();
         self.page = sections[0].page.clone();
         let elements: Vec<Node> = body.children().filter(Node::is_element).collect();
         for element in elements {
@@ -703,8 +704,7 @@ impl Reader<'_> {
             sections[index].blocks.extend(blocks);
             let ends = element
                 .descendants()
-                .filter(|n| n.has_tag_name_local("sectPr") && n.parent() != Some(body))
-                .any(|n| properties.contains(&n));
+                .any(|n| n.parent() != Some(body) && ends.contains(&n.id()));
             if ends && index + 1 < sections.len() {
                 let next = properties[index + 1];
                 let kind = child(next, "type").and_then(|n| attr(n, "val"));
