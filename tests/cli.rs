@@ -404,6 +404,33 @@ fn a_file_name_does_not_control_the_terminal() {
 }
 
 #[test]
+fn a_document_does_not_write_messages_of_its_own() {
+    let md = "---\nattachments: [data.csv]\n\"key\\nerror: one\": 1\n---\n\
+              <img src=\"no&#10;error: two\"> ![](a\u{202e}gnp.exe)\n";
+    let folder = Folder::new(&[("a.md", md), ("data.csv", "")]);
+    let out = folder.run(&["a.md"]);
+    assert_eq!(out.code, Some(0), "{}", out.err);
+    let ours = |line: &str| line.starts_with("warning: ") || line.starts_with("note: ");
+    assert!(out.err.lines().all(ours), "{}", out.err);
+    assert!(out.err.contains("missing image: a\u{fffd}gnp.exe"));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_name_of_an_attached_file_stays_on_its_line() {
+    let folder = Folder::new(&[
+        (
+            "a.md",
+            "---\nattachments: \"b\\nerror: \\u202Ec\"\n---\nText\n",
+        ),
+        ("b\nerror: \u{202e}c", ""),
+    ]);
+    let out = folder.run(&["a.md"]);
+    assert_eq!(out.code, Some(0), "{}", out.err);
+    assert_eq!(out.err, "note: attached files: b\u{fffd}error: \u{fffd}c\n");
+}
+
+#[test]
 fn warnings_and_errors_give_the_line_of_the_markdown() {
     let md = "---\nauthor: A\n---\n# T\n\ntext\n\n![](no.png)\n";
     let folder = Folder::new(&[

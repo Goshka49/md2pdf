@@ -150,11 +150,14 @@ fn new_template(spec: &Path, from: Option<&Path>) -> Result<()> {
 }
 
 /// Text for the terminal. Control characters, which a document can hold, could
-/// change its title or hide other lines.
+/// change its title or hide other lines. The marks of the direction of the text
+/// could show a name in another order: `a\u{202e}fdp.exe` looks like `aexe.pdf`.
 pub fn printable(text: &str) -> String {
     text.chars()
         .map(|c| match c {
             '\n' | '\t' => c,
+            '\u{61c}' | '\u{200e}' | '\u{200f}' => '\u{fffd}',
+            '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => '\u{fffd}',
             c if c.is_control() => '\u{fffd}',
             c => c,
         })
@@ -173,7 +176,13 @@ fn tell(text: &str) {
 
 /// Name of a file in the messages, always on one line.
 fn shown(path: &Path) -> String {
-    printable(&path.display().to_string()).replace(['\n', '\t'], "\u{fffd}")
+    one_line(&path.display().to_string())
+}
+
+/// Text of a document in a message. A second line could be taken for another
+/// message.
+fn one_line(text: &str) -> String {
+    printable(text).replace(['\n', '\t'], "\u{fffd}")
 }
 
 /// `-`, for the standard input or output.
@@ -398,15 +407,19 @@ impl<'a> Run<'a> {
             }
         })?;
         for warning in &document.warnings {
-            say(&format!("warning: {}", self.place(name, warning)));
+            say(&format!(
+                "warning: {}",
+                self.place(name, &one_line(warning))
+            ));
         }
         if let Some(config) = &document.config {
             if self.configs.insert(config.clone()) {
-                say(&format!("note: settings read from {}", config.display()));
+                say(&format!("note: settings read from {}", shown(config)));
             }
         }
         if !document.attached.is_empty() {
-            let files = document.attached.join(", ");
+            let files: Vec<String> = document.attached.iter().map(|f| one_line(f)).collect();
+            let files = files.join(", ");
             say(&format!(
                 "note: {}",
                 self.place(name, &format!("attached files: {files}"))
