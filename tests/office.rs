@@ -284,6 +284,30 @@ fn unusable_models_are_refused_without_leaving_a_folder() {
     }
 }
 
+/// Office suites cut a text where its look changes, even when nothing shows it.
+#[test]
+fn a_text_cut_anywhere_stays_the_same() {
+    let dir = tempfile::tempdir().unwrap();
+    let cut = |first: &str, second: &str| {
+        format!(
+            "<w:p><w:r><w:t>{first}</w:t></w:r><w:r><w:rPr><w:b w:val=\"0\"/></w:rPr>\
+             <w:t>{second}</w:t></w:r></w:p>"
+        )
+    };
+    let lines = [
+        cut("7", ". x"),
+        cut("t -", "1"),
+        cut("u.", ".."),
+        cut("v -", "?"),
+    ];
+    let body = format!("{}{COVER}{BODY}", lines.concat());
+    import(dir.path(), &word(dir.path(), &body));
+    let cover = &pages(dir.path())[0];
+    for text in ["7. x", "t -1", "u...", "v -?"] {
+        assert!(cover.contains(text), "{text}: {cover}");
+    }
+}
+
 /// Content control named `label`, still showing its placeholder.
 fn control(label: &str) -> String {
     format!(
