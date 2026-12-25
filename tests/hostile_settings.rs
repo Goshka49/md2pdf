@@ -195,6 +195,23 @@ fn numbers_without_limits_do_not_crash() {
     }
 }
 
+/// `999999999.` with a sign that is repeated would take gigabytes.
+#[test]
+fn numbers_of_a_list_do_not_fill_the_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    for pattern in ["*", "\u{5d0}", "I", "\u{2460}", "1.*"] {
+        let md = format!(
+            "---\nlists: {{ numbering: '{pattern}' }}\n---\n0. a\n\ntext\n\n999999999. b\n   1. c\n"
+        );
+        std::fs::write(dir.path().join("doc.md"), md).unwrap();
+        let out = md2pdf(dir.path(), &["doc.md"]);
+        let messages = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{pattern}: {messages}");
+        let size = std::fs::metadata(dir.path().join("doc.pdf")).unwrap().len();
+        assert!(size < 1_000_000, "{pattern}: {size}");
+    }
+}
+
 /// The document can show any setting: a link would let it read other files.
 #[cfg(unix)]
 #[test]
