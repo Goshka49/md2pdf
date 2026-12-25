@@ -17,7 +17,8 @@ pub fn is_newline(c: char) -> bool {
 ///
 /// Typst shorthands are neutralized too: `//` (comment), `--` and `---`
 /// (dashes), `...` (ellipsis), `-?` (soft hyphen) and `-1` (minus sign). Text
-/// comes out as written.
+/// comes out as written, but for NUL, which surrounds the line numbers in the
+/// markup being written.
 pub fn escape_text(s: &str) -> String {
     const ALWAYS: &[char] = &['#', '*', '_', '`', '$', '\\', '<', '>', '@', '~', '[', ']'];
     const LINE_START: &[char] = &['+', '-', '=', '/'];
@@ -27,6 +28,7 @@ pub fn escape_text(s: &str) -> String {
     let mut number_at_line_start = false;
     let mut chars = s.chars().peekable();
     while let Some(ch) = chars.next() {
+        let ch = visible(ch);
         let next = chars.peek().copied();
         let shorthand = match ch {
             '/' => next == Some('/'),
@@ -44,6 +46,14 @@ pub fn escape_text(s: &str) -> String {
     out
 }
 
+/// Replaces NUL, as Markdown does.
+fn visible(c: char) -> char {
+    match c {
+        '\0' => '\u{fffd}',
+        c => c,
+    }
+}
+
 /// Escapes text for a Typst string literal `"..."`.
 pub fn escape_string(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -53,7 +63,7 @@ pub fn escape_string(s: &str) -> String {
                 out.push('\\');
                 out.push(ch);
             }
-            _ => out.push(ch),
+            _ => out.push(visible(ch)),
         }
     }
     out
@@ -124,5 +134,11 @@ mod tests {
     #[test]
     fn escape_string_leaves_other_chars() {
         assert_eq!(escape_string("img/foo bar.png"), "img/foo bar.png");
+    }
+
+    #[test]
+    fn escape_replaces_nul() {
+        assert_eq!(escape_text("a\0b"), "a\u{fffd}b");
+        assert_eq!(escape_string("a\0b"), "a\u{fffd}b");
     }
 }

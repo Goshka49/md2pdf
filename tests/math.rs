@@ -109,6 +109,69 @@ fn usual_formulas() {
     ]);
 }
 
+/// A delimiter can be alone in the argument of a command.
+#[test]
+fn delimiters_of_any_size() {
+    let mut formulas = Vec::new();
+    for (left, right) in [
+        ("lceil", "rceil"),
+        ("lfloor", "rfloor"),
+        ("lgroup", "rgroup"),
+        ("lBrace", "rBrace"),
+        ("llcorner", "lrcorner"),
+        ("ulcorner", "urcorner"),
+        ("langle", "rangle"),
+        ("lbrace", "rbrace"),
+    ] {
+        formulas.push(format!(r"\bigl\{left} x \bigr\{right}"));
+        formulas.push(format!(r"\left\{left} x \right."));
+        formulas.push(format!(r"\left\{left} \frac{{a}}{{b}} \right\{right}"));
+        formulas.push(format!(r"[\{left} x) \frac{{\{left}}}{{2}}"));
+    }
+    let formulas: Vec<&str> = formulas.iter().map(String::as_str).collect();
+    assert_formulas(&formulas);
+}
+
+#[test]
+fn symbols_are_those_of_latex() {
+    for (latex, shown) in [
+        (r"\bigstar", "★"),
+        (r"\star", "⋆"),
+        (r"\amalg", "⨿"),
+        (r"\coprod", "∐"),
+        (r"\preceq", "⪯"),
+        (r"\preccurlyeq", "≼"),
+        (r"\succeq", "⪰"),
+        (r"\succcurlyeq", "≽"),
+        (r"\operatorname{lim\,sup}", "limsup"),
+        (r"\operatorname*{lim\,sup}", "limsup"),
+    ] {
+        let out = render(&format!("${latex}$"));
+        assert_eq!(out.warnings, [""; 0], "{latex}");
+        assert!(out.text.contains(shown), "{latex}: {}", out.text);
+    }
+}
+
+/// `[t]` is the place of the lines beside the text, which has no use here.
+#[test]
+fn the_position_of_an_environment_is_not_shown() {
+    for start in [
+        "{aligned}[t]",
+        "{gathered}[b]",
+        "{alignedat}[c]{2}",
+        "{array}[t]{l}",
+    ] {
+        let name = &start[..=start.find('}').unwrap()];
+        for around in ["", "x = "] {
+            let out = render(&format!(r"$${around}\begin{start}a\\b\end{name}$$"));
+            assert_eq!(out.warnings, [""; 0], "{start}");
+            assert!(!out.text.contains('['), "{start}: {}", out.text);
+        }
+    }
+    let out = render(r"$$\begin{aligned}[a, b]\end{aligned}$$");
+    assert!(out.text.contains('['), "{}", out.text);
+}
+
 #[test]
 fn environments_of_lines() {
     for (environment, columns) in [

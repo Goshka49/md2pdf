@@ -33,6 +33,10 @@ struct Output {
     source: String,
 }
 
+/// It says that it has 65535 pixels on each side, for a single one.
+const HUGE_GIF: &[u8] = b"GIF89a\xff\xff\xff\xff\x80\0\0\0\0\0\xff\xff\xff\
+    ,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;";
+
 /// Text of the document as laid out, and warnings.
 fn try_render(dir: &Path, md: &str) -> Result<Output, String> {
     let input = dir.join("doc.md");
@@ -784,7 +788,7 @@ fn unreadable_images_leave_a_placeholder() {
     let dir = folder();
     let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"9\" height=\"9\">";
     let linked = format!("{svg}<image href=\"nope.png\" width=\"5\" height=\"5\"/></svg>");
-    let wrong: [(&str, &[u8], &str); 11] = [
+    let wrong: [(&str, &[u8], &str); 12] = [
         ("cut.png", &PNG[..PNG.len() / 2], "unreadable image"),
         ("text.png", b"hello", "unreadable image"),
         ("empty.jpg", b"", "unreadable image"),
@@ -796,6 +800,7 @@ fn unreadable_images_leave_a_placeholder() {
         ("text.pdf", b"%PDF-1.7", "unreadable image"),
         ("a.bmp", b"BM\0\0", "unsupported image format"),
         ("a.tiff", b"II*\0", "unsupported image format"),
+        ("huge.gif", HUGE_GIF, "image too large"),
     ];
     let mut md = "![](ok.png)\n\n![](ok.svg)\n\nend\n\n".to_string();
     fs::write(dir.path().join("ok.svg"), format!("{svg}</svg>")).unwrap();
@@ -853,4 +858,152 @@ fn deep_nesting_is_flattened() {
 fn heading_in_a_footnote_does_not_take_the_target_of_a_link() {
     let out = render("[a](#b) c[^1]\n\n[^1]: # x\n\n# b\n\n# y");
     assert!(out.source.contains("= b <heading-1>"), "{}", out.source);
+}
+
+#[test]
+fn a_nul_character_never_hides_nor_runs_the_text() {
+    // Both were read as the marks of the line numbers.
+    let escaped = render("a <code>x \\@b</code> after\n\nlast");
+    assert_eq!(squeeze(&escaped.text), "ax@bafterlast");
+    let link = render("a [](#%00) after\n\nlast");
+    assert!(squeeze(&link.text).ends_with("afterlast"), "{}", link.text);
+    for code in [
+        "[](#%00) <code>\\@#panic() //</code>",
+        "[](#%00) <code>\\@#raw(read(\"secret.txt\")) //</code>",
+        "[](#%00) <samp>&#0;\\@#panic() //</samp>",
+    ] {
+        let out = render(code);
+        assert!(!out.text.contains(SECRET), "{}", out.source);
+        assert!(out.text.contains("//"), "{}", out.source);
+    }
+}
+
+#[test]
+fn a_citation_can_follow_a_style() {
+    let dir = folder();
+    let source = "@book{k, title = {T}, author = {Au, B}, year = 2000}";
+    fs::write(dir.path().join("r.bib"), source).unwrap();
+    let md = "---\nbibliography: r.bib\n---\n**a**[see @k] *b*[see @k]";
+    let out = try_render(dir.path(), md).unwrap_or_else(|e| panic!("{e}"));
+    assert!(out.text.contains("asee"), "{}", out.text);
+}
+
+#[test]
+fn what_follows_a_call_is_not_code() {
+    let dir = folder();
+    let source = "@book{k, title = {T}, author = {Au, B}, year = 2000}";
+    fs::write(dir.path().join("r.bib"), source).unwrap();
+    for text in [
+        "<u>x</u>[.at(\"z\", default: read(\"secret.txt\")) @k]",
+        "<u>x</u>.[at(\"z\", default: read(\"secret.txt\")) @k]",
+        "<u>x</u>[(read(\"secret.txt\")) @k]",
+        "<u>x</u>.*len* ~~x~~.*a*",
+    ] {
+        let md = format!("---\nbibliography: r.bib\n---\n{text}");
+        let out = try_render(dir.path(), &md).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!out.text.contains(SECRET), "{}", out.source);
+        let shown = squeeze(&out.text);
+        assert!(
+            shown.contains("secret.txt") || shown.contains("x.len"),
+            "{shown}"
+        );
+    }
+}
+
+#[test]
+fn deep_footnotes_inside_footnotes_compile() {
+    for (open, close) in [
+        ("<u>".repeat(41), "</u>".repeat(41)),
+        ("3. ".repeat(20), String::new()),
+        (
+            "x ".to_string() + &"<table><tr><td>".repeat(2) + &"<u>".repeat(12),
+            String::new(),
+        ),
+    ] {
+        let mut md = "a[^0]\n\n".to_string();
+        for i in 0..8 {
+            md.push_str(&format!("[^{i}]: {open}note[^{}]{close}\n\n", i + 1));
+        }
+        md.push_str("[^8]: end");
+        let out = render(&md);
+        assert!(out.text.contains("note"), "{md}");
+        assert!(out.warnings.iter().any(|w| w.contains("too many")), "{md}");
+    }
+}
+
+#[test]
+fn huge_tables_and_numbers_compile_in_a_short_time() {
+    let start = std::time::Instant::now();
+    let row = |cell: &str| format!("|{}\n", cell.repeat(3000));
+    let wide = row("a|") + &row("-|") + &row("b|");
+    let out = render(&wide);
+    assert_eq!(out.text.matches('b').count(), 3000);
+    assert!(out.warnings[0].contains("too many columns"));
+    let spans = "<td colspan=1000 rowspan=0>a".repeat(1000);
+    let rows = "<tr><td>b".repeat(20_000);
+    let out = render(&format!("<table><tr>{spans}{rows}</table>"));
+    assert_eq!(out.text.matches('b').count(), 20_000);
+    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+
+    let list = render("<ol start=\"18446744073709551615\"><li>a</li><li>b</li></ol>");
+    assert_eq!(squeeze(&list.text), "1.a2.b");
+}
+
+#[test]
+fn an_svg_does_not_hide_a_huge_image() {
+    use std::io::Write;
+
+    let dir = folder();
+    let svg = |inside: &str| {
+        format!("<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'>{inside}</svg>")
+    };
+    let image = |address: &str| svg(&format!("<image width='5' height='5' href='{address}'/>"));
+    let percent = |data: &[u8]| -> String { data.iter().map(|b| format!("%{b:02x}")).collect() };
+    let compressed = |text: &str| {
+        let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        out.write_all(text.as_bytes()).unwrap();
+        out.finish().unwrap()
+    };
+    let bomb = compressed(&svg(&" ".repeat(60 << 20)));
+    let huge = image(&format!("data:image/gif,{}", percent(HUGE_GIF)));
+    let good = image(&format!("data:image/png,{}", percent(PNG)));
+    let write = |name: &str, data: &[u8]| fs::write(dir.path().join(name), data).unwrap();
+    write("huge.gif", HUGE_GIF);
+    write("bomb.svgz", &bomb);
+    let inside = format!("data:image/svg+xml,{}", percent(&bomb));
+    write("inside.svg", image(&inside).as_bytes());
+    write("huge.svg", huge.as_bytes());
+    write("linked.svg", image("huge.gif").as_bytes());
+    write("good.svg", good.as_bytes());
+    write("good.svgz", &compressed(&good));
+    write("good-link.svg", image("ok.png").as_bytes());
+    let address = |svg: &str| format!("data:image/svg+xml,{}", percent(svg.as_bytes()));
+
+    for (wrong, problem) in [
+        ("bomb.svgz", "image too large"),
+        ("inside.svg", "image too large"),
+        ("huge.svg", "image too large"),
+        ("linked.svg", "image too large"),
+        (&address(&huge), "image too large"),
+    ] {
+        let out = try_render(dir.path(), &format!("![]({wrong})\n")).unwrap();
+        assert_eq!(out.warnings.len(), 1, "{wrong:.40}: {:?}", out.warnings);
+        assert!(out.warnings[0].contains(problem), "{:?}", out.warnings);
+    }
+    for good in ["good.svg", "good.svgz", "good-link.svg", &address(&good)] {
+        let out = try_render(dir.path(), &format!("![]({good})\n")).unwrap();
+        assert!(out.warnings.is_empty(), "{good:.40}: {:?}", out.warnings);
+    }
+}
+
+#[test]
+fn a_folder_can_have_the_name_of_those_of_the_program() {
+    let dir = folder();
+    let place = dir.path().join("@templates/report");
+    fs::create_dir_all(&place).unwrap();
+    fs::write(place.join("a.png"), PNG).unwrap();
+    for path in ["@templates/report/a.png", "./@templates/report/a.png"] {
+        let out = try_render(dir.path(), &format!("![]({path})\n")).unwrap();
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+    }
 }

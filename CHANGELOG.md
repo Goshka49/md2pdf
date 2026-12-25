@@ -21,11 +21,59 @@
 - An image without text is described by its caption. Without a caption, it is marked as
   a decoration. Mermaid diagrams are described by their labels.
 - The boxes of the task lists look the same on every computer.
+- An image of more than 268 million pixels, and an SVG of more than 50 MB once
+  decompressed, are not shown. The cells of a table with more than 500 columns are shown
+  as paragraphs.
+- Numbers above 3999 in a list with its own `numbering` use the usual digits.
 
 ### Fixed
 
 - On macOS, a sign that the font does not have could show as an empty box, even when
   another font had it.
+- A PDF no longer replaces an image, an attached file or another file that the document
+  uses.
+- Text: some documents lost what followed a link with `%00` or an escaped `@` in
+  `<code>`. Others were refused because of a citation right after bold or italic text,
+  italic text after a styled text and a point, footnotes deep inside each other, or a
+  huge `start` of a list. No more warning about `:::` inside a code block, and one for a
+  footnote or an image in a title that the template takes out.
+- Images: a folder named `@templates` can hold images. An error about a logo or a
+  background names the file.
+- Settings: the title of the text is no longer lost with an empty `title:` or
+  `title: false`. More wrong values are explained with their key. `date`,
+  `organization`, `contact`, `notice`, `reference` and `confidential` accept a list, and
+  `revisions` and `recipients` accept `false`. Line breaks of the multi-line texts, the
+  fields of a `confidential` text on the standard cover, and files that start with a
+  byte order mark are read correctly.
+- Formulas: `\bigl\lfloor`, `\left\lceil ... \right.` and `\begin{aligned}[t]` are read,
+  and `\bigstar`, `\amalg`, `\preccurlyeq` and `\succcurlyeq` show the right sign.
+- Diagrams: a label such as `theme: dark` no longer changes the theme, and `<` and `&` in
+  titles are no longer shown as `&lt;` and `&amp;`.
+- Sources: names with commas, suffixes and lists of pages are shown as written. A name
+  with many commas or an unknown role no longer stops the conversion.
+- Import from Word and LibreOffice: an image with a wrong extension is corrected, and one
+  that cannot be read is skipped with a note, instead of breaking the template. Texts
+  that Word cuts into pieces are kept as written. Styles, headers and images in unusual
+  places are found.
+- A Typst package in a style or a template gives a clear message.
+
+### Security
+
+- A document could run Typst code, and so show other files of its folder, with a `%00` in
+  a link, an escaped `@` in `<code>`, the start of a citation after a styled text, or a
+  citation in the caption of an image.
+- A link in the folder of a document could make the PDF replace any file of the user. A
+  PDF is no longer written through a link that leaves its folder, unless `--output` names
+  it.
+- An `md2pdf.yaml`, or the settings and fonts of a template given by its path, could be
+  links to files outside their folder.
+- Small files could crash the program, block it, or use all the memory: settings with
+  thousands of groups inside each other, very long numbers, tables with thousands of
+  columns, images that declare a huge size, compressed SVG images, pipes, and Word or
+  LibreOffice files made for it.
+- The texts of a document can no longer imitate other messages in the terminal, with line
+  breaks or marks that change the direction of the text.
+- A path in a document no longer tells whether a file exists outside its folder.
 
 ## 0.3.0
 

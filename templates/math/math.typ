@@ -19,8 +19,8 @@
 }
 #let brace(function) = it => math.limits(function(it))
 #let canceled(symbol) = math.class("relation", math.cancel(angle: 20deg, length: 1.2em, symbol))
-#let operator(name) = math.op(name)
-#let operator-with-limits(name) = math.op(limits: true, name)
+#let operator(name) = math.op(math.upright(name))
+#let operator-with-limits(name) = math.op(limits: true, math.upright(name))
 
 // Everything that a formula can call, besides the names of Typst for formulas.
 #let scope = (

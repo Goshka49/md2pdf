@@ -349,9 +349,9 @@ pub(super) fn slug(text: &str) -> String {
         .collect()
 }
 
-/// Decodes the `%20` sequences of a URL.
+/// Decodes the `%20` sequences of a URL. `%00` would be a mark of the markup.
 pub(super) fn decode(url: &str) -> String {
     percent_encoding::percent_decode_str(url)
         .decode_utf8_lossy()
-        .into_owned()
+        .replace(MARK, "\u{fffd}")
 }

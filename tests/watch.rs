@@ -210,6 +210,19 @@ fn a_pdf_that_cannot_be_written_is_tried_again() {
     folder.pdf("real/out.pdf");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_pipe_in_a_template_does_not_block_the_program() {
+    let folder = Folder::new(&[
+        ("a.md", "---\ntemplate: ./house\n---\nA\n"),
+        ("house/template.typ", "#let template(meta, body) = body\n"),
+    ]);
+    let pipe = folder.path("house/template.yaml");
+    assert!(Command::new("mkfifo").arg(pipe).status().unwrap().success());
+    folder.watch(&["a.md"]);
+    folder.pdf("a.pdf");
+}
+
 #[test]
 fn what_cannot_be_watched_is_refused() {
     let folder = Folder::new(&[("a.md", "A\n")]);

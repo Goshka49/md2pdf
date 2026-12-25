@@ -464,6 +464,34 @@ fn hayagriva_files() {
     assert!(format!("{e:#}").contains("entry `a`: more than"), "{e:#}");
 }
 
+/// Names and pages, which Typst reads a second time.
+#[test]
+fn names_and_pages_stay_whole() {
+    for (fields, shown) in [
+        ("author = {{ACME, Inc.}}", "ACME, Inc., T"),
+        (
+            "author = {{Moreau, Lind, Okafor, and Sons}}",
+            "Moreau, Lind, Okafor, and Sons, T",
+        ),
+        ("author = {{van Dale and Co}}", "van Dale and Co, T"),
+        ("author = {King, Jr., Martin Luther}", "M. L. King Jr., T"),
+        ("author = {van der Berg, Jan}", "J. van der Berg, T"),
+        (
+            "author = {Moreau, Claire and Lind, Oskar}",
+            "C. Moreau and O. Lind, T",
+        ),
+        ("editor = {{ACME, Inc.}}", "ACME, Inc., Ed., T"),
+        ("pages = {10-12, 14}", "pp. 10–12, 14"),
+        ("pages = {3, 5, 9--11}", "pp. 3, 5, 9–11"),
+        ("editora = {Doe, Jane}, editoratype = {proofreader}", "T"),
+    ] {
+        let sources = format!("@book{{a, title = {{T}}, {fields}}}");
+        let out = try_with(&sources, "bibliography: s.bib", "[@a]").unwrap();
+        out.no_warning();
+        out.shows(shown);
+    }
+}
+
 #[test]
 fn the_fields_run_no_code() {
     let secret = "$#read(\"secret.txt\")$";
@@ -495,6 +523,54 @@ fn the_fields_run_no_code() {
     // The converter keeps what is around the citations as a text.
     let body = "[@guide, #read(\"secret.txt\") ] #]x*_$] [see #read(\"secret.txt\") @guide, *b]";
     render("ieee", body).hides("TOPSECRET");
+}
+
+/// The place of a citation in a caption cannot be written elsewhere, where the
+/// citation would end the string of the description or of the file.
+#[test]
+fn the_texts_of_an_image_run_no_code() {
+    let dir = folder(SOURCES);
+    let key = "+str(panic(sys.version))+";
+    fs::write(
+        dir.path().join("t.yml"),
+        format!("\"{key}\":\n  type: book\n  title: T\n"),
+    )
+    .unwrap();
+    let png = include_bytes!("fixtures/1x1.png");
+    fs::write(dir.path().join("i.png"), png).unwrap();
+    let mut images = vec![
+        "![\u{1}0\u{1}](i.png \"First [@{KEY}]\")",
+        "![\u{1}0\u{1}](i.png)\n![b \u{1}1\u{1}](i.png \"First [@{KEY}] [@{KEY}, \u{1}0\u{1}]\")",
+        "![a](i.png \"First \u{1}0\u{1} [@{KEY}] \u{1}\")",
+        "![](i.png \"First [@{KEY}] \u{1}0\u{1}\")",
+        "![a](\u{1}0\u{1}.png \"First [@{KEY}]\")\n\nFirst",
+    ];
+    // A name that Windows refuses.
+    if cfg!(unix) {
+        fs::write(dir.path().join("\u{1}0\u{1}.png"), png).unwrap();
+        images.push("![a](%010%01.png \"First [@{KEY}]\")");
+    }
+    for image in images {
+        let image = image.replace("KEY", key);
+        let md = format!("---\nbibliography: t.yml\n---\n\n{image}\n");
+        fs::write(dir.path().join("doc.md"), md).unwrap();
+        let out = run(dir.path(), &["doc.md"], &[]).unwrap_or_else(|e| panic!("{image}: {e:#}"));
+        out.shows("First");
+    }
+}
+
+#[test]
+fn a_key_does_not_break_the_source() {
+    let dir = folder(SOURCES);
+    let yaml = "\"a\\0b\":\n  type: book\n  title: T\n";
+    fs::write(dir.path().join("t.yml"), yaml).unwrap();
+    let md = "---\nbibliography: t.yml\n---\n\nx [@{a\\@b}] y\n";
+    fs::write(dir.path().join("doc.md"), md).unwrap();
+    let e = run(dir.path(), &["doc.md"], &[]).map(|_| ()).unwrap_err();
+    assert!(
+        format!("{e:#}").contains("wrong character in the key"),
+        "{e:#}"
+    );
 }
 
 #[test]
@@ -801,5 +877,16 @@ fn formulas_of_the_titles_have_a_text() {
             let known = ["y", "x^2", "O(n \\log n)"].map(|alt| format!("{alt:?}"));
             assert!(known.contains(alt), "{:?}", out.formulas);
         }
+    }
+}
+
+/// The PDF/UA standard asks for a text on each one.
+#[test]
+fn formulas_side_by_side_have_a_text() {
+    for title in ["$\\alpha$$\\beta$", "$\\alpha${}$\\beta$"] {
+        let sources = format!("@book{{a, title = {{On {title}}}}}");
+        let out = try_with(&sources, "bibliography: s.bib", "[@a]").unwrap();
+        assert_eq!(out.formulas, ["\"\\\\alpha \\\\beta\""], "{title}");
+        out.shows("𝛼𝛽");
     }
 }

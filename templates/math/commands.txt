@@ -2,7 +2,8 @@
 // 2.0, see LICENSE). A command that is not here is refused. Each line gives how
 // the command is read, its name, then what is written for Typst.
 
-// sym: symbol without argument.
+// sym: symbol without argument. A delimiter is escaped: Typst would search the one
+// that closes it.
 sym , thin
 sym thinspace thin
 sym > med
@@ -29,10 +30,10 @@ sym vert texbar
 sym Vert texdoublebar
 sym lparen paren.l
 sym rparen paren.r
-sym lceil ⌈
-sym rceil ⌉
-sym lfloor ⌊
-sym rfloor ⌋
+sym lceil \⌈
+sym rceil \⌉
+sym lfloor \⌊
+sym rfloor \⌋
 sym alpha alpha
 sym beta beta
 sym gamma gamma
@@ -196,8 +197,8 @@ sym mapsto |->
 sym infty oo
 sym lbrack bracket.l
 sym rbrack bracket.r
-sym lgroup ⟮
-sym rgroup ⟯
+sym lgroup \⟮
+sym rgroup \⟯
 sym llbracket bracket.stroked.l
 sym rrbracket bracket.stroked.r
 sym angle angle
@@ -288,7 +289,7 @@ sym approxeq approx.eq
 sym prec prec
 sym precapprox prec.approx
 sym preceq prec.eq
-sym preccurlyeq prec.eq
+sym preccurlyeq prec.curly.eq
 sym npreceq prec.eq.not
 sym precnapprox prec.napprox
 sym nprec prec.not
@@ -297,7 +298,7 @@ sym precsim prec.tilde
 sym succ succ
 sym succapprox succ.approx
 sym succeq succ.eq
-sym succcurlyeq succ.eq
+sym succcurlyeq succ.curly.eq
 sym nsucceq succ.eq.not
 sym succnapprox succ.napprox
 sym nsucc succ.not
@@ -392,7 +393,7 @@ sym diamonds diamond.stroked
 sym diamondsuit diamond.stroked
 sym lozenge lozenge.stroked
 sym blacklozenge lozenge.filled
-sym bigstar star.stroked
+sym bigstar star.filled
 sym longmapsto arrow.r.long.bar
 sym nRightarrow arrow.r.double.not
 sym hookrightarrow arrow.r.hook
@@ -469,7 +470,7 @@ sym ae æ
 sym alef aleph
 sym alefsym aleph
 sym aleph aleph
-sym amalg product.co
+sym amalg ⨿
 sym asymp ≍
 sym circeq ≗
 sym colon texcolon
@@ -577,16 +578,16 @@ sym imageof ⊷
 sym infin infinity
 sym intercal ⊺
 sym intop integral
-sym lBrace ⦃
+sym lBrace \⦃
 sym ldotp .
 sym leadsto arrow.r.squiggly
 sym lessapprox ⪅
 sym lesseqqgtr ⪋
-sym llcorner ⌞
+sym llcorner \⌞
 sym llless <<<
 sym lnapprox ⪉
 sym lneq ⪇
-sym lrcorner ⌟
+sym lrcorner \⌟
 sym lq quote.l.single
 sym Lsh ↰
 sym maltese maltese
@@ -605,7 +606,7 @@ sym oslash ⊘
 sym owns in.rev
 sym pitchfork ⋔
 sym ratio colon
-sym rBrace ⦄
+sym rBrace \⦄
 sym real Re
 sym Reals RR
 sym reals RR
@@ -654,10 +655,10 @@ sym thetasym theta.alt
 sym Uarr arrow.t.double
 sym uArr arrow.t.double
 sym uarr arrow.t
-sym ulcorner ⌜
+sym ulcorner \⌜
 sym unlhd lt.closed.eq
 sym unrhd gt.closed.eq
-sym urcorner ⌝
+sym urcorner \⌝
 sym varpropto prop
 sym varsubsetneq subset.neq
 sym varsubsetneqq ⫋

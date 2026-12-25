@@ -159,6 +159,105 @@ fn choices_that_repeat_each_other_do_not_fill_the_memory() {
     assert_eq!(count, 1, "{messages}");
 }
 
+#[test]
+fn many_groups_inside_each_other_do_not_crash() {
+    let dir = tempfile::tempdir().unwrap();
+    for settings in [
+        format!("a:\n  {}x", "- ".repeat(50_000)),
+        format!("{}x: 1", "? ".repeat(50_000)),
+        format!("a: {}1{}", "{a: ".repeat(120), "}".repeat(120)),
+    ] {
+        let err = convert(dir.path(), &settings).unwrap_err();
+        assert!(err.contains("groups inside each other"), "{err}");
+    }
+    for (open, close) in [("{a: ", "}"), ("[", "]"), ("{a: [", "]}")] {
+        let count = 49 / close.len();
+        let deepest = format!("a: {}1{}", open.repeat(count), close.repeat(count));
+        convert(dir.path(), &format!("{deepest}\nfooter: $a$")).unwrap();
+    }
+}
+
+#[test]
+fn numbers_without_limits_do_not_crash() {
+    let dir = tempfile::tempdir().unwrap();
+    let many = "9".repeat(400);
+    for settings in [
+        format!("page: {{ margins: {many}pt }}"),
+        format!("page: {{ margins: {{ left: -{many}pt }} }}"),
+        format!("page: {{ margins: {many}% }}"),
+        format!("cover: {{ margins: {many}cm }}"),
+        format!(
+            "revisions: [{{ version: 1 }}]\n\
+             revisions-table: {{ columns: [{{ field: version, width: {many}pt }}] }}"
+        ),
+    ] {
+        convert(dir.path(), &settings).unwrap_or_else(|e| panic!("{settings}: {e}"));
+    }
+}
+
+/// `999999999.` with a sign that is repeated would take gigabytes.
+#[test]
+fn numbers_of_a_list_do_not_fill_the_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    for pattern in ["*", "\u{5d0}", "I", "\u{2460}", "1.*"] {
+        let md = format!(
+            "---\nlists: {{ numbering: '{pattern}' }}\n---\n0. a\n\ntext\n\n999999999. b\n   1. c\n"
+        );
+        std::fs::write(dir.path().join("doc.md"), md).unwrap();
+        let out = md2pdf(dir.path(), &["doc.md"]);
+        let messages = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{pattern}: {messages}");
+        let size = std::fs::metadata(dir.path().join("doc.pdf")).unwrap().len();
+        assert!(size < 1_000_000, "{pattern}: {size}");
+    }
+}
+
+#[test]
+fn a_wrong_value_stays_on_one_line_in_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    for settings in [
+        r#"color: "x\nnote: fake""#,
+        r#"page: { "x\nnote: fake": 1, "x\nnote: fake": 2 }"#,
+    ] {
+        let err = convert(dir.path(), settings).unwrap_err();
+        assert!(!err.contains("\nnote: fake"), "{settings}: {err}");
+    }
+}
+
+/// The document can show any setting: a link would let it read other files.
+#[cfg(unix)]
+#[test]
+fn shared_settings_are_not_read_through_a_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let docs = dir.path().join("docs");
+    std::fs::create_dir(&docs).unwrap();
+    let secret = format!("password: {SECRET}\n");
+    std::fs::write(dir.path().join("secret.yaml"), secret).unwrap();
+    let link = docs.join("md2pdf.yaml");
+    std::os::unix::fs::symlink("../secret.yaml", &link).unwrap();
+    std::fs::create_dir(docs.join("in")).unwrap();
+    for input in ["docs/doc.md", "docs/in/doc.md"] {
+        std::fs::write(
+            dir.path().join(input),
+            "---\nfooter: $password$\n---\n# T\n",
+        )
+        .unwrap();
+        let out = md2pdf(dir.path(), &[input]);
+        let messages = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{messages}");
+        assert!(messages.contains("--allow"), "{messages}");
+        assert!(!messages.contains(SECRET), "{messages}");
+        let out = md2pdf(dir.path(), &[input, "--allow", "."]);
+        assert!(out.status.success(), "{out:?}");
+    }
+    // A link that stays in the folder.
+    std::fs::remove_file(&link).unwrap();
+    std::fs::write(docs.join("shared.yaml"), "author: Ana\n").unwrap();
+    std::os::unix::fs::symlink("shared.yaml", &link).unwrap();
+    let out = md2pdf(dir.path(), &["docs/doc.md"]);
+    assert!(out.status.success(), "{out:?}");
+}
+
 /// Files of the template made from a LibreOffice document with this body.
 fn import(body: &str) -> String {
     let dir = tempfile::tempdir().unwrap();
@@ -218,5 +317,29 @@ fn a_page_break_inside_a_placeholder_is_accepted() {
         assert!(cover.contains("Before"), "{inside}: {cover}");
         assert_eq!(cover.contains("client"), field, "{inside}: {cover}");
         assert!(!cover.contains("Click"), "{inside}: {cover}");
+    }
+}
+
+#[test]
+fn wrong_images_are_named_and_do_not_fill_the_memory() {
+    const HUGE_GIF: &[u8] = b"GIF89a\xff\xff\xff\xff\x80\0\0\0\0\0\xff\xff\xff\
+        ,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;";
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("huge.gif"), HUGE_GIF).unwrap();
+    std::fs::write(dir.path().join("text.png"), "hello").unwrap();
+    for (key, before, after) in [
+        ("logo", "logo: ", ""),
+        ("cover", "cover: ", ""),
+        ("last-page", "last-page: { background: ", " }"),
+        ("page", "page: { background: ", " }"),
+    ] {
+        for (file, problem) in [
+            ("huge.gif", "image too large"),
+            ("text.png", "unreadable image"),
+        ] {
+            let err = convert(dir.path(), &format!("{before}{file}{after}")).unwrap_err();
+            assert!(err.contains(&format!("{key}: {problem}: ")), "{err}");
+            assert!(err.contains(file), "{err}");
+        }
     }
 }

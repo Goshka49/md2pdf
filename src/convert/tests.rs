@@ -455,6 +455,25 @@ fn title_is_taken_from_the_document() {
 }
 
 #[test]
+fn what_the_title_loses_is_reported() {
+    let md = "\n\n# ![a](data:x) T[^1]\n\n[^1]: Note";
+    let opts = ConvertOptions {
+        extract_title: true,
+        first_line: Some(1),
+        ..Default::default()
+    };
+    assert_eq!(
+        convert(md, &opts).warnings,
+        [
+            "line 3: footnote in the title of the document: not shown",
+            "line 3: image in the title of the document: not shown"
+        ]
+    );
+    assert!(conv(md).body.contains("Note"));
+    assert!(titled("# T\n\n[^1]: Note", None).warnings.is_empty());
+}
+
+#[test]
 fn several_top_headings_are_not_a_title() {
     let r = titled("# A\n\n# B", None);
     assert_eq!(r.title, None);

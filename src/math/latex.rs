@@ -201,6 +201,9 @@ const ENVIRONMENTS: &[(&str, Rows, bool)] = &[
     ("multline*", Rows::Aligned, false),
 ];
 
+/// Environments that can say how they are placed beside the text: `[t]`.
+const PLACED: &[&str] = &["aligned", "alignedat", "gathered", "array", "subarray"];
+
 /// Translates a formula. The error says what is wrong with it.
 pub fn convert(latex: &str) -> Result<Formula> {
     if latex.len() > MAX_LENGTH {
@@ -858,9 +861,25 @@ impl<'l> Reader<'l> {
     fn environment_start(&mut self) -> Result<(&'static str, Rows, bool)> {
         let name = self.raw_argument("begin")?;
         let known = ENVIRONMENTS.iter().find(|(known, ..)| *known == name);
+        if PLACED.contains(&name) {
+            self.skip_position();
+        }
         known
             .copied()
             .ok_or_else(|| format!("unknown environment {}", shown(name)))
+    }
+
+    /// `[t]`, `[c]` or `[b]`, which changes nothing here.
+    fn skip_position(&mut self) {
+        let start = self.at;
+        self.skip_spaces();
+        let [open, place, close] = [self.next(), self.next(), self.next()];
+        let is_position = open == Some(Token::Char('['))
+            && matches!(place, Some(Token::Char('t' | 'c' | 'b')))
+            && close == Some(Token::Char(']'));
+        if !is_position {
+            self.at = start;
+        }
     }
 
     /// Content of an environment, and its `\end`.
