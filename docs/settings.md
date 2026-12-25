@@ -51,7 +51,7 @@ example: [`examples/report.md`](../examples/report.md).
 
 The title and the author are also written in the properties of the PDF, with any
 template. `false` removes a value that comes from a template or from shared settings,
-such as `logo: false`.
+such as `logo: false`. With `title: false`, the title is again the one of the document.
 
 ## Checks
 

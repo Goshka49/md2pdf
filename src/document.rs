@@ -592,7 +592,10 @@ pub fn build(args: &Args, inputs: &[Input]) -> Result<Document> {
     let title = meta.text("title").map(str::to_string);
     // The default template leaves the title in the text, unless something is
     // asked about it: a title is not numbered as the sections are.
-    let is_set = |key| !settings::is_false(meta.get(key)) && meta.get(key).is_some();
+    let is_set = |key| match meta.get(key) {
+        None | Some(Value::Null) => false,
+        value => !settings::is_false(value),
+    };
     let takes_title = title.is_some() || is_set("numbering") || is_set("title-style");
     let opts = ConvertOptions {
         auto_landscape: !settings::is_false(meta.get("auto-landscape")),
@@ -632,7 +635,9 @@ pub fn build(args: &Args, inputs: &[Input]) -> Result<Document> {
     }));
     let mut results = convert_chapters(&chapters, &[]);
     let opening = &results[0];
-    if let (Some(title), None) = (&opening.title, meta.get("title")) {
+    // Without a title in the settings, or with `false`, which removes it, the one
+    // taken from the text must not be lost.
+    if let (Some(title), None) = (&opening.title, meta.text("title")) {
         meta.set("title", Value::Text(title.clone()));
     }
     let title = opening.heading.as_deref();

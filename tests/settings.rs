@@ -206,6 +206,29 @@ fn wrong_values_name_the_key_and_the_file() {
 }
 
 #[test]
+fn the_title_of_the_text_is_never_lost() {
+    let dir = tempfile::tempdir().unwrap();
+    let style = |header: &str| {
+        let doc = document(dir.path(), header, &[]).unwrap();
+        let found = texts(&doc).into_iter().find(|t| t.0 == "Plan");
+        found.unwrap_or_else(|| panic!("{header}"))
+    };
+    for header in ["title:", "title: false"] {
+        for extra in [REPORT, &[]] {
+            for header in [header.to_string(), format!("{header}\nnumbering: true")] {
+                let text = joined(&document(dir.path(), &header, extra).unwrap());
+                assert!(text.contains("Plan"), "{header}: {text}");
+            }
+        }
+        assert_eq!(style(header), style(""));
+    }
+    // A key without value counts as not set.
+    for header in ["numbering:", "title-style:"] {
+        assert_eq!(style(header), style(""), "{header}");
+    }
+}
+
+#[test]
 fn usual_values_are_accepted_by_both_templates() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
