@@ -77,6 +77,8 @@ see [Files that a document can read](settings.md#files-that-a-document-can-read)
 An image can also be written in the document, as `data:image/png;base64,...` (PNG,
 JPEG, GIF, WebP or SVG, up to 20 MB).
 
+An image of more than 268 million pixels (16,384 × 16,384) is not shown.
+
 ## Tables
 
 A table preceded by a `Table: Breakdown by lot` paragraph gets a numbered caption.
@@ -86,6 +88,8 @@ The columns of a table share the width of the page without cutting any word. A
 word is split only when the table fits neither in portrait nor in landscape. The
 text of the cells is never justified. A table with merged cells, in HTML, does not have
 this protection: a very long word can leave its column.
+
+The cells of a table with more than 500 columns are shown as paragraphs, with a warning.
 
 ## Links
 
