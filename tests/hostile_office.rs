@@ -215,9 +215,13 @@ fn small_files_do_not_take_a_long_time() {
         assert!(time < 60, "{time} seconds");
         done.is_ok()
     };
-    // Many sections.
+    // Many sections, and controls with their own names.
     let sections = "<w:p><w:pPr><w:sectPr/></w:pPr></w:p>".repeat(400_000);
     assert!(import(&word(dir.path(), &sections)));
+    let controls: String = (0..300_000)
+        .map(|i| format!("<w:sdt><w:sdtPr><w:dataBinding w:xpath=\"n{i}\"/></w:sdtPr><w:sdtContent/></w:sdt>"))
+        .collect();
+    assert!(import(&word(dir.path(), &format!("<w:p>{controls}</w:p>"))));
 }
 
 #[test]

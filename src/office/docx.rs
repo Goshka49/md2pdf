@@ -780,11 +780,12 @@ impl Reader<'_> {
         }
     }
 
-    /// Keeps the text of a control, unless it is a placeholder.
+    /// Keeps the text of a control that gives a setting, unless it is a
+    /// placeholder.
     fn keep_value(&mut self, field: &str, control: Node) {
         let placeholder = path(control, &["sdtPr", "showingPlcHdr"]).is_some();
         let known = self.values.iter().any(|(name, _)| name == field);
-        if placeholder || known {
+        if placeholder || known || !KNOWN.contains(&field) {
             return;
         }
         let text: String = control
