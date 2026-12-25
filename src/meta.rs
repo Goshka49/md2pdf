@@ -140,6 +140,8 @@ pub fn split(document: &str) -> Result<(Metadata, &str)> {
 
 /// Parses a shared settings file (`md2pdf.yaml`).
 pub fn parse_file(yaml: &str) -> Result<Metadata> {
+    // Some editors of Windows write this mark at the start of a file.
+    let yaml = yaml.strip_prefix('\u{feff}').unwrap_or(yaml);
     parse(yaml, 0)?.context("a YAML dictionary (`key: value`) is expected")
 }
 
@@ -290,6 +292,12 @@ mod tests {
     fn invalid_yaml_reports_the_line_of_the_document() {
         let err = split("---\ntitle: a\nb: c: d\n---\n").unwrap_err();
         assert!(format!("{err:#}").contains("line 3"), "{err:#}");
+    }
+
+    #[test]
+    fn a_settings_file_can_start_with_a_byte_order_mark() {
+        let meta = parse_file("\u{feff}author: Ana\r\n").unwrap();
+        assert_eq!(meta.text("author"), Some("Ana"));
     }
 
     #[test]
