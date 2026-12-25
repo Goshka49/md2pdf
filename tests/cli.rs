@@ -215,6 +215,29 @@ fn no_file_is_lost() {
     assert!(text.contains("x.md: valid") && text.contains("x.markdown: valid"));
 }
 
+#[test]
+fn a_file_of_the_document_is_not_replaced() {
+    let png = include_bytes!("fixtures/1x1.png");
+    let folder = Folder::new(&[
+        ("a.md", "---\nattachments: a.pdf\n---\nText\n"),
+        ("b.md", "![](sub/b.png)\n"),
+        ("c.md", "![](a.pdf)\n"),
+        ("a.pdf", "mine"),
+        ("sub/x", ""),
+    ]);
+    fs::write(folder.path("sub/b.png"), png).unwrap();
+    folder.refuses(&["a.md"], "would replace a file that the document uses");
+    assert_eq!(fs::read_to_string(folder.path("a.pdf")).unwrap(), "mine");
+    let args = ["b.md", "-o", "sub/../sub/b.png"];
+    folder.refuses(&args, "would replace a file that the document uses");
+    assert_eq!(fs::read(folder.path("sub/b.png")).unwrap(), png);
+    // The PDF of a document can be an image of the next one.
+    fs::write(folder.path("a.md"), "Text\n").unwrap();
+    let out = folder.run(&["a.md", "c.md"]);
+    assert_eq!(out.code, Some(0), "{}", out.err);
+    assert!(out.err.is_empty() && folder.is_pdf("c.pdf"), "{}", out.err);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_link_does_not_choose_the_file_to_replace() {

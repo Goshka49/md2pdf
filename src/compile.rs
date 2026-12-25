@@ -1,11 +1,11 @@
 //! Compiles Typst source to PDF with the typst, typst-pdf and typst-kit crates.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use anyhow::{anyhow, Result};
 use typst::diag::{FileError, FileResult, PackageError, SourceDiagnostic, Warned};
@@ -68,6 +68,8 @@ struct MdWorld {
     template: Template,
     fonts: FontStore,
     library: LazyHash<Library>,
+    /// Files of the disk that were read.
+    used: Mutex<BTreeSet<PathBuf>>,
 }
 
 impl MdWorld {
@@ -86,6 +88,7 @@ impl MdWorld {
             template: template.clone(),
             fonts,
             library: LazyHash::new(Library::default()),
+            used: Mutex::default(),
         }
     }
 
@@ -144,7 +147,11 @@ impl MdWorld {
         };
         watch::note(&path);
         match disk::read(&path) {
-            Ok(data) => Ok(Bytes::new(data)),
+            Ok(data) => {
+                let mut used = self.used.lock().unwrap_or_else(|e| e.into_inner());
+                used.insert(path);
+                Ok(Bytes::new(data))
+            }
             Err(e) => Err(FileError::from_io(e, &path)),
         }
     }
@@ -305,6 +312,13 @@ impl Compiler {
         let output =
             output.map_err(|diags| anyhow!("Typst compilation failed:\n{}", self.join(&diags)));
         (output, messages)
+    }
+
+    /// Whether the document shows or holds this file of the disk.
+    pub fn uses(&self, file: &Path) -> bool {
+        let used = self.world.used.lock().unwrap_or_else(|e| e.into_inner());
+        let file = disk::identity(file);
+        used.iter().any(|path| disk::identity(path) == file)
     }
 
     /// PDF of a document given by `compile`.

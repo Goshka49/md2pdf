@@ -490,6 +490,14 @@ impl<'a> Run<'a> {
             }
             return Ok(());
         }
+        if let Output::File(path) = &job.output {
+            if compiler.uses(path) {
+                bail!(
+                    "the PDF of {name} would replace a file that the document uses: {}",
+                    shown(path)
+                );
+            }
+        }
         let bytes = compiler.pdf(&doc).context(failure)?;
         match &job.output {
             // With --watch, the PDF can be open in a reader, and the last good one
