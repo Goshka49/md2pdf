@@ -10,6 +10,7 @@ use typst::model::NumberingPattern;
 use typst::text::Region;
 
 use crate::access::Access;
+use crate::escape::is_newline;
 use crate::meta::{Metadata, Value};
 use crate::template::Template;
 use crate::{
@@ -22,6 +23,8 @@ pub enum Kind {
     /// Not checked: only the template knows.
     Any,
     Text,
+    /// Text on one line: over several ones, it would be Markdown.
+    Line,
     /// A text or a list of texts.
     Names,
     /// Group of texts.
@@ -135,7 +138,7 @@ const DATA_TABLE: Kind = OrFlag(&Group(&[
 ]));
 
 const COLUMN: Keys = &[
-    ("field", Text),
+    ("field", Line),
     ("title", Text),
     ("width", Space),
     ("align", Align),
@@ -190,11 +193,11 @@ const COMMON: Keys = &[
 const BUILT_IN: Keys = &[
     ("title", Text),
     ("author", Names),
-    ("date", Any),
+    ("date", Names),
     ("reference", Any),
-    ("organization", Any),
-    ("contact", Any),
-    ("notice", Any),
+    ("organization", Names),
+    ("contact", Names),
+    ("notice", Names),
     ("confidential", Any),
     ("subtitle", Any),
     ("created", Any),
@@ -227,6 +230,9 @@ const BUILT_IN: Keys = &[
     ("watermark", Text),
     ("labels", Texts),
 ];
+
+/// Keys that md2pdf uses itself, whatever the code of the template does with them.
+const ALWAYS_USED: &[&str] = &["lang", "math"];
 
 /// Known keys that the `default` template does not use.
 const NOT_IN_DEFAULT: &[&str] = &[
@@ -273,6 +279,8 @@ pub fn check(
         .then(|| code_of(template.entry(), template, access));
     let uses = Uses::new(sources, merged, template, access, code.as_deref());
     let mut errors = Vec::new();
+    // Values of the choices whose fields are filled in: key, path and place.
+    let mut filled = Vec::new();
     for source in sources {
         let mut parts = vec![(String::new(), &source.settings.0)];
         if let Some(Value::Map(keys)) = source.settings.get(choices::KEY) {
@@ -290,9 +298,9 @@ pub fn check(
         for (prefix, settings) in parts {
             for path in twice(settings) {
                 let message = format!(
-                    "{}: {prefix}{}: this key is written twice",
+                    "{}: {}: this key is written twice",
                     source.place,
-                    path.join(".")
+                    one_line(&format!("{prefix}{}", path.join(".")))
                 );
                 // Once the settings are put together, only one may be left.
                 if count(&merged.0, &path) > 1 {
@@ -305,13 +313,15 @@ pub fn check(
                 let mut found = Vec::new();
                 check_key(key, value, &uses, source.own, &mut found);
                 for problem in found {
-                    let path = format!("{prefix}{}", problem.path.join("."));
+                    let path = one_line(&format!("{prefix}{}", problem.path.join(".")));
                     // The text of a choice can hold fields.
                     if !prefix.is_empty() && problem.is_error() && has_fields(problem.value) {
+                        filled.push((key, problem.path, path, &source.place));
                         continue;
                     }
                     let message = problem.message(&path, &source.place);
-                    if problem.is_error() && find(merged, &problem.path) == Some(problem.value) {
+                    let used = find(merged, &problem.path);
+                    if problem.is_error() && used.is_some_and(|used| same(used, problem.value)) {
                         errors.push(message);
                     } else if !warnings.contains(&message) {
                         warnings.push(message);
@@ -320,10 +330,29 @@ pub fn check(
             }
         }
     }
+    if errors.is_empty() {
+        for (key, at, path, place) in filled {
+            let Some(value) = merged.get(key) else {
+                continue;
+            };
+            let mut found = Vec::new();
+            check_key(key, value, &uses, false, &mut found);
+            let wrong = found.iter().find(|p| p.is_error() && p.path == at);
+            errors.extend(wrong.map(|problem| problem.message(&path, place)));
+        }
+    }
     if !errors.is_empty() {
         bail!("{}", errors.join("\n"));
     }
     Ok(())
+}
+
+/// Whether two values are the same: the spaces around a text do not count.
+fn same(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Text(a), Value::Text(b)) => a.trim() == b.trim(),
+        _ => a == b,
+    }
 }
 
 /// `false`, also written as a text.
@@ -414,6 +443,12 @@ impl Problem<'_> {
     }
 }
 
+/// Text of a document in a message: a second line could be taken for another
+/// message.
+fn one_line(text: &str) -> String {
+    text.replace(is_newline, "\u{fffd}")
+}
+
 /// Value in a message.
 fn shown(value: &Value) -> String {
     const LIMIT: usize = 60;
@@ -421,9 +456,10 @@ fn shown(value: &Value) -> String {
         Value::Null => "no value".to_string(),
         Value::Bool(b) => b.to_string(),
         Value::Text(text) if text.chars().count() > LIMIT => {
-            format!("\"{}…\"", text.chars().take(LIMIT).collect::<String>())
+            let start: String = text.chars().take(LIMIT).collect();
+            format!("\"{}…\"", one_line(&start))
         }
-        Value::Text(text) => format!("\"{text}\""),
+        Value::Text(text) => format!("\"{}\"", one_line(text)),
         Value::List(_) => "a list".to_string(),
         Value::Map(_) | Value::Typst(_) => "a group of settings".to_string(),
     }
@@ -448,14 +484,27 @@ fn twice(map: &[(String, Value)]) -> Vec<Vec<String>> {
     let mut seen = BTreeSet::new();
     let mut found = Vec::new();
     for (key, value) in map {
-        if !seen.insert(key) {
+        if seen.insert(key) {
+            found.extend(twice_in(key, value));
+        } else {
             found.push(vec![key.clone()]);
-        } else if let Value::Map(inner) = value {
-            let inner = twice(inner).into_iter();
-            found.extend(inner.map(|path| [vec![key.clone()], path].concat()));
         }
     }
     found
+}
+
+/// The same in one value, which has this name in the paths.
+fn twice_in(name: &str, value: &Value) -> Vec<Vec<String>> {
+    let inner = match value {
+        Value::Map(map) => twice(map),
+        Value::List(items) => (1..)
+            .zip(items)
+            .flat_map(|(i, item)| twice_in(&i.to_string(), item))
+            .collect(),
+        _ => return Vec::new(),
+    };
+    let with_name = |path| [vec![name.to_string()], path].concat();
+    inner.into_iter().map(with_name).collect()
 }
 
 /// How many times the key at the end of the path is there.
@@ -467,7 +516,14 @@ fn count(map: &[(String, Value)], path: &[String]) -> usize {
     if rest.is_empty() {
         return values.count();
     }
-    match values.next() {
+    let (mut value, mut rest) = (values.next(), rest);
+    // The place in a list is a number.
+    while let (Some(Value::List(items)), Some((at, next))) = (value, rest.split_first()) {
+        let at = at.parse::<usize>().ok().and_then(|at| at.checked_sub(1));
+        value = at.and_then(|at| items.get(at));
+        rest = next;
+    }
+    match value {
         Some(Value::Map(inner)) => count(inner, rest),
         _ => 0,
     }
@@ -513,6 +569,7 @@ fn check_key<'a>(
     }
     // The code of the template can give any meaning to the keys that it reads.
     let checked = match &uses.code {
+        Some(_) if ALWAYS_USED.contains(&key) => true,
         Some(code) => !mentions(code, key) && (common.is_some() || is_based(code)),
         None => true,
     };
@@ -567,7 +624,15 @@ fn check_value<'a>(
         (Columns, Value::List(items)) => {
             for (i, item) in items.iter().enumerate() {
                 path.push((i + 1).to_string());
-                check_value(item, Columns, path, found);
+                if let Value::List(_) = item {
+                    found.push(Problem {
+                        path: path.clone(),
+                        value: item,
+                        what: What::Wrong(expected_of(Columns)),
+                    });
+                } else {
+                    check_value(item, Columns, path, found);
+                }
                 path.pop();
             }
             return;
@@ -613,8 +678,10 @@ fn check_group<'a>(
 fn accepts(kind: Kind, value: &Value) -> bool {
     if let Value::Text(text) = value {
         let text = text.trim();
+        let letters = |text: &str| text.chars().all(|c| c.is_ascii_alphabetic());
         return match kind {
-            Any | Text | Names | Fonts | Columns => true,
+            Any | Text | Names => true,
+            Line | Fonts | Columns => is_line(value),
             Flag => flag(Some(value)).is_some(),
             Number => f64::from_str(text).is_ok_and(f64::is_finite),
             Color => typst::visualize::Color::from_str(text).is_ok(),
@@ -633,11 +700,17 @@ fn accepts(kind: Kind, value: &Value) -> bool {
             }
             Lang => match text.split_once('-') {
                 Some((lang, region)) => {
-                    typst::text::Lang::from_str(lang).is_ok() && Region::from_str(region).is_ok()
+                    letters(lang)
+                        && letters(region)
+                        && typst::text::Lang::from_str(lang).is_ok()
+                        && Region::from_str(region).is_ok()
                 }
-                None => typst::text::Lang::from_str(text).is_ok(),
+                None => letters(text) && typst::text::Lang::from_str(text).is_ok(),
             },
-            Numbering => flag(Some(value)).is_some() || NumberingPattern::from_str(text).is_ok(),
+            Numbering => {
+                flag(Some(value)).is_some()
+                    || (is_line(value) && NumberingPattern::from_str(text).is_ok())
+            }
             Size => matches!(unit(text), Some("" | "pt" | "mm" | "cm" | "in" | "em")),
             Space => unit(text).is_some(),
             Side | Margins => unit(text).is_some_and(|unit| unit != "fr"),
@@ -648,11 +721,9 @@ fn accepts(kind: Kind, value: &Value) -> bool {
     match (kind, value) {
         (Any, _) => true,
         // `false` removes a text of the template.
-        (Text | Names | Flag | Numbering, Value::Bool(false)) => true,
+        (Text | Line | Names | Flag | Numbering, Value::Bool(false)) => true,
         (Flag | Numbering, Value::Bool(true)) => true,
-        (Fonts, Value::List(fonts)) => {
-            !fonts.is_empty() && fonts.iter().all(|f| matches!(f, Value::Text(_)))
-        }
+        (Fonts, Value::List(fonts)) => !fonts.is_empty() && fonts.iter().all(is_line),
         (Names, Value::List(items)) => items.iter().all(is_text),
         (Texts, Value::Map(texts)) => texts.iter().all(|(_, text)| is_text(text)),
         (Rows, Value::Map(_) | Value::Bool(false)) => true,
@@ -661,11 +732,17 @@ fn accepts(kind: Kind, value: &Value) -> bool {
     }
 }
 
+/// Whether it is a text on one line, which Typst receives as a string.
+fn is_line(value: &Value) -> bool {
+    matches!(value, Value::Text(text) if !text.trim().contains('\n'))
+}
+
 /// End of the message about a wrong value.
 fn expected_of(kind: Kind) -> String {
     let such = |what: &str, example: &str| format!("{what} (expected a value such as {example})");
     match kind {
         Any | Text => "is not a text".to_string(),
+        Line => "is not a text on one line".to_string(),
         Names => "is not a text or a list of texts".to_string(),
         Texts => "is not a group of texts".to_string(),
         Flag => "is not true or false".to_string(),

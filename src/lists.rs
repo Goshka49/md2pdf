@@ -34,6 +34,10 @@ pub const BULLETS: [&str; 3] = ["•", "‣", "–"];
 /// Largest length, in any unit: longer than any page.
 const MAX_LENGTH: f64 = 10_000.0;
 
+/// Largest number written as asked, where Roman numbers stop. Signs that repeat,
+/// such as `*`, would otherwise fill the memory: Markdown accepts `999999999.`.
+const MAX_NUMBER: usize = 3999;
+
 /// Typst rules, applied after those of the template and before `--style`.
 ///
 /// A value that cannot be used is left out: the settings are checked before,
@@ -83,13 +87,13 @@ pub fn rules(meta: &Metadata) -> String {
         let pattern = pattern.unwrap_or("1.");
         // Every parent number is known only with `full`.
         let number = if full {
-            format!("numbering({}, ..all.pos())", string(pattern))
+            format!("number({}, ..all.pos())", patterns(pattern))
         } else {
-            let levels: Vec<String> = levels(pattern).iter().map(|p| string(p)).collect();
+            let levels: Vec<String> = levels(pattern).iter().map(|p| patterns(p)).collect();
             let levels = levels.join(", ");
             format!(
                 "{{\n    let (all, levels) = (all.pos(), ({levels},))\n    \
-                 numbering(levels.at(calc.rem(all.len() - 1, levels.len())), all.last())\n  }}"
+                 number(levels.at(calc.rem(all.len() - 1, levels.len())), all.last())\n  }}"
             )
         };
         set(
@@ -137,9 +141,19 @@ pub fn rules(meta: &Metadata) -> String {
         ),
     };
     format!(
-        "#show: body => {{\n  let mark(it) = {mark}\n  {}\n  body\n}}\n",
+        "#show: body => {{\n  let mark(it) = {mark}\n  \
+         let number((asked, usual), ..all) = numbering(\
+         if all.pos().any(n => n > {MAX_NUMBER}) {{ usual }} else {{ asked }}, ..all)\n  \
+         {}\n  body\n}}\n",
         rules.join("\n  ")
     )
+}
+
+/// Pattern as it is asked, and the same one with the usual digits.
+fn patterns(pattern: &str) -> String {
+    let usual = pattern.chars().map(|c| if is_number(c) { '1' } else { c });
+    let usual: String = usual.collect();
+    format!("({}, {})", string(pattern), string(&usual))
 }
 
 /// Typst string.
@@ -220,10 +234,14 @@ fn leading(meta: &Metadata) -> String {
     }
 }
 
+/// Whether a sign of a pattern stands for a number.
+fn is_number(c: char) -> bool {
+    NumberingPattern::from_str(c.encode_utf8(&mut [0; 4])).is_ok()
+}
+
 /// Pattern of each level: `1.a)(i)` gives `1.`, `a)` and `(i)`. What follows a
 /// number goes with it, up to an opening bracket.
 pub fn levels(pattern: &str) -> Vec<String> {
-    let is_number = |c: char| NumberingPattern::from_str(c.encode_utf8(&mut [0; 4])).is_ok();
     let mut levels = vec![String::new()];
     let mut numbered = false;
     for c in pattern.chars() {

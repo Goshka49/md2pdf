@@ -1,6 +1,6 @@
 //! Document: settings, template and Markdown, assembled in one Typst source.
 
-use crate::access::Access;
+use crate::access::{Access, Refusal};
 use crate::convert::{self, convert, convert_chapters, Chapter, ConvertOptions, ConvertResult};
 use crate::escape::{escape_string, escape_text};
 use crate::layout::BlockLayout;
@@ -266,7 +266,7 @@ impl Document {
 
 /// Shared settings: the nearest `md2pdf.yaml`, in the document folder or a
 /// parent folder.
-fn load_config(base_dir: &Path) -> Result<(Metadata, PathBuf)> {
+fn load_config(base_dir: &Path, open: impl Fn(&Path) -> Access) -> Result<(Metadata, PathBuf)> {
     let Some(path) = base_dir
         .ancestors()
         .map(|dir| dir.join(CONFIG_FILE))
@@ -274,6 +274,12 @@ fn load_config(base_dir: &Path) -> Result<(Metadata, PathBuf)> {
     else {
         return Ok((Metadata::default(), base_dir.to_path_buf()));
     };
+    // The document can show all the values of this file: a link would let it read
+    // any YAML file of the user.
+    let folder = path.parent().unwrap_or(base_dir);
+    if open(folder).resolve(&path) == Err(Refusal::Outside) {
+        bail!("{}", template::outside(&path));
+    }
     read_config(&path)
 }
 
@@ -441,7 +447,6 @@ pub fn build(args: &Args, inputs: &[Input]) -> Result<Document> {
         split.with_context(|| input.name())?
     };
     let base_dir = input.base_dir.clone();
-    let (mut config, config_dir) = load_config(&base_dir)?;
     let (mut user_config, user_dir) = load_user_config()?;
 
     // The document only reads its folder and those that the user allows. The
@@ -452,6 +457,12 @@ pub fn build(args: &Args, inputs: &[Input]) -> Result<Document> {
         .map(|input| Following::read(input, &mut warnings))
         .collect::<Result<Vec<_>>>()?;
     let allowed = allowed_folders(args, &mut user_config, &user_dir, &mut warnings)?;
+    let open = |folder: &Path| {
+        let mut access = Access::new(folder);
+        allowed.iter().for_each(|f| access.allow_folder(f));
+        access
+    };
+    let (mut config, config_dir) = load_config(&base_dir, open)?;
     // Only the user can let the documents use the network.
     let remote = remote::Options::read(args, &mut user_config, &mut warnings);
     for source in [&mut meta, &mut config] {
@@ -488,11 +499,6 @@ pub fn build(args: &Args, inputs: &[Input]) -> Result<Document> {
             settings: user_config.clone(),
         },
     ];
-    let open = |folder: &Path| {
-        let mut access = Access::new(folder);
-        allowed.iter().for_each(|f| access.allow_folder(f));
-        access
-    };
     let doc_access = open(&base_dir);
     let config_access = open(&config_dir);
 
@@ -564,7 +570,13 @@ pub fn build(args: &Args, inputs: &[Input]) -> Result<Document> {
     }
     // The language drives hyphenation and every text generated in the PDF.
     if let Some(lang) = &args.lang {
-        meta.set("lang", Value::Text(lang.clone()));
+        let lang = ("lang".to_string(), Value::Text(lang.clone()));
+        meta.set("lang", lang.1.clone());
+        sources.push(Source {
+            place: "the command line".to_string(),
+            settings: Metadata(vec![lang]),
+            own: false,
+        });
     }
     let lang = match meta.text("lang") {
         Some(lang) => lang.trim().to_string(),
@@ -586,7 +598,10 @@ pub fn build(args: &Args, inputs: &[Input]) -> Result<Document> {
     let title = meta.text("title").map(str::to_string);
     // The default template leaves the title in the text, unless something is
     // asked about it: a title is not numbered as the sections are.
-    let is_set = |key| !settings::is_false(meta.get(key)) && meta.get(key).is_some();
+    let is_set = |key| match meta.get(key) {
+        None | Some(Value::Null) => false,
+        value => !settings::is_false(value),
+    };
     let takes_title = title.is_some() || is_set("numbering") || is_set("title-style");
     let opts = ConvertOptions {
         auto_landscape: !settings::is_false(meta.get("auto-landscape")),
@@ -626,7 +641,9 @@ pub fn build(args: &Args, inputs: &[Input]) -> Result<Document> {
     }));
     let mut results = convert_chapters(&chapters, &[]);
     let opening = &results[0];
-    if let (Some(title), None) = (&opening.title, meta.get("title")) {
+    // Without a title in the settings, or with `false`, which removes it, the one
+    // taken from the text must not be lost.
+    if let (Some(title), None) = (&opening.title, meta.text("title")) {
         meta.set("title", Value::Text(title.clone()));
     }
     let title = opening.heading.as_deref();

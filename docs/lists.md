@@ -19,7 +19,7 @@ Every key is optional. What is not set stays as the template has it.
 | Key | Effect |
 |---|---|
 | `bullets` | One text for all the levels, or a list with one per level. Any character or short text works: `"-"`, `"»"`, `"✓"`. |
-| `numbering` | Numbers: `1`, `a`, `A`, `i` or `I`, with the signs around them. `1)` is used by all the levels, `1.a)(i)` gives `1.`, `a)` and `(i)`. After the last one, levels start again from the first. |
+| `numbering` | Numbers: `1`, `a`, `A`, `i` or `I`, with the signs around them. `1)` is used by all the levels, `1.a)(i)` gives `1.`, `a)` and `(i)`. After the last one, levels start again from the first. A number above 3999 is written with the usual digits. |
 | `full-numbering` | `true` also shows the numbers of the parent items: with `numbering: "1.1"`, the second level is `1.1`, `1.2`... |
 | `color`, `bold`, `font` | Look of the bullets and numbers. |
 | `indent` | From the margin, or from the text of the parent item, to the bullet. |

@@ -14,7 +14,7 @@
   }
   let title = shown("title")
   let authors = as-list(shown("author"))
-  let date = shown("date")
+  let date = as-text(shown("date"))
   let logo = if shown("logo") != none { pdf.artifact(image(meta.logo)) }
   let headings = meta.at("headings", default: (:))
 
@@ -23,7 +23,7 @@
     page: context counter(page).get().first(),
     pages: context counter(page).final().first(),
     logo: box(logo),
-    notice: if "notice" in meta { shown("notice") } else { read-labels(meta).rights },
+    notice: if "notice" in meta { as-text(shown("notice")) } else { read-labels(meta).rights },
     title: title,
     author: authors.join([, ]),
   ))
