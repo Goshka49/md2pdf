@@ -126,6 +126,24 @@ fn labels_with_html_stay_readable() {
     }
 }
 
+/// Some titles and labels with a `<` come out of the drawing escaped twice.
+#[test]
+fn signs_of_the_texts_are_not_shown_as_entities() {
+    for source in [
+        "pie title R&D < 5 > 3\n\"a\" : 1",
+        "gantt\ntitle R&D < 5 > 3\ndateFormat YYYY-MM-DD\nsection S\nA : 2026-01-05, 10d",
+        "quadrantChart\ntitle R&D < 5 > 3\nx-axis Low --> High\nP: [0.3, 0.6]",
+        "xychart-beta\ntitle \"R&D < 5 > 3\"\nx-axis [a, b]\nbar [1, 2]",
+        "sankey-beta\nR&D < 5 > 3,b,10",
+        "sequenceDiagram\nA->>B: R&D < 5 > 3",
+    ] {
+        let svg = draw(source);
+        assert!(!svg.contains("&amp;amp;"), "{source}: {svg}");
+        assert!(!svg.contains("&amp;lt;"), "{source}: {svg}");
+        assert!(svg.contains("R&amp;D &lt; 5"), "{source}: {svg}");
+    }
+}
+
 /// Only the header and the directives choose a theme.
 #[test]
 fn a_label_does_not_choose_the_theme() {

@@ -714,7 +714,11 @@ fn finish(svg: &str, fonts: &str) -> Result<(String, f64, f64), String> {
     const UNREADABLE: &str = "the drawing cannot be read";
 
     // Typst source uses this character for the lines.
-    let svg = svg.replace('\0', "");
+    let mut svg = svg.replace('\0', "");
+    // Some texts with a `<` are escaped twice, and would show `&lt;`.
+    for sign in ["lt;", "gt;", "amp;"] {
+        svg = svg.replace(&format!("&amp;{sign}"), &format!("&{sign}"));
+    }
     let xml = roxmltree::Document::parse(&svg).map_err(|_| UNREADABLE)?;
     let mut edits: Edits = Vec::new();
     for node in xml.descendants().filter(|n| n.is_element()) {
