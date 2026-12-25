@@ -87,12 +87,12 @@ pub fn read(package: &mut Package) -> Result<Model> {
         .text(&main)
         .context("the main document is missing")?;
     let rels = relations(package, &main);
-    let part = |package: &mut Package, kind: &str| {
-        let target = rels
-            .iter()
-            .find(|(k, _)| k.starts_with(&format!("{kind}:")))?;
-        package.text(target.1)
+    let target = |kind: &str| {
+        let mut rels = rels.iter();
+        let (_, target) = rels.find(|(k, _)| k.starts_with(&format!("{kind}:")))?;
+        Some(target.as_str())
     };
+    let part = |package: &mut Package, kind: &str| package.text(target(kind)?);
 
     let mut model = Model::default();
     let theme = part(package, "theme")
@@ -187,7 +187,7 @@ pub fn read(package: &mut Package) -> Result<Model> {
     model.files = std::mem::take(&mut reader.images.files);
     model.warnings = std::mem::take(&mut reader.images.warnings);
     if let Some(xml) = fonts_xml {
-        let rels = relations(reader.package, "word/fontTable.xml");
+        let rels = relations(reader.package, target("fontTable").unwrap_or_default());
         model
             .files
             .extend(embedded_fonts(reader.package, &xml, &rels));
@@ -199,7 +199,9 @@ pub fn read(package: &mut Package) -> Result<Model> {
 fn relations(package: &mut Package, part: &str) -> Rels {
     let (dir, name) = part.rsplit_once('/').unwrap_or(("", part));
     let mut rels = Rels::new();
-    let Some(xml) = package.text(&format!("{dir}/_rels/{name}.rels")) else {
+    // The document can be at the root of the file.
+    let path = format!("{dir}/_rels/{name}.rels");
+    let Some(xml) = package.text(path.trim_start_matches('/')) else {
         return rels;
     };
     let Ok(doc) = package.parse(&xml) else {
@@ -214,13 +216,13 @@ fn relations(package: &mut Package, part: &str) -> Rels {
             None => {
                 let mut parts: Vec<&str> = dir.split('/').collect();
                 for piece in target.split('/') {
-                    if piece == ".." {
-                        parts.pop();
-                    } else {
-                        parts.push(piece);
+                    match piece {
+                        ".." => drop(parts.pop()),
+                        "." => {}
+                        _ => parts.push(piece),
                     }
                 }
-                parts.join("/")
+                parts.join("/").trim_start_matches('/').to_string()
             }
         };
         let kind = attr(rel, "Type").and_then(|t| t.rsplit('/').next());

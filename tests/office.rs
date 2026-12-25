@@ -284,6 +284,33 @@ fn unusable_models_are_refused_without_leaving_a_folder() {
     }
 }
 
+/// The parts of a file are found from its links, wherever they are.
+#[test]
+fn parts_are_found_in_unusual_places() {
+    let dir = tempfile::tempdir().unwrap();
+    let header = format!("<w:p>{}</w:p>", picture("logo", 0, 0, 1, 0));
+    let model = word_with(dir.path(), BODY, "", &header);
+    let mut old = zip::ZipArchive::new(std::fs::File::open(&model).unwrap()).unwrap();
+    let mut parts = Vec::new();
+    for i in 0..old.len() {
+        let mut part = old.by_index(i).unwrap();
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut part, &mut text).unwrap();
+        // The document at the root, and addresses that start from its folder.
+        let text = text
+            .replace("\"word/", "\"")
+            .replace("\"media/", "\"./media/../media/");
+        parts.push((part.name().unwrap().replace("word/", ""), text));
+    }
+    let parts: Vec<_> = (parts.iter())
+        .map(|(name, text)| (name.as_str(), text.clone()))
+        .collect();
+    archive(&model, &parts);
+    let (folder, settings) = import(dir.path(), &model);
+    assert!(settings.contains("Libertinus Serif"), "{settings}");
+    assert!(folder.join("images/image-1.svg").exists());
+}
+
 /// Office suites cut a text where its look changes, even when nothing shows it.
 #[test]
 fn a_text_cut_anywhere_stays_the_same() {
